@@ -121,6 +121,163 @@ not start them without explicit owner authorization.
   CONFIGURED for differing active descriptions and flag aligned parameter
   conflicts. Verify cross-location strike coexistence and the review pane.
 
+## F11 market-specific checklists
+
+**Status.** The prototype and product requirements are approved. These tasks
+are planned and unchecked. Start with the migration decision. Desktop
+implementation, desktop acceptance and release are separate milestones.
+Use the interfaces and review focus in the [F11 implementation plan](plan.md#f11-implementation-plan)
+and the six acceptance scenarios in the [specification](spec.md#testing-decisions).
+
+| Spec acceptance scenario | Final desktop check |
+|---|---|
+| Same document, two markets | F11.4 checks per-market descriptions, evidence and the unchanged DOCX. |
+| Manage and restart | F11.3 reloads both markets through normal startup. |
+| Resolve pending edits | F11.3 checks all three choices and Escape. |
+| Save fails during a switch | F11.3 injects a write failure, retains the draft and retries. |
+| Empty scope or no document | F11.3 checks both Start guards and the displayed count. |
+| Switch during or after verification | F11.4 checks both a completed run and a late worker after a round trip. |
+
+Each numbered slice ends at its reviewable commit. All pytest commands
+below are **planned**. Select the project Python 3.13 environment first.
+Use `tmp_path` for every storage root (including legacy files and backups)
+and independent expected values. For each code slice, run the named focused
+command after writing its tests, observe the expected behavior fail, then run
+the same command after implementation and require all selected tests to pass.
+A selection that collects zero tests does not satisfy either step.
+
+### F11.0 — Decide how existing installations upgrade
+
+- [ ] Inspect the current v1 primary and backup contract in `docs/constitution.md`
+  §9, `src/design_requirement_checker/baseline_store.py` and
+  `tests/test_baseline_store.py`. Use synthetic inputs covering first launch,
+  valid unscoped data, backup-only recovery, corruption, unsupported schema
+  and an already populated destination.
+- [ ] Present the owner with file-per-market and single-container layouts,
+  schema compatibility, and the consequences of explicit legacy assignment
+  versus leaving the legacy baseline available pending assignment. Specify
+  reads/writes, backup ownership, interruption, retry and rollback for each
+  case. The initial UK use case does not identify the owner of a v1 file.
+- [ ] Record the owner's choice in the canonical persistence contract and
+  this plan, including startup market selection and how the user learns the
+  outcome. Acceptance requires an unambiguous before/after example for
+  each case, preserving stable IDs and recoverable original data. If the
+  choice is outstanding, leave F11.1 pending and perform no migration.
+  Commit the decision as `docs(storage): record the market migration contract`.
+
+### F11.1 — Isolate market persistence and implement the approved upgrade
+
+**Depends on F11.0.** Modify `src/design_requirement_checker/domain.py`,
+`baseline_store.py` and `application.py` in that package. Test in
+`tests/test_baseline_store.py` and `tests/test_application.py`.
+
+- [ ] Add `test_f11_market_round_trip`: give UK and Italy the same code with
+  different baseline/item/alias IDs and text. Save, reopen, update only Italy
+  and assert the UK values and IDs survive. A never-saved market loads with
+  `items == ()`, enters `no-baseline` and gets its own ID on first save.
+  After saving the Italian edit, assert the UK snapshot independently:
+
+  ```python
+  uk = load_market_baseline(Market.UK)
+  assert uk.baseline_id == "uk-baseline"
+  assert uk.items == (original_uk_item,)
+  assert load_market_baseline(Market.IT).items == (edited_it_item,)
+  ```
+- [ ] Parameterize `test_f11_legacy_upgrade` over the F11.0 examples. Check
+  the recorded state before and after a second startup and after an injected
+  interruption. Assert the legacy IDs, approved recovery behavior, distinct
+  corruption/unsupported-schema outcomes and absence of cross-market fallback.
+- [ ] Run `python -m pytest tests/test_baseline_store.py tests/test_application.py -k f11 -q` for the red result.
+- [ ] Implement `Market` and the two market load/save interfaces from the
+  plan. Reuse the existing validation and atomic save phases. Validate
+  duplicates within one market. Keep explicit-path callers working.
+- [ ] Rerun the focused command and both complete suites. Commit
+  `feat(storage): isolate market baselines and preserve legacy data`.
+
+### F11.2 — Protect drafts and invalidate obsolete runs
+
+**Depends on F11.1.** Modify `src/design_requirement_checker/ui/checklist_page.py`
+and `ui/main_window.py` in the same package. Reuse the terminal signals in
+`ui/workers.py`. Test in `tests/test_checklist_ui.py` and `tests/test_ui.py`.
+
+- [ ] Add `test_f11_draft_across_tabs`: edit an item, change tabs and return.
+  Assert the draft and counts survive, stale results and evidence clear, and
+  Start stays disabled until the draft is saved or restored to its original
+  contents. Save, restart with temporary storage and check the saved snapshot.
+- [ ] Add `test_f11_late_verification` using the existing controlled-worker
+  pattern. Invalidate an active run, start another, then release the old
+  success, cancellation or error. Assert the new run keeps its progress and
+  result state and the retired worker releases its owned thread.
+- [ ] Run `python -m pytest tests/test_checklist_ui.py tests/test_ui.py -k f11 -q` for the red result.
+- [ ] Wire `draft_changed` to action enablement and invalidation. Separate
+  clearing results from installing saved items so edits cannot publish a
+  draft. Bind the saved run inputs to the generation at dispatch. Use the
+  existing cancellation event and generation checks before applying terminal
+  UI changes. Both the Start button and its handler enforce eligibility.
+- [ ] Rerun the focused command and both complete suites. Commit
+  `feat(review): protect pending checklist edits and invalidate stale runs`.
+
+### F11.3 — Connect both tabs to one guarded market selector
+
+**Depends on F11.1–2.** Modify `src/design_requirement_checker/__main__.py`,
+`ui/main_window.py` and `ui/checklist_page.py` in that package. Test from
+normal startup and visible controls in `tests/test_startup.py`,
+`tests/test_ui.py` and `tests/test_checklist_ui.py`.
+
+- [ ] Add `test_f11_market_workspace`: use the upper-right `当前市场` on
+  each tab. Check the approved window/header/import copy, both file-picker
+  actions, the empty import count, management total/enabled counts and
+  `本次核查范围` codes/names after import. Start is disabled without a
+  ready document, with no enabled items, with pending edits and during a run.
+  Exercise add/edit/enable/disable/confirmed delete and reopen both markets.
+- [ ] Add `test_f11_dirty_switch` from the same Italian draft for each
+  choice. The dialog names Italy as source and the UK as destination.
+  Assert `留在当前市场` and Escape keep the draft; `放弃更改并切换`
+  restores the last saved Italian rows on return; `保存并切换` persists
+  only Italy and selects the UK. Verify both saved baselines after restart.
+- [ ] Add `test_f11_failed_switch_save`: fail the source write at the store
+  boundary. Assert the reason is visible, selection still shows Italy and the
+  draft is editable. Retry successfully. Also select an empty destination
+  and a destination with a load error; its scope, identity and banner must
+  describe that destination. Its first save must never inherit the source ID.
+- [ ] Run `python -m pytest tests/test_startup.py tests/test_checklist_ui.py tests/test_ui.py -k f11 -q` for the red result.
+- [ ] Wire startup, explicit save and switching to the market-aware application
+  calls. Implement `_request_market_switch` and the three-choice Qt dialog.
+  Keep the selector on the source until a choice permits switching. Publish
+  the destination load result and refresh both tabs together. Preserve the
+  document and clear results, counts and evidence on an actual switch.
+  Update the startup subprocess fixture to redirect the new storage lookup
+  as well as the legacy path before starting Qt. Keep the header selector
+  usable during verification so a switch can cancel and invalidate the run.
+- [ ] Rerun the focused command and the three complete suites. Commit
+  `feat(ui): switch market checklists across the desktop workspace`.
+
+### F11.4 — Accept the complete desktop workflow
+
+**Depends on F11.3.** Extend `tests/test_ui.py` and `tests/test_startup.py`
+using `tests/fixture_factory.py`. Drive the real window, import and matching
+path. Use existing worker controls only where deterministic ordering is needed.
+
+- [ ] Add `test_f11_two_market_document`: import one synthetic DOCX with an
+  active requirement containing `2s`. Use the same item code/identity phrase
+  in both markets, with UK expecting `2s` and Italy expecting `3s`.
+  Assert one result per enabled item, `CONFIGURED + SAME` in the UK and
+  `CONFIGURED + DIFFERENT` in Italy, with the corresponding expected text
+  and original location. Between runs, check that the completed UK summary,
+  results and selected evidence clear. Include a disabled item. Check the document ID,
+  fingerprint and original file hash across both runs; switch without reimport.
+- [ ] Add `test_f11_market_round_trip_during_run`: hold a UK verification,
+  switch UK → Italy → UK using the selector, release it, and assert empty
+  results, summary and detail until explicit rerun. Wait on finished signals
+  and thread retirement. A late failure must also leave the new scope intact.
+- [ ] Run `python -m pytest tests/test_ui.py tests/test_startup.py -k f11 -q`.
+  Record the observed result. Prior slices may already pass these acceptance
+  tests; repair any failure at its owning seam and rerun.
+- [ ] Run the full Definition of Done gates below, inspect the desktop flow
+  against the approved prototype, and record local, macOS/Windows CI and
+  manual evidence separately. Leave Task 6 and Task 7 deferred. Commit
+  `test(review): cover cross-market verification through the desktop window`.
+
 ## V0.2 backlog (CANDIDATE — unscheduled, not committed)
 
 Feature definitions and constraints: [spec.md §14](spec.md). Phasing:
@@ -134,7 +291,7 @@ product decision before scheduling.
 [ ] fuzzy candidate matching for human review (labelled similarity only)
 [ ] optional manual confirmation / review workflow on UNRESOLVED items
 [ ] improved internal document preview
-[ ] multiple baselines / customer or order templates
+[ ] customer or order templates (separate from F11 market checklists)
 [ ] baseline version / history support
 ```
 

@@ -16,8 +16,9 @@ persistence. Task 6 exists as evaluation *tooling only* — no historical
 measurement has been performed. Task 7 formal deployment validation is
 deferred.
 
-The `prototype/` directory is a historical browser mock kept for UX
-reference; it is not production code and not the production UI.
+The [original browser mock](../prototype/index.html) records the v0.1 UX.
+The [approved multi-market prototype](../prototype/multi-market/index.html)
+records the next desktop workflow (F11). The shipped application uses Qt.
 
 ## 2. Technical stack
 
@@ -256,7 +257,7 @@ Python, pip, Qt or Office automation.
 ## 8. Future roadmap
 
 Feature definitions live in [spec.md §14](spec.md); the actionable backlog in
-[tasks.md](tasks.md). Phasing only:
+[tasks.md](tasks.md). The F11 implementation plan follows the roadmap.
 
 Rule revision `gn-description-cell-v6` compares each linked GN description
 cell as one unit while retaining the original blocks. The review pane uses
@@ -289,13 +290,72 @@ comparison.
 Milestone A — v0.1 Internal Demo        DONE (2026-09-23)
 Milestone B — production validation      DEFERRED by owner
               (Task 6 measurement, Task 7 deployment, thresholds)
+Next desktop change — F11                DESIGN APPROVED / IMPLEMENTATION PLANNED
+              market-specific UK and Italy checklists; legacy migration decision open
 V0.2 — usability & review enhancements   CANDIDATE (not scheduled)
               export, enhanced diff, fuzzy candidates, manual confirmation,
-              improved preview, drag-and-drop, multi-baseline, versions
+              improved preview, drag-and-drop, customer/order templates, versions
 Future — AI / collaboration capabilities UNCOMMITTED
               semantic/LLM fallback, RAG, generated corrections, DOCX
               editing, Word integration, team sync, cloud baselines
 ```
+
+### F11 implementation plan
+
+**Goal.** An engineer can verify the same imported document against separately
+maintained UK and Italian checklists and identify which market produced the results.
+
+**Architecture.** The main window owns one current market across both tabs. The
+application loads and saves the selected market through the baseline store.
+Verification receives the document and an immutable snapshot of enabled items.
+Market selection introduces no branch in extraction, matching or evidence comparison.
+
+**Stack and inputs.** Python 3.13, PySide6 Widgets, the existing local JSON
+store, python-docx and pytest. Read the [F11 specification](spec.md#market-specific-checklists-for-design-requirements-f11),
+[constitution §§8–9](constitution.md#8-ui-and-concurrency-principles) and
+[approved prototype](../prototype/multi-market/index.html).
+[Issue #26](https://github.com/BenSun08/design-requirement-checker/issues/26)
+tracks the feature. Desktop F11 acceptance is **NOT RUN**.
+
+**Global constraints.** Keep the source DOCX immutable, all data local, and
+the existing stable baseline, item and alias IDs. Preserve atomic replacement,
+backup recovery, explicit unsupported-schema failures and cooperative cancellation.
+Use the same import action for both controller families. Market owners supply
+engineering content. Prototype seed rows, browser storage and demo matching
+are confined to the prototype.
+
+**Delivery order.** First record the legacy-data decision (F11.0), then deliver
+market storage (F11.1), draft and run invalidation (F11.2), the shared selector
+and guarded switch (F11.3), and integrated DOCX acceptance (F11.4).
+The [execution checklist](tasks.md#f11-market-specific-checklists) owns the
+test cases, commands and commit boundaries. For implementation, use
+`superpowers:subagent-driven-development` or `superpowers:executing-plans`
+according to the owner's choice. Approval of this plan and execution are separate.
+
+#### Responsibilities and planned interfaces
+
+Paths below are relative to `src/design_requirement_checker/`. Proposed
+interfaces are implementation targets. Existing callers that operate on an
+explicit path must continue to work.
+
+| Owner | Change and interface |
+|---|---|
+| `domain.py` | Introduce `Market` with stable values `UK` and `IT`. Keep Chinese display labels in the UI. Existing `CheckItem`, `Document` and `CheckResult` semantics continue to apply. |
+| `baseline_store.py`, `application.py` | Provide application entry points `load_market_baseline(market: Market) -> BaselineLoadResult` and `save_market_baseline(market: Market, items: Sequence[CheckItem], baseline_id: str) -> BaselineValidationResult`. Use the current validation, error/source tokens and store recovery contracts. The store alone resolves physical layout under the F11.0 decision. |
+| `__main__.py` | Wire startup through the same market load as subsequent switches. Keep the application identity used by `QStandardPaths` stable when changing the visible window title. |
+| `ui/checklist_page.py` | Retain `current_items() -> tuple[CheckItem, ...]` and `load_items(...)`. Emit a proposed `draft_changed` Qt signal on user mutations. Compare the candidate with the saved tuple so undoing an edit can restore a clean state. |
+| `ui/main_window.py` | Route both tabs through `_request_market_switch(destination: Market) -> None`. Use the existing boolean `_save_baseline_snapshot` for both save actions. Replace the current market, ID, load condition and items together on a switch, including an empty destination ID. |
+| `ui/main_window.py`, `ui/workers.py` | Associate each verification generation with the market, document identity, saved enabled-item tuple and current `RULE_REVISION`. Retain the worker's existing generation-tagged terminal signals and `verify_document` signature. Drop stale success, cancellation and failure while still retiring the originating thread. |
+
+#### Review focus
+
+| Failure to reproduce before accepting the slice | Owning task |
+|---|---|
+| Legacy primary/backup, interrupted migration or repeated startup can overwrite a destination or regenerate IDs. Inspect both markets after reopening. | F11.0–1 |
+| Entering an empty or damaged market after a populated one can reuse the previous ID, rows or recovery banner. Verify first save and reload separately. | F11.1, F11.3 |
+| A dirty draft can disappear on a tab change or failed save. Check visible edits, active market and stored contents after each dialog choice. | F11.2–3 |
+| A late UK worker can finish in Italy or after returning to the UK with the same document. Check both visible results and thread retirement. | F11.2, F11.4 |
+| The same code in both markets can hide an incorrect union or a stale expected description. Use different IDs and expected text, plus a disabled item. | F11.1, F11.4 |
 
 ## 9. Release strategy
 
