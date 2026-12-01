@@ -166,28 +166,64 @@ replay and desktop acceptance are **NOT RUN**. F11.1 is the next planned task.
 `baseline_store.py` and `application.py` in that package. Test in
 `tests/test_baseline_store.py` and `tests/test_application.py`.
 
-- [ ] Add `test_f11_market_round_trip`: give UK and Italy the same code with
-  different baseline/item/alias IDs and text. Save, reopen, update only Italy
-  and assert the UK values and IDs survive. A never-saved market loads with
-  `items == ()`, enters `no-baseline` and gets its own ID on first save.
-  After saving the Italian edit, assert the UK snapshot independently:
+- [ ] In `test_f11_market_round_trip`, load two never-saved markets
+  (`no-baseline`, empty item tuples). Save via the application entry point
+  without passing IDs. Assert both returned IDs are nonempty and distinct.
+  Use the same code with distinct item/alias IDs and text in each market.
+  Reopen both, edit Italy, save again and confirm its ID is stable. Check
+  the saved UK items, IDs and file pair before and after the Italian edit.
+  Repeat a save from a recovered backup and retain that market's ID.
+  Inject a first-save write failure on a fresh root: the call raises, reload
+  still reports `no-baseline`, and only a successful retry returns a saved ID.
+- [ ] Parameterize `test_f11_legacy_upgrade` over the [F11.0 matrix](plan.md#f110-upgrade-and-recovery-decision).
+  Include independently authored, valid v1 bytes with CRLF and non-default
+  key order. Exercise both primary and backup as the confirmed source.
+  Capture all relevant paths as bytes or absent before acting. On success:
 
   ```python
-  uk = load_market_baseline(Market.UK)
-  assert uk.baseline_id == "uk-baseline"
-  assert uk.items == (original_uk_item,)
-  assert load_market_baseline(Market.IT).items == (edited_it_item,)
+  assert target_primary.read_bytes() == confirmed_source_bytes
+  assert not target_backup.exists()
+  assert snapshot(legacy_pair) == legacy_before
+  assert snapshot(other_market_pair) == other_market_before
   ```
-- [ ] Parameterize `test_f11_legacy_upgrade` over the F11.0 examples. Check
-  the recorded state before and after a second startup and after an injected
-  interruption. Assert the legacy IDs, approved recovery behavior, distinct
-  corruption/unsupported-schema outcomes and absence of cross-market fallback.
-  Include a backup-only or saved-empty destination and a changed legacy
-  source during retry. Assert byte equality for both original legacy files.
+
+  Here `snapshot` is a test-local read of each named path, preserving absence.
+  Reload and assert original baseline/item/alias IDs and item fields. An
+  occupied destination (including backup alone or saved empty primary),
+  corrupt data, unsupported schema and deferral must produce their specific
+  matrix outcomes. Check both market pairs and the legacy pair after each.
+- [ ] Add `test_f11_ordinary_save_wins_before_install`: after inspection
+  observes an unused destination, let an ordinary writer finish a save
+  before assignment exclusively claims it. The assignment must report a
+  conflict. Compare **both** destination paths to the ordinary writer's
+  committed state, including backup absence or contents.
+- [ ] Add `test_f11_one_legacy_two_destinations`: two independent app
+  instances inspect the same source and confirm UK and Italy respectively.
+  Coordinate them at the claim boundary with events or barriers. With two
+  empty destinations and no injected failure, exactly one succeeds. The
+  other reports a conflict, its market pair stays absent, the legacy pair
+  is unchanged and reopening identifies only the winner. Use no timing sleeps.
+- [ ] In `test_f11_restart_before_install`, interrupt **after durable intent,
+  before target publication**. Reopen the same temporary root with fresh
+  application state. Assert pending intent, absent destination, unchanged
+  source and previous market. Exercise deferral, successful retry, changed
+  source (fresh review) and newly occupied target (conflict) independently.
+- [ ] In `test_f11_restart_after_install`, interrupt **after publication,
+  before the completion/selection commit**. The target already contains
+  the confirmed bytes. On fresh startup, a verified pending install completes
+  once with the intended market and no rewrite or backup rotation; fail the
+  test if recovery attempts a second target publication. Restart
+  again after an edit and a later market switch; preserve both. In separate
+  cases, change the target bytes or damage the intent record before recovery.
+  Assert a conflict/error, the previous selection, and no writes to either
+  market pair. Never infer completion solely from an equal baseline ID.
 - [ ] Run `python -m pytest tests/test_baseline_store.py tests/test_application.py -k f11 -q` for the red result.
-- [ ] Implement `Market` and the two market load/save interfaces from the
-  plan. Reuse the existing validation and atomic save phases. Validate
-  duplicates within one market. Keep explicit-path callers working.
+- [ ] Implement `Market` and the five [application entry points](plan.md#responsibilities-and-planned-interfaces):
+  `load_market_baseline`, `save_market_baseline`, `inspect_legacy_baseline`,
+  `assign_legacy_baseline` and `recover_legacy_assignment`. Ordinary saves
+  validate duplicates within one market and reuse v1 atomic save. Migration
+  uses the store's coordinated no-overwrite installation of the confirmed
+  bytes. Keep explicit-path callers working. UI wiring belongs to F11.3.
 - [ ] Rerun the focused command and both complete suites. Commit
   `feat(storage): isolate market baselines and preserve legacy data`.
 
