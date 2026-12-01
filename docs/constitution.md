@@ -10,7 +10,9 @@ convenience.
 
 A local desktop tool that checks engineering `.docx` documents against a
 maintained checklist baseline and presents explainable, deterministic results
-for human engineering review.
+for human engineering review. In the approved next-version design, engineers
+select the market whose checklist applies to a design requirements document.
+Drive-module and master/slave domain-controller documents share this workflow.
 
 ## 2. Source-of-truth hierarchy
 
@@ -244,9 +246,18 @@ Any input change that changes result meaning (new document, baseline change,
 item edit/enable/disable/delete, new run) must invalidate existing results; a
 stale background completion must not restore them.
 
+For market-scoped verification, the workspace has one current market across
+document review and checklist management. A run belongs to the selected
+market, the saved enabled-item snapshot, the document snapshot and the rule
+revision. A market switch preserves the imported document, invalidates the
+previous run and requires an explicit new run. Finishing a worker after a
+switch, even a switch away and back, cannot make its results current.
+Market selection determines the checklist supplied to the matching engine.
+The evidence, coverage and classification rules in §§5–7 apply in every market.
+
 ## 9. Persistence principles
 
-One local baseline, UTF-8 JSON, `schemaVersion = 1`, stable `item_id` /
+The implemented single-baseline release uses UTF-8 JSON, `schemaVersion = 1`, stable `item_id` /
 `alias_id` / baseline identity (identity is never derived from
 code/name/detection phrase). Stored at
 `QStandardPaths.AppDataLocation / baseline.json` with `baseline.json.bak`
@@ -277,6 +288,17 @@ JSON. Disabled items are persisted but excluded from verification; empty
 and overlapping detection phrases are flagged; delete requires explicit
 confirmation.
 
+In the approved next version, each market owns its saved baseline and any
+pending edits to it. A save, discard or recovery for one market must preserve
+the others. A switch with pending edits requires an explicit decision. A
+save-and-switch takes effect only after the source market's save succeeds.
+Failure preserves the source market, its last saved baseline and the draft.
+
+Any future change to the storage format or layout must preserve existing
+user data, stable identities, atomic replacement and explicit recovery
+outcomes. A legacy baseline has no stored market identity. Its assignment
+and migration require a recorded decision before changing on-disk data.
+
 ## 10. Validation and evidence discipline
 
 Evidence categories must never be conflated:
@@ -300,6 +322,11 @@ The MVP excludes: LLM/AI classification, fuzzy/semantic matching, vector
 databases, RAG, confidence scores, cloud sync, shared servers, microservices,
 plugins, Word automation, editing customer DOCX, automatic updaters,
 multi-baseline/template frameworks and baseline history/versioning.
+
+The next-version design permits one local checklist baseline per supported
+market. This approval covers the market selection workflow specified in
+[spec.md §14](spec.md#14-future-features). Customer, order and controller
+templates, baseline history and shared storage remain outside this decision.
 
 Future capabilities must first be recorded in `spec.md` (Future Features),
 then scheduled in `plan.md` and `tasks.md`, **before** implementation. Agents
