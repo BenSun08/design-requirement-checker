@@ -12,45 +12,105 @@ main{display:flex;flex-direction:column}
 #workspace .import{width:min(100%,800px);margin:0}
 #switchBox .buttons{display:grid;grid-template-columns:repeat(3,1fr)}
 }
+.market select{min-width:0;text-overflow:ellipsis}
+#marketBox .scroller{max-height:45vh}
+#marketBox .scroller tbody th{background:none;color:inherit}
+#marketBox .market-actions{white-space:nowrap}
+#marketBox .state{margin-inline-start:8px}
+button.danger{color:#922f2b}
+button.danger:disabled{color:#6b7887}
+button.danger.primary{background:#922f2b;border-color:#922f2b;color:#fff}
+button.danger.primary:hover{background:#752522}
 </style></head><body>
-<header class="top"><h1>设计开发要求核查</h1><label class="market">当前市场<select id="market"><option value="UK">英国</option><option value="IT">意大利</option></select></label></header>
+<header class="top"><h1>设计开发要求核查</h1><div class="buttons"><label class="market">当前市场<select id="market"></select></label><button id="manageMarkets">市场管理</button></div></header>
 <nav class="tabs" aria-label="工作区"><button id="docTab">文档核查</button><button id="manageTab">检查项管理</button></nav>
 <main><section id="documentPage"><div class="bar"><div><small>当前文档　<span id="stage"></span></small><div class="filename"><b id="filename"></b></div></div><div class="buttons"><button id="pick">选择 DOCX</button><button class="primary" id="start">开始核查</button><button id="cancel">取消核查</button></div></div><div class="notice" id="docNotice" role="status"></div><div id="workspace"></div></section>
 <section id="managePage" class="manager" hidden><div class="managerhead"><div><h2 id="listTitle"></h2><p class="sub" id="listCount"></p></div><div class="buttons"><button id="add">新增检查项</button><button id="save" class="primary">保存基准</button><small id="saveStatus" role="status"></small></div></div><div class="scroller"><table><thead><tr><th>编号</th><th>检查项名称</th><th>检测短语</th><th>状态</th><th>操作</th></tr></thead><tbody id="items"></tbody></table></div></section></main>
 <footer><span id="footerStatus" role="status"></span><span>交互原型 · 示例配置</span></footer>
 <input type="file" id="file" accept=".docx" hidden>
+<dialog id="marketBox" aria-labelledby="marketTitle">
+ <h2 id="marketTitle">市场管理</h2>
+ <div id="marketListView">
+  <p class="sub" id="marketHint"></p>
+  <div class="scroller"><table aria-label="市场列表"><thead><tr><th scope="col">市场</th><th scope="col">检查项</th><th scope="col">操作</th></tr></thead><tbody id="marketRows"></tbody></table></div>
+  <p id="marketStatus" class="sub scope" role="status" hidden></p>
+  <div class="buttons"><button id="closeMarkets">关闭</button><button id="addMarket" class="primary" autofocus>新增市场</button></div>
+ </div>
+ <form id="marketForm" hidden>
+  <label>市场名称<input name="marketName" required maxlength="30"></label>
+  <p id="marketFormError" class="error" role="alert"></p>
+  <div class="buttons"><button type="button" id="cancelMarketEdit">取消</button><button class="primary">保存市场</button></div>
+ </form>
+ <div id="marketDeleteView" hidden>
+  <p id="marketDeleteText"></p>
+  <p id="marketDeleteError" class="error" role="alert"></p>
+  <div class="buttons"><button id="cancelMarketDelete">取消</button><button id="confirmMarketDelete" class="primary danger">确认删除</button></div>
+ </div>
+</dialog>
 <dialog id="switchBox" aria-labelledby="switchTitle" aria-describedby="switchText"><h2 id="switchTitle"></h2><p id="switchText"></p><p id="switchError" class="error" role="alert"></p><div class="buttons"><button id="stay" autofocus>留在当前市场</button><button id="discard">放弃更改并切换</button><button id="saveSwitch" class="primary">保存并切换</button></div></dialog>
 <dialog id="editBox" aria-labelledby="editTitle"><form id="editForm"><h2 id="editTitle"></h2><label>编号<input name="code" required maxlength="60" autofocus></label><label>检查项名称<input name="name" required maxlength="100"></label><label>检测短语<input name="phrase" required maxlength="180"></label><label>预期描述（选填）<textarea name="expected" rows="2" maxlength="500"></textarea></label><p id="editError" class="error" role="alert"></p><div class="buttons"><button type="button" id="closeEdit">取消</button><button type="submit" class="primary">应用更改</button></div></form></dialog>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
-const labels={UK:'英国',IT:'意大利'};
 const seed={UK:[['UK-01','诊断通信','诊断通信'],['UK-02','故障指示','故障指示']],IT:[['IT-01','唤醒响应','唤醒响应'],['IT-02','故障记录','故障记录'],['IT-03','休眠条件','休眠条件']]};
-const key=m=>'design-checker-review-20261201-v1-'+m;
-function load(m){
-  try {const rows=JSON.parse(localStorage.getItem(key(m)));if(Array.isArray(rows)&&rows.every(r=>r&&['code','name','phrase','expected'].every(k=>typeof r[k]==='string')&&typeof r.active==='boolean'))return rows;}catch{}
+const marketKey='design-checker-review-20261201-v2-markets';
+function validItems(rows){
+ return Array.isArray(rows)&&rows.every(r=>r&&['code','name','phrase','expected'].every(k=>typeof r[k]==='string')&&typeof r.active==='boolean');
+}
+function loadLegacyItems(m){
+  try {const rows=JSON.parse(localStorage.getItem('design-checker-review-20261201-v1-'+m));if(validItems(rows))return rows;}catch{}
   return seed[m].map(([code,name,phrase],i)=>({code,name,phrase,expected:'',active:i<2}));
 }
-const saved={UK:load('UK'),IT:load('IT')};
+const initialMarkets=[
+ {id:'UK',name:'英国',items:loadLegacyItems('UK')},
+ {id:'IT',name:'意大利',items:loadLegacyItems('IT')}
+];
+let marketStorageError=false;
+function loadMarkets(){
+ try{
+  const stored=localStorage.getItem(marketKey);
+  if(stored===null)return initialMarkets;
+  const entries=JSON.parse(stored);
+  if(Array.isArray(entries)&&entries.length&&entries.every(entry=>
+   entry&&typeof entry.id==='string'&&entry.id&&typeof entry.name==='string'&&entry.name.trim()&&validItems(entry.items)
+  )&&new Set(entries.map(entry=>entry.id)).size===entries.length)return entries;
+ }catch{}
+ marketStorageError=true;
+ return initialMarkets;
+}
+let markets=loadMarkets();
+function getMarket(id){return markets.find(entry=>entry.id===id)}
+function saveMarkets(entries){
+ if(marketStorageError)return false;
+ try{localStorage.setItem(marketKey,JSON.stringify(entries))}
+ catch{return false}
+ markets=entries;
+ return true;
+}
+function storageError(){
+ return marketStorageError?'无法读取已保存的市场配置，请检查浏览器存储后重新打开原型。':'保存失败，请检查浏览器存储权限后重试。';
+}
 const sampleText=['诊断通信应支持读取运行状态。','收到有效请求后，系统应完成唤醒响应。','系统应保存故障记录。'];
-let market='UK',tab='doc',draft=copy(saved.UK),pendingMarket=null,editing=null,doc=null,results=null,timer=null,note='',feedback='';
+let market=markets[0].id,tab='doc',draft=copy(markets[0].items),pendingMarket=null,editing=null,doc=null,results=null,timer=null,note='',feedback='';
+let marketTarget=null,marketAction=null;
 function copy(x){return JSON.parse(JSON.stringify(x))}
-function dirty(){return JSON.stringify(draft)!==JSON.stringify(saved[market])}
+function dirty(){return JSON.stringify(draft)!==JSON.stringify(getMarket(market).items)}
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function clearRun(){clearTimeout(timer);timer=null;results=null}
 function selectTab(t){tab=t;render()}
 function render(){
- const m=labels[market],enabled=saved[market].filter(r=>r.active),changed=dirty(),busy=timer!==null;
+ const entry=getMarket(market),m=esc(entry.name),enabled=entry.items.filter(r=>r.active),changed=dirty(),busy=timer!==null;
+ $('market').replaceChildren(...markets.map(option=>new Option(option.name,option.id)));
  $('market').value=market;
  $('docTab').setAttribute('aria-current',tab==='doc'?'page':'false');$('manageTab').setAttribute('aria-current',tab==='manage'?'page':'false');
  $('manageTab').textContent='检查项管理 ('+draft.length+')';$('documentPage').hidden=tab!=='doc';$('managePage').hidden=tab!=='manage';
- $('listTitle').textContent=m+'市场检查项';$('listCount').textContent='共 '+draft.length+' 项，已启用 '+draft.filter(r=>r.active).length+' 项';
+ $('listTitle').textContent=entry.name+'市场检查项';$('listCount').textContent='共 '+draft.length+' 项，已启用 '+draft.filter(r=>r.active).length+' 项';
  $('save').disabled=!changed;$('saveStatus').className=changed?'pending':'';$('saveStatus').textContent=feedback||(changed?'有未保存的更改':'已保存');
  $('items').innerHTML=draft.map((r,i)=>'<tr><td>'+esc(r.code)+'</td><td>'+esc(r.name)+'</td><td>'+esc(r.phrase)+'</td><td><span class="state '+(r.active?'':'off')+'">'+(r.active?'已启用':'已停用')+'</span></td><td class="actions"><button class="link" data-edit="'+i+'">编辑</button><button class="link" data-toggle="'+i+'">'+(r.active?'停用':'启用')+'</button></td></tr>').join('');
  $('filename').textContent=doc?doc.name:'尚未选择文档';$('stage').textContent=busy?'正在演示核查':results?'演示完成':doc?'已就绪':'等待导入';
  $('start').disabled=!doc||busy||!enabled.length||changed;$('cancel').disabled=!busy;
- $('docNotice').textContent=[note,changed?'当前市场有未保存的更改，请到检查项管理保存后再核查。':'',!enabled.length?'当前市场没有启用的检查项。':''].filter(Boolean).join(' ');
- $('footerStatus').textContent=m+'市场 · '+(tab==='manage'?(changed?'有未保存的更改':'检查项管理'):$('stage').textContent);
+ $('docNotice').textContent=[marketStorageError?storageError():'',note,changed?'当前市场有未保存的更改，请到检查项管理保存后再核查。':'',!enabled.length?'当前市场没有启用的检查项。':''].filter(Boolean).join(' ');
+ $('footerStatus').textContent=entry.name+'市场 · '+(tab==='manage'?(changed?'有未保存的更改':'检查项管理'):$('stage').textContent);
  const w=$('workspace');
  if(!doc){
   w.innerHTML='<div class="import"><span class="word" aria-hidden="true">W</span><h2>导入《设计开发要求》</h2><p class="sub">点击下方按钮选择 .docx 文件</p><button id="importButton" class="primary">选择 DOCX 文件</button><button class="link" id="example">使用示例文档</button><small>'+m+'市场 · '+enabled.length+' 个启用检查项</small></div>';
@@ -67,28 +127,121 @@ function pick(){$('file').click()}
 function setDoc(d){clearRun();doc=d;note=d.sample?'':'此原型仅预览文件名与核查范围。';render()}
 function updateDraft(){clearRun();note='';feedback='';render()}
 function persist(){
- try{localStorage.setItem(key(market),JSON.stringify(draft))}
- catch{feedback='保存失败，请检查浏览器存储权限后重试。';render();return false}
- saved[market]=copy(draft);clearRun();feedback='已保存 '+draft.length+' 项';note=doc?'检查基准已保存，请重新核查。':'';render();return true
+ const updated=markets.map(entry=>entry.id===market?{...entry,items:copy(draft)}:entry);
+ if(!saveMarkets(updated)){feedback=storageError();render();return false}
+ clearRun();feedback='已保存 '+draft.length+' 项';note=doc?'检查基准已保存，请重新核查。':'';render();return true
 }
-function switchTo(next){clearRun();market=next;draft=copy(saved[market]);pendingMarket=null;feedback='';note=doc?'已切换至'+labels[next]+'市场，请重新核查。':'';render()}
+function switchTo(next){clearRun();market=next;draft=copy(getMarket(next).items);pendingMarket=null;feedback='';note=doc?'已切换至'+getMarket(next).name+'市场，请重新核查。':'';render()}
 $('market').onchange=e=>{
  const next=e.target.value;if(!dirty()){switchTo(next);return}
- pendingMarket=next;e.target.value=market;$('switchTitle').textContent='切换到'+labels[next]+'市场前，保存更改吗？';$('switchText').textContent=labels[market]+'市场的检查项有未保存的更改。';$('switchError').textContent='';$('switchBox').showModal();$('stay').focus();
+ pendingMarket=next;e.target.value=market;$('switchTitle').textContent='切换到'+getMarket(next).name+'市场前，保存更改吗？';$('switchText').textContent=getMarket(market).name+'市场的检查项有未保存的更改。';$('switchError').textContent='';$('switchBox').showModal();$('stay').focus();
 };
 function stay(){pendingMarket=null;$('switchBox').close();$('market').focus()}
 $('stay').onclick=stay;$('switchBox').oncancel=e=>{e.preventDefault();stay()};
 function confirmSwitch(save){if(!pendingMarket)return;if(save&&!persist()){$('switchError').textContent=feedback;return}const next=pendingMarket;$('switchBox').close();switchTo(next);$('market').focus()}
 $('discard').onclick=()=>confirmSwitch(false);$('saveSwitch').onclick=()=>confirmSwitch(true);$('save').onclick=persist;
+function showMarketView(view,title){
+ for(const id of ['marketListView','marketForm','marketDeleteView'])$(id).hidden=id!==view;
+ $('marketTitle').textContent=title;
+}
+function showMarketList(message='',focusButton=''){
+ showMarketView('marketListView','市场管理');
+ const currentDirty=dirty();
+ const hint=markets.length===1?'至少保留一个市场。':
+  currentDirty?'请先到「检查项管理」保存当前市场的更改，或切换市场并放弃更改后，再删除该市场。':
+  '市场名单与名称保存后立即生效。';
+ $('marketHint').textContent=hint;
+ $('marketStatus').textContent=message;
+ $('marketStatus').hidden=!message;
+ $('marketRows').replaceChildren(...markets.map(entry=>{
+  const row=document.createElement('tr');
+  const active=entry.id===market;
+  const deletionBlocked=markets.length===1||(active&&currentDirty);
+  const count=active?draft.length:entry.items.length;
+  row.innerHTML='<th scope="row">'+esc(entry.name)+(active?'<span class="state">当前</span>':'')+'</th>'+
+   '<td>'+count+' 项</td><td class="market-actions"><button class="link" data-action="rename">编辑</button> '+
+   '<button class="link danger" data-action="delete"'+(deletionBlocked?' disabled':'')+'>删除</button></td>';
+  row.dataset.marketId=entry.id;
+  for(const button of row.querySelectorAll('button')){
+   button.setAttribute('aria-label',button.textContent+' '+entry.name);
+  }
+  return row;
+ }));
+ const targetRow=[...$('marketRows').rows].find(row=>row.dataset.marketId===marketTarget);
+ const targetButton=focusButton?targetRow?.querySelector('[data-action="'+focusButton+'"]'):null;
+ (targetButton||$('addMarket')).focus();
+}
+function openMarketEditor(entry){
+ marketTarget=entry?.id??null;
+ marketAction=entry?'rename':'add';
+ showMarketView('marketForm',entry?'编辑市场':'新增市场');
+ const input=$('marketForm').elements.marketName;
+ input.value=entry?.name??'';
+ $('marketFormError').textContent='';
+ input.focus();
+ input.select();
+}
+$('manageMarkets').onclick=()=>{
+ showMarketList(marketStorageError?storageError():'');
+ $('marketBox').showModal();
+};
+$('closeMarkets').onclick=()=>$('marketBox').close();
+$('marketBox').onclose=()=>$('manageMarkets').focus();
+$('addMarket').onclick=()=>openMarketEditor(null);
+$('cancelMarketEdit').onclick=()=>showMarketList('',marketAction==='rename'?'rename':'');
+$('cancelMarketDelete').onclick=()=>showMarketList('','delete');
+$('marketBox').oncancel=event=>{
+ if(!$('marketListView').hidden)return;
+ event.preventDefault();
+ showMarketList('',marketAction==='add'?'':marketAction);
+};
+$('marketRows').onclick=event=>{
+ const button=event.target.closest('button');
+ if(!button||button.disabled)return;
+ const entry=getMarket(button.closest('tr').dataset.marketId);
+ if(button.dataset.action==='rename'){openMarketEditor(entry);return}
+ marketTarget=entry.id;
+ marketAction='delete';
+ showMarketView('marketDeleteView','删除市场');
+ const fallback=markets.find(option=>option.id!==entry.id);
+ $('marketDeleteText').textContent='删除「'+entry.name+'」将同时移除该市场已保存的 '+entry.items.length+
+  ' 项检查项，此操作无法撤销。'+(entry.id===market?'删除后将切换到「'+fallback.name+'」。':'');
+ $('marketDeleteError').textContent='';
+ $('cancelMarketDelete').focus();
+};
+$('marketForm').onsubmit=event=>{
+ event.preventDefault();
+ const name=event.currentTarget.elements.marketName.value.trim();
+ if(!name){$('marketFormError').textContent='请输入市场名称。';return}
+ if(markets.some(entry=>entry.id!==marketTarget&&entry.name.toLowerCase()===name.toLowerCase())){
+  $('marketFormError').textContent='该市场名称已存在。';return
+ }
+ const adding=marketAction==='add';
+ const id=adding?'market-'+crypto.getRandomValues(new Uint32Array(4)).join('-'):marketTarget;
+ const updated=adding?[...markets,{id,name,items:[]}]:
+  markets.map(entry=>entry.id===id?{...entry,name}:entry);
+ if(!saveMarkets(updated)){$('marketFormError').textContent=storageError();return}
+ render();
+ marketTarget=id;
+ showMarketList(adding?'已新增「'+name+'」，可从「当前市场」切换。':'已保存市场名称「'+name+'」。','rename');
+};
+$('confirmMarketDelete').onclick=()=>{
+ const entry=getMarket(marketTarget);
+ const remaining=markets.filter(option=>option.id!==marketTarget);
+ if(!saveMarkets(remaining)){$('marketDeleteError').textContent=storageError();return}
+ if(entry.id===market)switchTo(remaining[0].id);
+ else render();
+ showMarketList('已删除「'+entry.name+'」。');
+};
 $('docTab').onclick=()=>selectTab('doc');$('manageTab').onclick=()=>selectTab('manage');$('pick').onclick=pick;
 $('file').onchange=e=>{const f=e.target.files[0];e.target.value='';if(!f)return;if(!/\.docx$/i.test(f.name)){note='请选择 .docx 格式的文件。';render();return}setDoc({name:f.name,sample:false})};
 $('start').onclick=()=>{
  if($('start').disabled)return;clearRun();note='';timer=setTimeout(()=>{
-  timer=null;results=saved[market].filter(r=>r.active).map(r=>{const hit=doc.sample&&sampleText.find(line=>line.includes(r.phrase));return {...r,status:doc.sample?(hit?'已配置':'未配置'):'待实际核查',detail:doc.sample?(hit||'在示例文本范围内未找到对应短语。'):'原型未读取文档内容。'}});render()
+  timer=null;results=getMarket(market).items.filter(r=>r.active).map(r=>{const hit=doc.sample&&sampleText.find(line=>line.includes(r.phrase));return {...r,status:doc.sample?(hit?'已配置':'未配置'):'待实际核查',detail:doc.sample?(hit||'在示例文本范围内未找到对应短语。'):'原型未读取文档内容。'}});render()
  },1200);render();
 };
 $('cancel').onclick=()=>{clearRun();note='本次演示已取消。';render()};
-function openEditor(i){editing=i;const form=$('editForm'),item=draft[i]||{};for(const k of ['code','name','phrase','expected'])form.elements[k].value=item[k]||'';$('editTitle').textContent=labels[market]+'市场 · '+(i===null?'新增':'编辑')+'检查项';$('editError').textContent='';$('editBox').showModal()}
+function openEditor(i){editing=i;const form=$('editForm'),item=draft[i]||{};for(const k of ['code','name','phrase','expected'])form.elements[k].value=item[k]||'';$('editTitle').textContent=getMarket(market).name+'市场 · '+(i===null?'新增':'编辑')+'检查项';$('editError').textContent='';$('editBox').showModal()}
 $('add').onclick=()=>openEditor(null);$('closeEdit').onclick=()=>$('editBox').close();
 $('items').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.hasAttribute('data-edit'))openEditor(Number(b.dataset.edit));else{const i=Number(b.dataset.toggle);draft[i].active=!draft[i].active;updateDraft();$('items').querySelector('[data-toggle="'+i+'"]').focus()}};
 $('editForm').onsubmit=e=>{e.preventDefault();const f=e.currentTarget;const row={};for(const k of ['code','name','phrase','expected'])row[k]=f.elements[k].value.trim();

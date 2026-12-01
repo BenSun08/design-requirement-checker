@@ -356,7 +356,8 @@ first required step of the governance rule in
 
 ### Market-specific checklists for design requirements (F11)
 
-**Status.** The owner approved the [interactive prototype](../prototype/multi-market/index.html).
+**Status.** The owner approved the market selection workflow demonstrated by
+the [interactive prototype](../prototype/multi-market/index.html).
 The next desktop version is tracked in [issue #26](https://github.com/BenSun08/design-requirement-checker/issues/26).
 Sections 3–13 and 15 describe the implemented single-baseline release, with
 F11 identified separately in the requirements table.
@@ -462,6 +463,14 @@ Market owners supply the actual engineering requirements.
 The prototype demonstrates interactions with browser storage and sample
 text. The desktop application must retain real DOCX ingestion, evidence,
 atomic save and recovery.
+
+The prototype also previews market administration for design review. Users
+can add an empty market, rename a market while retaining its checklist, and
+confirm deletion of a market and its saved checklist. The preview retains
+at least one market and requires the current market's draft to be resolved
+before deletion. Deleting the current market switches to the first remaining
+market, retains the document, and clears the previous verification result.
+Desktop market administration remains outside the F11 delivery scope.
 
 **Upgrading a single-baseline installation (F11.0, approved 2026-12-02).**
 When a recoverable unassigned baseline is found, show whether the primary
