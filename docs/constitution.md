@@ -255,6 +255,12 @@ switch, even a switch away and back, cannot make its results current.
 Market selection determines the checklist supplied to the matching engine.
 The evidence, coverage and classification rules in §§5–7 apply in every market.
 
+Where market administration is available, the workspace must always have
+at least one selectable market. Deletion requires explicit confirmation
+that identifies the market and the saved checklist affected. The current
+market cannot be deleted with an unresolved draft. A committed deletion
+of the current market follows the market switch invariants above.
+
 ## 9. Persistence principles
 
 The implemented single-baseline release uses UTF-8 JSON, `schemaVersion = 1`, stable `item_id` /
@@ -294,6 +300,15 @@ pending edits to it. A save, discard or recovery for one market must preserve
 the others. A switch with pending edits requires an explicit decision. A
 save-and-switch takes effect only after the source market's save succeeds.
 Failure preserves the source market, its last saved baseline and the draft.
+
+Market identity is stable and independent of its display name. Renaming
+preserves baseline, item and alias identities, checklist ownership and any
+pending edits. Creating a market starts with no checklist items. A market
+administration operation applies only after its durable change succeeds.
+Failure preserves the previous selection, market list, saved baselines and
+current draft. Deletion is scoped to the market named in the confirmation
+and its saved baseline. Other markets and the original legacy primary and
+backup are protected.
 
 **F11 upgrade contract (owner decision, 2026-12-02; desktop implementation
 pending).** Under the existing per-user application data root, each market
@@ -337,9 +352,12 @@ plugins, Word automation, editing customer DOCX, automatic updaters,
 multi-baseline/template frameworks and baseline history/versioning.
 
 The next-version design permits one local checklist baseline per supported
-market. This approval covers the market selection workflow specified in
-[spec.md §14](spec.md#14-future-features). Customer, order and controller
-templates, baseline history and shared storage remain outside this decision.
+market. The approved delivery scope covers the
+[F11 market selection workflow](spec.md#market-specific-checklists-for-design-requirements-f11).
+[F12 market administration](spec.md#market-administration-f12) defines a
+separate, unscheduled capability within the one-baseline-per-market model.
+Customer, order and controller templates, baseline history and shared
+storage remain outside this model.
 
 Future capabilities must first be recorded in `spec.md` (Future Features),
 then scheduled in `plan.md` and `tasks.md`, **before** implementation. Agents

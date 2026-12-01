@@ -74,6 +74,7 @@ Interface language: simplified Chinese. Documentation: English.
 | F09 | Explain evidence: raw text, matched term, transformations and all relevant candidates are inspectable | Implemented |
 | F10 | Failures distinct from absence: a failed extraction never produces an all-missing report; partial supported-scope coverage is visibly LIMITED | Implemented |
 | F11 | Select one current market for document review and checklist management. Protect pending edits on switch and verify the retained document against that market's saved, enabled items (§14). | Design approved. Desktop implementation pending. |
+| F12 | Maintain the local market list by adding an empty market, renaming a market and confirming deletion of a market and its saved checklist (§14). | Prototyped. Desktop delivery unscheduled. |
 
 ## 5. Domain model
 
@@ -464,14 +465,6 @@ The prototype demonstrates interactions with browser storage and sample
 text. The desktop application must retain real DOCX ingestion, evidence,
 atomic save and recovery.
 
-The prototype also previews market administration for design review. Users
-can add an empty market, rename a market while retaining its checklist, and
-confirm deletion of a market and its saved checklist. The preview retains
-at least one market and requires the current market's draft to be resolved
-before deletion. Deleting the current market switches to the first remaining
-market, retains the document, and clears the previous verification result.
-Desktop market administration remains outside the F11 delivery scope.
-
 **Upgrading a single-baseline installation (F11.0, approved 2026-12-02).**
 When a recoverable unassigned baseline is found, show whether the primary
 or backup supplied it and its item count. Offer `英国`, `意大利` and
@@ -489,6 +482,109 @@ backup may supply the legacy checklist when its primary is missing or
 damaged. Surface unreadable data and incompatible schemas explicitly.
 The legacy files remain available if the engineer returns to the older app.
 Changes made in one version after the upgrade stay in that version's files.
+
+### Market administration (F12)
+
+**Status.** The [interactive prototype](../prototype/multi-market/index.html)
+demonstrates the workflow. Desktop delivery is unscheduled and depends on
+the market-scoped workspace in F11.
+
+#### Problem statement
+
+An engineer who starts reviewing orders for a new market needs a dedicated
+checklist. Market names can change, and markets that are no longer used make
+the selector harder to navigate. Maintaining the list must protect checklists
+and the document under review.
+
+#### Solution
+
+Add `市场管理` beside the shared `当前市场` selector. The dialog lists the
+markets, their check-item counts and the current market. Maintainers can add
+an empty market, change a display name or confirm removal of a market and
+its saved checklist.
+
+#### User stories
+
+1. As a maintainer, I want to open market management from either tab, so
+   that I can manage markets without leaving my current work.
+2. As a maintainer, I want the list to identify the current market and show
+   each market's check-item count, so that I can identify the intended row.
+3. As a maintainer, I want a new market to start empty, so that I can build
+   its checklist from its own engineering requirements.
+4. As a reviewer, I want the new market to appear in the shared selector
+   after saving, so that I can choose when to switch.
+5. As a maintainer, I want clear feedback for a blank or duplicate name,
+   so that I can correct it before saving.
+6. As a maintainer, I want to rename a market and keep its checklist and
+   pending edits, so that I can correct a label without rebuilding my work.
+7. As a maintainer, I want the deletion confirmation to show the market and
+   saved check-item count, so that I understand what will be removed.
+8. As a maintainer, I want to cancel deletion and keep my full workspace,
+   so that I can reconsider the action.
+9. As a maintainer, I want to resolve pending checklist edits before I can
+   delete the current market, so that I can choose what to do with my draft.
+10. As a reviewer, I want the app to keep at least one market, so that there
+    is always a market to select.
+11. As a reviewer, I want to keep the imported document when deleting the
+    current market, so that I can explicitly rerun it under the replacement.
+12. As a maintainer, I want to retry a failed change with my input intact,
+    so that I can recover without losing work.
+13. As a maintainer, I want saved changes to survive restart, so that the
+    market list reflects my previous work.
+
+#### Implementation decisions
+
+- Keep market identity stable and independent of the display name. Use
+  that identity for the selector, checklist ownership and verification.
+  Show all check items, including disabled items, in the counts. For the
+  current market the count reflects its draft.
+- Trim leading and trailing whitespace from names. Reject empty names and
+  duplicates case-insensitively. Adding a market appends it to the list with
+  zero items and keeps the current selection. Renaming updates displayed
+  labels and retains the selection, saved checklist, draft and run scope.
+- Disable deletion of the last market and of the current market while its
+  draft has pending changes. Explain how to save the draft or switch away
+  using the existing discard option. The confirmation identifies the
+  market, the saved item count and, for the current market, its replacement.
+  Cancel and Escape return to the market list without applying the action.
+- After confirmed deletion of the current market, select the first remaining
+  market in selector order and apply the existing switch semantics. Keep
+  the imported document and clear the previous run, results, summary and
+  evidence selection. A late completion cannot restore them. Deleting a
+  different market preserves the current workspace.
+- Update the market list and affected checklist through the local persistence
+  boundary. Apply the visible change only after a successful write. On failure,
+  explain the error and retain the previous selection, checklist state and
+  the dialog input for retry.
+
+#### Testing decisions
+
+Use the existing Qt main-window workflow as the primary desktop acceptance
+seam, following the review workspace and startup tests. Drive user-visible
+controls with temporary storage, independently specified checklists and a
+synthetic DOCX. Check state through both tabs and a normal reopen. Inject
+write failures at the storage boundary and control late verification
+completions using the existing worker tests' approach.
+
+| Scenario | Observable acceptance |
+|---|---|
+| Add and select | Add a third market. The existing selection stays in place and the third market appears with zero items. Select it on either tab and verify that Start is disabled until there is a saved enabled item and a ready document. |
+| Validate and rename | Reject blank and duplicate names, including whitespace and case variants. Rename a market with saved items and a draft. Check that its visible name updates and its saved items and draft survive. |
+| Confirm and protect | Verify the deletion summary and cancellation. Check that the last market and the current market with a draft cannot be deleted. |
+| Delete and switch | Delete the current market with a ready document and a prior or in-flight run. Check the replacement selection, retained document, cleared results and rejection of late completions. Delete a non-current market and verify that the current workspace stays intact. |
+| Persist and retry | Reopen after adding, renaming and deleting. Inject a failed write for each operation, verify the previous durable and visible state, and retry successfully. |
+
+#### Out of scope
+
+Checklist cloning or merging, market reordering, delete undo or history, and
+shared market lists are outside this feature.
+
+#### Further notes
+
+The prototype uses browser storage. The desktop market-list format,
+crash-safe deletion and handling of the assignment record when its destination
+is deleted require a desktop design decision. The F11.0 legacy source must
+remain protected by the constitution's persistence rules.
 
 ### V0.2 candidates
 
