@@ -425,6 +425,120 @@ explicit path must continue to work.
 | A late UK worker can finish in Italy or after returning to the UK with the same document. Check both visible results and thread retirement. | F11.2, F11.4 |
 | The same code in both markets can hide an incorrect union or a stale expected description. Use different IDs and expected text, plus a disabled item. | F11.1, F11.4 |
 
+### F12 desktop persistence design
+
+**Status.** Design recorded. Desktop implementation and validation are
+unscheduled. This design applies when F12 adopts the F11 workspace.
+
+#### Market catalog
+
+The baseline store owns `markets/catalog/index.json` under the per-user
+application data root. The catalog is UTF-8 JSON with its own
+`schemaVersion = 1`, independent of the baseline schema.
+
+| Field | Meaning |
+|---|---|
+| `schemaVersion` | Catalog format version. Reject unsupported versions explicitly. |
+| `activeMarkets` | Ordered non-empty list of `{marketId, displayName}` entries. Keep the existing `UK` and `IT` identities when adopting F11. Allocate UUIDs for user-created markets. |
+| `selectedMarketId` | Last committed selected market. It must identify an active entry. |
+| `retiredMarkets` | Retired IDs with `cleanupState` of `pending` or `complete`. Retain these entries after cleanup and never reuse these IDs. |
+| `legacyAssignment` | Null, pending intent or completed receipt for the one legacy assignment. Preserve the F11.0 source role, SHA-256, baseline ID and destination market ID. A completed receipt also stores the destination display name at assignment as historical context. |
+
+Store checklist content in the existing v1 primary and backup pair for each
+market, addressed by its validated market ID. Paths are constructed by the
+store from validated IDs. Renaming changes one display value in the catalog.
+Adding an empty market requires no baseline file. Validate identifiers,
+name uniqueness, active and retired membership, and the selected ID before
+using the catalog. A completed receipt may reference an active or retired
+market. A pending intent must identify an active market.
+
+On first F12 adoption, seed UK and Italy in that order, import a valid F11
+selection or use UK, and carry forward the exact F11 assignment state and
+provenance. When importing an older receipt without a label, use the
+corresponding F11 display name. An unreadable or unsupported F11 assignment
+record blocks adoption and is reported. Prepare and flush the first catalog
+in a temporary sibling directory, then durably publish that directory at
+`markets/catalog/` under the store lock. A crash before publication leaves
+F11 metadata authoritative for the next adoption attempt. Once the published
+directory exists, a missing, damaged or unsupported index requires explicit
+recovery. Keep the F11 metadata as import evidence. Never merge it back
+automatically or substitute an older catalog that could reintroduce retired
+IDs or discard a completed receipt. In-place use of the pre-F12 market
+workspace against an adopted catalog is unsupported. The original root-level
+v1 baseline pair stays available to the single-baseline release.
+
+Serialize catalog mutations, managed baseline writes, legacy assignment
+and deletion cleanup under a store-owned cross-process lock. Re-read and
+validate authoritative state within the lock. Managed loads also check
+current membership under that coordination. Explicit-path legacy reads
+retain their existing contract. Commit catalog changes by writing and
+flushing a temporary file in the same directory and durably replacing the
+catalog. Verify the file and directory durability guarantees on the target
+desktop platforms before relying on them. When replacement may have
+committed but durability is unconfirmed, block further mutations and
+cleanup until the authoritative state is reconciled. Earlier snapshots
+may be retained for diagnosis only.
+
+#### Deletion transaction and restart
+
+1. Prepare a confirmation from the target ID, visible name, observed
+   baseline pair state and replacement market when applicable. Before
+   committing, recheck the confirmed state, current draft guard and
+   last-market guard. If another writer changed the confirmation inputs,
+   require a fresh confirmation. A pending legacy assignment to that
+   market must be resolved through the existing F11 recovery workflow
+   before deletion can proceed.
+2. Commit deletion in a single catalog replacement. Remove the active
+   entry, record its ID as retired with cleanup pending and update the
+   saved selection to the first remaining market if necessary. Preserve
+   the legacy assignment record. Until this commit succeeds, keep both
+   baseline files and the visible workspace intact. After it succeeds,
+   retire the market immediately and reject all managed loads and saves
+   for that ID. If it was current, apply the workspace switch rules.
+3. Only after the catalog retirement is durable, remove the retired
+   market's primary and backup from their exact store-owned paths. Treat
+   an already-missing member as complete for that file. Refuse cleanup if
+   a redirected path prevents establishing that the pair belongs to the
+   retired market. Leave unrelated entries and directories alone.
+   Record cleanup complete only after
+   durable removal of both files. If cleanup fails, report that the
+   market was removed and file cleanup is pending. Retry idempotently on
+   startup or explicit retry. A crash during cleanup leaves the same
+   market retired and never cancels the operation or exposes its files.
+
+#### Legacy assignment after retirement
+
+A completed receipt is a record of a verified historical copy. Keeping it
+requires neither the destination files nor the destination's active
+membership. When its destination is retired, report that the original
+assignment completed and its market was subsequently deleted. Do not
+offer another assignment, retarget the receipt or infer a new target from
+the replacement selection. Recreating the same display name creates a
+new market ID and an empty checklist. The root-level legacy primary and
+backup remain byte-for-byte intact.
+
+If assignment was deferred, F12 can offer any active market with neither
+a primary nor a backup. Confirmation still identifies an exact source and
+destination. Follow the F11 exact-byte install and restart rules. After
+verifying the destination, commit the completed receipt and selected
+market together in the catalog. Startup reconciliation of a pending
+intent uses its recorded destination and digest.
+
+#### Required validation before desktop delivery
+
+Exercise adoption with absent, deferred, pending and completed F11
+assignment state. Interrupt adoption before and after publication and
+verify that initialization is retried only before the catalog exists.
+For deletion, inject failures before catalog replacement, after retirement
+and after removal of each file. Reopen
+through normal startup and check selection, membership, both baseline
+paths, the cleanup state and the legacy bytes and receipt. Also exercise
+a concurrent save against a stale confirmation, attempts to write a retired
+ID, a corrupt or missing catalog, and recreation of the deleted name.
+Verify that deleting a completed assignment target never reoffers
+assignment. These are planned tests. Crash and power-loss verification
+are **NOT RUN**.
+
 ## 9. Release strategy
 
 No release tag, GitHub Release or pilot distribution exists for v0.1. The

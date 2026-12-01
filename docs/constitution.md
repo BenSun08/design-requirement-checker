@@ -305,10 +305,11 @@ Market identity is stable and independent of its display name. Renaming
 preserves baseline, item and alias identities, checklist ownership and any
 pending edits. Creating a market starts with no checklist items. A market
 administration operation applies only after its durable change succeeds.
-Failure preserves the previous selection, market list, saved baselines and
-current draft. Deletion is scoped to the market named in the confirmation
-and its saved baseline. Other markets and the original legacy primary and
-backup are protected.
+Failure before commit preserves the previous selection, market list, saved
+baselines and current draft. Deletion must durably retire the named market
+and commit any replacement selection before removing its baseline files.
+Retryable cleanup cannot undo retirement. Retired IDs are never reused.
+Other markets and the original legacy primary and backup are protected.
 
 **F11 upgrade contract (owner decision, 2026-12-02; desktop implementation
 pending).** Under the existing per-user application data root, each market
@@ -326,6 +327,12 @@ saved empty checklist or a backup alone, is protected. Migration must be
 restartable without overwriting files, duplicating assignment or reporting
 success before the destination has been verified. The startup market
 preference grants no authority to assign data.
+
+Once committed, a legacy assignment receipt remains evidence of that
+assignment even if the assigned market is later deleted. Retirement does
+not erase, retarget or reopen a completed assignment. Resolve a pending
+assignment to a market before retiring it. Catalog recovery must preserve
+committed retirement and assignment decisions.
 
 ## 10. Validation and evidence discipline
 

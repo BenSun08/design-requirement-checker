@@ -552,10 +552,17 @@ its saved checklist.
   the imported document and clear the previous run, results, summary and
   evidence selection. A late completion cannot restore them. Deleting a
   different market preserves the current workspace.
-- Update the market list and affected checklist through the local persistence
-  boundary. Apply the visible change only after a successful write. On failure,
-  explain the error and retain the previous selection, checklist state and
-  the dialog input for retry.
+- Update the market list through the local persistence boundary. Apply
+  the visible change after the market catalog commits. A failure before
+  commit retains the selection, checklist state and dialog input for
+  retry. A file cleanup failure after deletion commits leaves the market
+  removed and reports cleanup pending for retry.
+- If a legacy assignment is pending for the selected deletion target,
+  explain that the assignment must be resolved first. If the assignment
+  already completed, retain its historical receipt. When the assigned
+  market is later deleted, show that the assignment completed and the
+  destination was subsequently deleted. The original legacy files remain
+  available and the app does not offer a second assignment.
 
 #### Testing decisions
 
@@ -573,6 +580,8 @@ completions using the existing worker tests' approach.
 | Confirm and protect | Verify the deletion summary and cancellation. Check that the last market and the current market with a draft cannot be deleted. |
 | Delete and switch | Delete the current market with a ready document and a prior or in-flight run. Check the replacement selection, retained document, cleared results and rejection of late completions. Delete a non-current market and verify that the current workspace stays intact. |
 | Persist and retry | Reopen after adding, renaming and deleting. Inject a failed write for each operation, verify the previous durable and visible state, and retry successfully. |
+| Interrupted deletion | Interrupt after retirement and after removing each of the two checklist files. Reopen with the market still absent, finish cleanup and retain the replacement selection. |
+| Delete a legacy assignment target | Resolve a pending assignment before deletion. For a completed assignment, reopen after deletion and verify the historical outcome, unchanged legacy files and absence of a second assignment prompt. Recreating the name starts with an empty checklist. |
 
 #### Out of scope
 
@@ -581,10 +590,11 @@ shared market lists are outside this feature.
 
 #### Further notes
 
-The prototype uses browser storage. The desktop market-list format,
-crash-safe deletion and handling of the assignment record when its destination
-is deleted require a desktop design decision. The F11.0 legacy source must
-remain protected by the constitution's persistence rules.
+The prototype uses browser storage. The
+[F12 desktop persistence design](plan.md#f12-desktop-persistence-design)
+defines the catalog, deletion commit and legacy assignment receipt. Under
+F12, a deferred assignment can target any active market without a primary or
+backup, subject to the existing confirmation and verified-copy rules.
 
 ### V0.2 candidates
 
