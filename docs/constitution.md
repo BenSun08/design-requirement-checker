@@ -278,7 +278,8 @@ Invariant: never move the existing primary away before the new primary is
 successfully installed.
 
 Recovery: primary valid → load it; primary missing/invalid + backup valid →
-expose backup with `source="backup"`; both invalid/missing → explicit failure;
+expose backup with `source="backup"`; both files absent → `no-baseline`;
+files present but no usable copy → explicit failure;
 unsupported schema → explicit failure (distinct from corruption, on load
 **and** save). Never silently overwrite corrupt primary data during load.
 
@@ -294,10 +295,22 @@ the others. A switch with pending edits requires an explicit decision. A
 save-and-switch takes effect only after the source market's save succeeds.
 Failure preserves the source market, its last saved baseline and the draft.
 
-Any future change to the storage format or layout must preserve existing
-user data, stable identities, atomic replacement and explicit recovery
-outcomes. A legacy baseline has no stored market identity. Its assignment
-and migration require a recorded decision before changing on-disk data.
+**F11 upgrade contract (owner decision, 2026-12-02; desktop implementation
+pending).** Under the existing per-user application data root, each market
+owns `markets/UK/baseline.json` or `markets/IT/baseline.json` and its
+adjacent `baseline.json.bak`. Each baseline keeps the UTF-8 v1 payload.
+The market directory supplies the scope. Normal saves and recovery operate
+on that market's pair only.
+
+The root-level legacy pair stays at its original paths with its original
+bytes. The user may explicitly assign a recoverable legacy snapshot to
+one market or defer assignment. Assignment copies the validated source
+into a destination with neither primary nor backup. Preserve the baseline,
+item and alias IDs and all item fields. An existing destination, even a
+saved empty checklist or a backup alone, is protected. Migration must be
+restartable without overwriting files, duplicating assignment or reporting
+success before the destination has been verified. The startup market
+preference grants no authority to assign data.
 
 ## 10. Validation and evidence discipline
 

@@ -291,7 +291,7 @@ Milestone A — v0.1 Internal Demo        DONE (2026-09-23)
 Milestone B — production validation      DEFERRED by owner
               (Task 6 measurement, Task 7 deployment, thresholds)
 Next desktop change — F11                DESIGN APPROVED / IMPLEMENTATION PLANNED
-              market-specific UK and Italy checklists; legacy migration decision open
+              market-specific UK and Italy checklists; F11.0 upgrade contract approved
 V0.2 — usability & review enhancements   CANDIDATE (not scheduled)
               export, enhanced diff, fuzzy candidates, manual confirmation,
               improved preview, drag-and-drop, customer/order templates, versions
@@ -324,13 +324,78 @@ Use the same import action for both controller families. Market owners supply
 engineering content. Prototype seed rows, browser storage and demo matching
 are confined to the prototype.
 
-**Delivery order.** First record the legacy-data decision (F11.0), then deliver
+**Delivery order.** The owner settled the legacy-data decision (F11.0). Next deliver
 market storage (F11.1), draft and run invalidation (F11.2), the shared selector
 and guarded switch (F11.3), and integrated DOCX acceptance (F11.4).
 The [execution checklist](tasks.md#f11-market-specific-checklists) owns the
 test cases, commands and commit boundaries. For implementation, use
 `superpowers:subagent-driven-development` or `superpowers:executing-plans`
 according to the owner's choice. Approval of this plan and execution are separate.
+
+#### F11.0 review of the existing store
+
+The v1 serializer records `schemaVersion`, `baselineId` and `items`. It
+records no market. A temporary-directory probe exercised eight inputs through
+the current application loader. Neither the primary nor its backup changed
+on read. The returned source was:
+
+| Synthetic v1 input | Observed outcome |
+|---|---|
+| Neither file exists | `no-baseline`, empty ID |
+| Valid empty primary with ID L; no backup | `primary`, ID L |
+| Valid primary L and valid backup B | `primary`, ID L |
+| Missing or malformed primary; valid backup L (two cases) | `backup`, ID L |
+| Malformed primary and backup | `load-error` |
+| Unsupported primary with valid backup, or missing primary with unsupported backup (two cases) | `unsupported-schema` |
+
+A separate probe saved over a valid, zero-item destination. Ordinary save
+installed the new ID and rotated the previous primary to backup. A migration
+that must preserve an occupied destination cannot use this operation without
+an exclusive destination check. Even a saved empty checklist has an owner.
+
+#### F11.0 upgrade and recovery decision
+
+The owner selected independent market files and explicit, deferrable legacy
+assignment on 2026-12-02. A single multi-market container would require a new
+container contract and joint recovery of both markets. Separate pairs retain
+the existing v1 payload and isolate replacement and backup recovery. Leaving
+the legacy pair permanently outside the app would preserve it but give the
+engineer no way to bring the checklist into use. The chosen workflow provides
+that path without assuming all historic files belong to the UK.
+
+Use the paths in [constitution §9](constitution.md#9-persistence-principles).
+Resolve legacy reads once from the original application data root. A new
+installation starts in the UK. Restore the last successfully selected market
+on later launches; an unavailable preference falls back to the UK display.
+Report unreadable settings. Selecting a market never imports legacy data.
+
+| Before (synthetic example) | Required outcome after upgrade or retry |
+|---|---|
+| No legacy file or backup and no market files | Show UK with zero items. Loading creates no baseline. Each market receives its own new ID on its first explicit save. |
+| Valid legacy primary L and prior backup B; user selects Italy | Copy the exact verified L bytes to the Italian primary. Its first install creates no Italian backup. Preserve both old files and every ID. Report source, destination and count. Subsequent Italian saves rotate only the Italian primary. |
+| Missing or damaged legacy primary; valid backup L | Identify the source as backup before confirmation. On assignment, copy L as the new market primary. Preserve the missing/damaged source state and original backup. |
+| Both legacy files unusable, including corruption with no backup | Show the load error, offer the legacy location for recovery, and leave all files intact. No sample checklist or other market supplies replacement data. |
+| Unsupported legacy primary and valid backup, or unsupported backup needed for recovery | Report incompatible schema and stop assignment. Ordinary startup can still load independent market data. A valid supported primary is sufficient without consulting an unused backup. |
+| User chooses to defer | Preserve the legacy pair, create no market baseline, and expose resume in checklist management. Resume revalidates the source and destination. |
+| Destination has a primary, a saved zero-item baseline, an unreadable file, or only a backup | Report the occupied destination; preserve its pair and the legacy pair. No merge or replacement. A verified retry of this very assignment is the only completion case described below. |
+| Crash before the destination is installed | Keep the original pair and previous active market. Resume or defer the recorded assignment after rechecking source identity and destination availability. |
+| Crash after installation and before completion is recorded | Reconcile the pending operation against the recorded destination and exact source digest. A verified match completes it once; conflicting or unprovable state is reported without writing either market. |
+| Normal restart, later edit or app downgrade | A completed assignment is not offered a second time, even if the destination is later edited. A downgraded app reads the original legacy paths. New edits on either side are never merged or copied back automatically. |
+
+**Implementation constraints for F11.1.** Keep installation state separate
+from the v1 payload. Record the confirmed source (primary or backup), its
+SHA-256 and baseline ID, the destination and a pending/completed outcome.
+Persist the pending intent before installation. Serialize conflicting
+writers, recheck the pair and publish the verified bytes atomically without
+clobbering an occupied destination. Reopen and validate the installed file
+before committing completion and the selected market. Keep pending intent
+on failure, report the phase and allow retry. If the source changed before
+installation, require fresh review. If the record is damaged or concurrent
+ownership cannot be established, preserve all files and report the conflict.
+An ordinary save uses the existing copy-not-move rotation: if final
+replacement fails after backup rotation, the primary remains valid but the
+backup may already contain that same primary. Recovery in either market
+must always use its own pair.
 
 #### Responsibilities and planned interfaces
 

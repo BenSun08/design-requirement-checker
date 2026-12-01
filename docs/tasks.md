@@ -124,7 +124,7 @@ not start them without explicit owner authorization.
 ## F11 market-specific checklists
 
 **Status.** The prototype and product requirements are approved. These tasks
-are planned and unchecked. Start with the migration decision. Desktop
+include a recorded F11.0 decision; F11.1–4 remain planned and unchecked. Desktop
 implementation, desktop acceptance and release are separate milestones.
 Use the interfaces and review focus in the [F11 implementation plan](plan.md#f11-implementation-plan)
 and the six acceptance scenarios in the [specification](spec.md#testing-decisions).
@@ -148,22 +148,17 @@ A selection that collects zero tests does not satisfy either step.
 
 ### F11.0 — Decide how existing installations upgrade
 
-- [ ] Inspect the current v1 primary and backup contract in `docs/constitution.md`
-  §9, `src/design_requirement_checker/baseline_store.py` and
-  `tests/test_baseline_store.py`. Use synthetic inputs covering first launch,
-  valid unscoped data, backup-only recovery, corruption, unsupported schema
-  and an already populated destination.
-- [ ] Present the owner with file-per-market and single-container layouts,
-  schema compatibility, and the consequences of explicit legacy assignment
-  versus leaving the legacy baseline available pending assignment. Specify
-  reads/writes, backup ownership, interruption, retry and rollback for each
-  case. The initial UK use case does not identify the owner of a v1 file.
-- [ ] Record the owner's choice in the canonical persistence contract and
-  this plan, including startup market selection and how the user learns the
-  outcome. Acceptance requires an unambiguous before/after example for
-  each case, preserving stable IDs and recoverable original data. If the
-  choice is outstanding, leave F11.1 pending and perform no migration.
-  Commit the decision as `docs(storage): record the market migration contract`.
+**Owner decision recorded, 2026-12-02.** The engineer explicitly assigns
+the legacy baseline to the UK or Italy, or defers. Each market owns its v1
+primary and backup. A new installation starts in the UK; assignment selects
+the destination, and future launches restore the last successful selection.
+See the [upgrade and recovery matrix](plan.md#f110-upgrade-and-recovery-decision)
+and [persistence contract](constitution.md#9-persistence-principles).
+
+Review evidence: 48 existing storage tests passed. Eight isolated synthetic
+load cases preserved the input bytes. A separate occupied-destination probe
+confirmed ordinary save replaces a valid empty baseline. Migration, crash
+replay and desktop acceptance are **NOT RUN**. F11.1 is the next planned task.
 
 ### F11.1 — Isolate market persistence and implement the approved upgrade
 
@@ -187,6 +182,8 @@ A selection that collects zero tests does not satisfy either step.
   the recorded state before and after a second startup and after an injected
   interruption. Assert the legacy IDs, approved recovery behavior, distinct
   corruption/unsupported-schema outcomes and absence of cross-market fallback.
+  Include a backup-only or saved-empty destination and a changed legacy
+  source during retry. Assert byte equality for both original legacy files.
 - [ ] Run `python -m pytest tests/test_baseline_store.py tests/test_application.py -k f11 -q` for the red result.
 - [ ] Implement `Market` and the two market load/save interfaces from the
   plan. Reuse the existing validation and atomic save phases. Validate
@@ -249,6 +246,9 @@ normal startup and visible controls in `tests/test_startup.py`,
   Update the startup subprocess fixture to redirect the new storage lookup
   as well as the legacy path before starting Qt. Keep the header selector
   usable during verification so a switch can cancel and invalidate the run.
+- [ ] Extend the startup test through fresh install, defer/resume and explicit
+  assignment from backup. Reopen after successful and cancelled switches;
+  check the displayed market, persisted selection and assignment feedback.
 - [ ] Rerun the focused command and the three complete suites. Commit
   `feat(ui): switch market checklists across the desktop workspace`.
 

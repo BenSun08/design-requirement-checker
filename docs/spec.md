@@ -461,10 +461,25 @@ Market owners supply the actual engineering requirements.
 
 The prototype demonstrates interactions with browser storage and sample
 text. The desktop application must retain real DOCX ingestion, evidence,
-atomic save and recovery. The on-disk layout, schema evolution and assignment
-of existing unscoped baselines to a market remain open. Decide migration
-before implementing storage changes and preserve baseline, item and alias
-identities. No market may acquire another market's baseline by fallback.
+atomic save and recovery.
+
+**Upgrading a single-baseline installation (F11.0, approved 2026-12-02).**
+When a recoverable unassigned baseline is found, show whether the primary
+or backup supplied it and its item count. Offer `英国`, `意大利` and
+`暂不归属`. Require an explicit destination confirmation. Deferring keeps
+the original files available and allows normal market work. Keep a visible
+way to resume assignment from checklist management. If the destination
+already has a primary or backup, explain the conflict and keep both sets
+of data. The engineer can choose another unused market or defer.
+
+After successful assignment, identify the source, selected market and item
+count, and open that market. A fresh installation shows the UK. Subsequent
+launches restore the most recent successful market selection. A cancelled
+switch or failed save-and-switch retains the previous selection. A valid
+backup may supply the legacy checklist when its primary is missing or
+damaged. Surface unreadable data and incompatible schemas explicitly.
+The legacy files remain available if the engineer returns to the older app.
+Changes made in one version after the upgrade stay in that version's files.
 
 ### V0.2 candidates
 
