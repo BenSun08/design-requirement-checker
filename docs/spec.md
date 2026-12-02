@@ -9,9 +9,11 @@ built lives in [plan.md](plan.md); work status lives in [tasks.md](tasks.md).
 ## 1. Product overview
 
 Commercial-vehicle electrical/software engineers prepare order-specific
-《设计开发要求》 (design & development requirement) documents for drive
-modules. Today they repeatedly search a Word document for each expected
-function and manually interpret wording and deletion formatting.
+《设计开发要求》 (design and development requirements) documents. The
+first release serves engineers checking UK drive-module requirements. They
+look for expected functions and interpret wording and deletion formatting.
+The approved next-version workflow extends this work to multiple markets
+and to master/slave domain controllers (§14).
 
 The Design Requirement Checker is a **local desktop application** that checks
 a selected `.docx` against an engineer-maintained checklist baseline and
@@ -71,6 +73,8 @@ Interface language: simplified Chinese. Documentation: English.
 | F08 | Deterministic offline checking: same document, baseline and rule revision yield equivalent results; no network needed | Implemented |
 | F09 | Explain evidence: raw text, matched term, transformations and all relevant candidates are inspectable | Implemented |
 | F10 | Failures distinct from absence: a failed extraction never produces an all-missing report; partial supported-scope coverage is visibly LIMITED | Implemented |
+| F11 | Select one current market for document review and checklist management. Protect pending edits on switch and verify the retained document against that market's saved, enabled items (§14). | Design approved. Desktop implementation pending. |
+| F12 | Maintain the local market list by adding an empty market, renaming a market and confirming deletion of a market and its saved checklist (§14). | Prototyped. Desktop delivery unscheduled. |
 
 ## 5. Domain model
 
@@ -258,7 +262,8 @@ default window is 1440 × 900 with a 1024 × 600 minimum.
 
 ## 9. Baseline management
 
-检查项管理 opens a checklist workspace over one local baseline:
+In the implemented release, 检查项管理 opens a checklist workspace over one
+local baseline:
 
 - Add/edit dialog: required code (unique), name, detection phrase; optional
   expected description, category, notes; aliases one per line. Stable
@@ -285,7 +290,7 @@ default window is 1440 × 900 with a 1024 × 600 minimum.
 
 ## 10. Persistence behavior
 
-One local baseline as UTF-8 JSON (`schemaVersion = 1`) at
+The implemented release stores one local baseline as UTF-8 JSON (`schemaVersion = 1`) at
 `QStandardPaths.AppDataLocation / baseline.json` (on Windows under the
 per-user AppData directory — never beside the executable), with
 `baseline.json.bak` backup recovery, two-temp-file atomic save and strict
@@ -350,6 +355,247 @@ implemented without explicit owner authorization; adding one here is the
 first required step of the governance rule in
 [constitution.md §11](constitution.md).
 
+### Market-specific checklists for design requirements (F11)
+
+**Status.** The owner approved the market selection workflow demonstrated by
+the [interactive prototype](../prototype/multi-market/index.html).
+The next desktop version is tracked in [issue #26](https://github.com/BenSun08/design-requirement-checker/issues/26).
+Sections 3–13 and 15 describe the implemented single-baseline release, with
+F11 identified separately in the requirements table.
+
+#### Problem statement
+
+An engineer reviewing an Italian order needs different checks from those
+used for a UK order. With one checklist, changing the rules for the Italian
+review risks overwriting the UK configuration. The same engineer may also
+review drive-module and master/slave domain-controller documents.
+
+#### Solution
+
+Use the window title `设计开发要求核查工具`, heading `设计开发要求核查`
+and a single upper-right `当前市场` dropdown shared by `文档核查` and
+`检查项管理`. Support the UK (`英国`) and Italy (`意大利`) through the same
+document import and verification workflow. The selected market determines
+the checklist. Both controller families use the same entry point.
+
+#### User stories
+
+1. As a reviewer, I want to import either controller family's document through
+   `导入《设计开发要求》`, so that I can start without classifying the controller.
+2. As a reviewer, I want to see the same current market on both tabs, so that
+   I know which checklist I am editing or running.
+3. As a maintainer, I want to add, edit, enable, disable or confirm deletion of
+   items in the selected market, so that I can maintain its baseline independently.
+4. As a maintainer, I want to see the total, enabled count and pending-save state
+   after an edit, so that I can check my work before saving.
+5. As a reviewer, I want to see the selected market and enabled-item count before
+   import, and the codes and names under `本次核查范围` once a document is ready,
+   so that I can check the run scope before selecting `开始核查`.
+6. As a reviewer, I want to keep my imported document when I switch markets,
+   so that I can explicitly rerun it with the new checklist.
+7. As a maintainer, I want to save my current market's edits before switching,
+   so that I can return to the same saved checklist later.
+8. As a maintainer, I want to discard my pending edits and switch, so that
+   the current market keeps its last saved configuration.
+9. As a maintainer, I want to stay in the current market with my draft intact,
+   so that I can finish editing. If saving fails, I need the reason and a way to retry.
+10. As a reviewer, I want the results and source evidence to belong to the
+    selected market and document, even when a previous run finishes late.
+
+#### Implementation decisions
+
+- `选择 DOCX` and `选择 DOCX 文件` open the same local file picker.
+  `检查项管理` shows the current market's total count, including disabled
+  items. The management page shows total and enabled counts separately.
+  Apply the existing item fields and validation rules (§9) within that
+  market. Identical codes in two markets can refer to independently maintained items.
+- A draft belongs to the current market across tab changes. `保存基准`
+  saves only that market. Verification uses the saved enabled items. Disable
+  `开始核查` while edits are pending, when there is no ready document, when
+  no items are enabled, or while a run is in progress. Explain pending edits
+  or an empty scope where the reviewer would start the run.
+- A clean switch updates both tabs immediately. Keep the imported document.
+  Clear the previous results, summary and evidence selection. Show the new
+  scope and prompt the engineer to rerun. With no imported document, keep
+  the import view and update its market and count.
+- For a dirty switch, the dropdown continues to show the **source** market.
+  The dialog names the destination in its question and the source in its
+  explanation. For example, `切换到英国市场前，保存更改吗？` and
+  `意大利市场的检查项有未保存的更改。`
+
+| Choice | Observable outcome |
+|---|---|
+| 保存并切换 | Save the source market. On success, switch to the destination. On failure, show the reason and retain the source selection and draft for retry. |
+| 放弃更改并切换 | Discard only the source draft, retain its last saved baseline and switch to the destination. |
+| 留在当前市场 | Keep the source selection and all pending edits. Escape has the same effect. |
+
+- Verify the same document under the new market using the existing DOCX
+  adapter and deterministic matching rules (§§5–7). Only an explicit new
+  run can produce results for that market. The local persistence boundary
+  owns saving and recovery. Each market's saved items survive restart.
+
+#### Testing decisions
+
+Use the existing Qt main-window workflow as the primary acceptance test.
+Drive the visible controls with isolated temporary baseline storage, a
+synthetic DOCX and independently specified checklists. Assert the visible
+market, item counts, enabled actions, results and evidence. Reload saved
+data through normal startup. Use the existing storage boundary for a
+controlled write failure and the existing worker controls for late completions.
+
+| Scenario | Acceptance condition for the desktop implementation |
+|---|---|
+| Same document, two markets | Give the two markets different enabled items, including an overlapping code with different text. Switch and rerun. Each run shows only its own saved enabled items and expected descriptions. The document fingerprint and source bytes are preserved. |
+| Manage and restart | Make an edit in Italy. Both tabs identify Italy. The draft shows updated counts and blocks a run. Save, close and reopen. Italy retains its edit and the UK baseline retains its prior contents and IDs. |
+| Resolve pending edits | Exercise each dialog choice and Escape from the same initial draft. Check the selected market, the visible draft on return and both baselines after reopening against the table above. |
+| Save fails during a switch | Inject a write failure. Check the error, source selection, editable draft and previously saved data. Remove the failure and retry. The source edit persists and the destination becomes current. |
+| Empty scope or no document | Disable every item and save. Show zero enabled items and disable Start. Switch before importing a file. The import view identifies the new market and Start remains disabled. |
+| Switch during or after verification | Release a controlled old worker after switching, including a round trip back to the original market. Its results, summary and evidence stay cleared until a fresh run completes. |
+
+#### Out of scope
+
+Controller selection or inference, controller-specific matching rules,
+customer/order templates, market administration, baseline history and
+cloud sync are outside F11. The example items and counts illustrate the UI.
+Market owners supply the actual engineering requirements.
+
+#### Further notes
+
+The prototype demonstrates interactions with browser storage and sample
+text. The desktop application must retain real DOCX ingestion, evidence,
+atomic save and recovery.
+
+**Upgrading a single-baseline installation (F11.0, approved 2026-12-02).**
+When a recoverable unassigned baseline is found, show whether the primary
+or backup supplied it and its item count. Offer `英国`, `意大利` and
+`暂不归属`. Require an explicit destination confirmation. Deferring keeps
+the original files available and allows normal market work. Keep a visible
+way to resume assignment from checklist management. If the destination
+already has a primary or backup, explain the conflict and keep both sets
+of data. The engineer can choose another unused market or defer.
+
+After successful assignment, identify the source, selected market and item
+count, and open that market. A fresh installation shows the UK. Subsequent
+launches restore the most recent successful market selection. A cancelled
+switch or failed save-and-switch retains the previous selection. A valid
+backup may supply the legacy checklist when its primary is missing or
+damaged. Surface unreadable data and incompatible schemas explicitly.
+The legacy files remain available if the engineer returns to the older app.
+Changes made in one version after the upgrade stay in that version's files.
+
+### Market administration (F12)
+
+**Status.** The [interactive prototype](../prototype/multi-market/index.html)
+demonstrates the workflow. Desktop delivery is unscheduled and depends on
+the market-scoped workspace in F11.
+
+#### Problem statement
+
+An engineer who starts reviewing orders for a new market needs a dedicated
+checklist. Market names can change, and markets that are no longer used make
+the selector harder to navigate. Maintaining the list must protect checklists
+and the document under review.
+
+#### Solution
+
+Add `市场管理` beside the shared `当前市场` selector. The dialog lists the
+markets, their check-item counts and the current market. Maintainers can add
+an empty market, change a display name or confirm removal of a market and
+its saved checklist.
+
+#### User stories
+
+1. As a maintainer, I want to open market management from either tab, so
+   that I can manage markets without leaving my current work.
+2. As a maintainer, I want the list to identify the current market and show
+   each market's check-item count, so that I can identify the intended row.
+3. As a maintainer, I want a new market to start empty, so that I can build
+   its checklist from its own engineering requirements.
+4. As a reviewer, I want the new market to appear in the shared selector
+   after saving, so that I can choose when to switch.
+5. As a maintainer, I want clear feedback for a blank or duplicate name,
+   so that I can correct it before saving.
+6. As a maintainer, I want to rename a market and keep its checklist and
+   pending edits, so that I can correct a label without rebuilding my work.
+7. As a maintainer, I want the deletion confirmation to show the market and
+   saved check-item count, so that I understand what will be removed.
+8. As a maintainer, I want to cancel deletion and keep my full workspace,
+   so that I can reconsider the action.
+9. As a maintainer, I want to resolve pending checklist edits before I can
+   delete the current market, so that I can choose what to do with my draft.
+10. As a reviewer, I want the app to keep at least one market, so that there
+    is always a market to select.
+11. As a reviewer, I want to keep the imported document when deleting the
+    current market, so that I can explicitly rerun it under the replacement.
+12. As a maintainer, I want to retry a failed change with my input intact,
+    so that I can recover without losing work.
+13. As a maintainer, I want saved changes to survive restart, so that the
+    market list reflects my previous work.
+
+#### Implementation decisions
+
+- Keep market identity stable and independent of the display name. Use
+  that identity for the selector, checklist ownership and verification.
+  Show all check items, including disabled items, in the counts. For the
+  current market the count reflects its draft.
+- Trim leading and trailing whitespace from names. Reject empty names and
+  duplicates case-insensitively. Adding a market appends it to the list with
+  zero items and keeps the current selection. Renaming updates displayed
+  labels and retains the selection, saved checklist, draft and run scope.
+- Disable deletion of the last market and of the current market while its
+  draft has pending changes. Explain how to save the draft or switch away
+  using the existing discard option. The confirmation identifies the
+  market, the saved item count and, for the current market, its replacement.
+  Cancel and Escape return to the market list without applying the action.
+- After confirmed deletion of the current market, select the first remaining
+  market in selector order and apply the existing switch semantics. Keep
+  the imported document and clear the previous run, results, summary and
+  evidence selection. A late completion cannot restore them. Deleting a
+  different market preserves the current workspace.
+- Update the market list through the local persistence boundary. Apply
+  the visible change after the market catalog commits. A failure before
+  commit retains the selection, checklist state and dialog input for
+  retry. A file cleanup failure after deletion commits leaves the market
+  removed and reports cleanup pending for retry.
+- If a legacy assignment is pending for the selected deletion target,
+  explain that the assignment must be resolved first. If the assignment
+  already completed, retain its historical receipt. When the assigned
+  market is later deleted, show that the assignment completed and the
+  destination was subsequently deleted. The original legacy files remain
+  available and the app does not offer a second assignment.
+
+#### Testing decisions
+
+Use the existing Qt main-window workflow as the primary desktop acceptance
+seam, following the review workspace and startup tests. Drive user-visible
+controls with temporary storage, independently specified checklists and a
+synthetic DOCX. Check state through both tabs and a normal reopen. Inject
+write failures at the storage boundary and control late verification
+completions using the existing worker tests' approach.
+
+| Scenario | Observable acceptance |
+|---|---|
+| Add and select | Add a third market. The existing selection stays in place and the third market appears with zero items. Select it on either tab and verify that Start is disabled until there is a saved enabled item and a ready document. |
+| Validate and rename | Reject blank and duplicate names, including whitespace and case variants. Rename a market with saved items and a draft. Check that its visible name updates and its saved items and draft survive. |
+| Confirm and protect | Verify the deletion summary and cancellation. Check that the last market and the current market with a draft cannot be deleted. |
+| Delete and switch | Delete the current market with a ready document and a prior or in-flight run. Check the replacement selection, retained document, cleared results and rejection of late completions. Delete a non-current market and verify that the current workspace stays intact. |
+| Persist and retry | Reopen after adding, renaming and deleting. Inject a failed write for each operation, verify the previous durable and visible state, and retry successfully. |
+| Interrupted deletion | Interrupt after retirement and after removing each of the two checklist files. Reopen with the market still absent, finish cleanup and retain the replacement selection. |
+| Delete a legacy assignment target | Resolve a pending assignment before deletion. For a completed assignment, reopen after deletion and verify the historical outcome, unchanged legacy files and absence of a second assignment prompt. Recreating the name starts with an empty checklist. |
+
+#### Out of scope
+
+Checklist cloning or merging, market reordering, delete undo or history, and
+shared market lists are outside this feature.
+
+#### Further notes
+
+The prototype uses browser storage. The
+[F12 desktop persistence design](plan.md#f12-desktop-persistence-design)
+defines the catalog, deletion commit and legacy assignment receipt. Under
+F12, a deferred assignment can target any active market without a primary or
+backup, subject to the existing confirmation and verified-copy rules.
+
 ### V0.2 candidates
 
 Not scheduled, not committed; each needs a product decision first.
@@ -371,7 +617,7 @@ Not scheduled, not committed; each needs a product decision first.
   never a Word-page fidelity claim.
 - **Drag-and-drop DOCX import** — Status: V0.2 candidate. Goal: drop a
   file onto the window. Constraint: same validation as file-dialog import.
-- **Multiple baselines / customer templates** — Status: V0.2 candidate
+- **Customer or order templates** — Status: V0.2 candidate
   (already deferred from MVP scope). Goal: per-customer or per-order
   checklists. Constraint: stable identity and invalidation semantics must
   survive the selection model.
