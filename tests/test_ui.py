@@ -2749,3 +2749,99 @@ class TestPrototypeProportions:
                 )
                 assert search_top > filters_bottom
         window.close()
+
+
+def test_f11_draft_across_tabs(qapp, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import baseline_store
+
+    baseline_path = tmp_path / "baseline.json"
+    monkeypatch.setattr(baseline_store, "default_path", lambda: baseline_path)
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: None)
+    window = MainWindow(check_items=(_item(),))
+    document = _document(_block("body:p0", "功能"))
+    window.set_document(document)
+    generation = window.start_verification()
+    window.complete_verification(generation, _completed_outcome(document).results)
+    assert window.results
+    window._nav_tabs.setCurrentIndex(1)
+    page = window._management_page
+    next(button for button in page.findChildren(QPushButton) if button.text() == "禁用").click()
+    window._nav_tabs.setCurrentIndex(0)
+    assert window.results == ()
+    assert not window._run_button.isEnabled()
+    assert window._summary_cards_row.isHidden()
+    assert not window._detail_view.toPlainText()
+    window._on_run_clicked()
+    assert window.state is UiState.READY
+    window._nav_tabs.setCurrentIndex(1)
+    assert not page.current_items()[0].enabled
+    next(button for button in page.findChildren(QPushButton) if button.text() == "启用").click()
+    window._nav_tabs.setCurrentIndex(0)
+    assert window._run_button.isEnabled()
+    window._nav_tabs.setCurrentIndex(1)
+    next(button for button in page.findChildren(QPushButton) if button.text() == "禁用").click()
+    next(button for button in page.findChildren(QPushButton) if button.text() == "保存基准").click()
+    reopened, _, _ = baseline_store.load_baseline(baseline_path)
+    assert reopened[0].item_id == "a"
+    assert not reopened[0].enabled
+    window._nav_tabs.setCurrentIndex(0)
+    assert not window._run_button.isEnabled()
+    window.close()
+
+
+@pytest.mark.parametrize("terminal", ["success", "cancelled", "error"])
+def test_f11_late_verification(qapp, monkeypatch, worker_window, terminal):
+    from design_requirement_checker import application
+
+    entered_old, entered_new = threading.Event(), threading.Event()
+    release_old, release_new = threading.Event(), threading.Event()
+    calls = []
+
+    def controlled_verify(document, items, cancel_check=None):
+        calls.append(cancel_check)
+        if len(calls) == 1:
+            entered_old.set()
+            assert release_old.wait(5)
+            if terminal == "error":
+                raise RuntimeError("stale failure")
+            if terminal == "cancelled":
+                return VerificationOutcome(
+                    document.document_id, document.coverage, (), VerificationState.CANCELLED, ()
+                )
+        else:
+            entered_new.set()
+            assert release_new.wait(5)
+        return _completed_outcome(document)
+
+    monkeypatch.setattr(application, "verify_document", controlled_verify)
+    window = worker_window(check_items=(_item(),))
+    window.set_document(_document(_block("body:p0", "功能")))
+    window._run_button.click()
+    assert entered_old.wait(5)
+    old_thread = window._thread
+    try:
+        window.set_check_items((_item(),))
+        assert calls[0]()
+        window._run_button.click()
+        assert entered_new.wait(5)
+        current_thread = window._thread
+        release_old.set()
+        assert _process_until(
+            qapp, lambda: old_thread not in window._active_threads, timeout_ms=4000
+        )
+        assert window._thread is current_thread
+        assert window.state is UiState.VERIFYING
+        assert not window._progress.isHidden()
+        assert window.results == ()
+        release_new.set()
+        assert _process_until(
+            qapp,
+            lambda: window.state is UiState.COMPLETED and not window._active_threads,
+            timeout_ms=4000,
+        )
+        assert len(window.results) == 1
+    finally:
+        release_old.set()
+        release_new.set()

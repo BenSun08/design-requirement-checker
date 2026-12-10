@@ -237,6 +237,12 @@ power loss and desktop startup acceptance are **NOT RUN** at this slice.
 
 ### F11.2 — Protect drafts and invalidate obsolete runs
 
+**Local automated evidence.** The focused F11 Qt selection failed in four
+cases. A checklist edit left a prior result visible, and invalidating each
+of three held workers did not request cancellation. After the change, the
+four cases passed, including old success, cancellation and error arriving
+while a newer run remained active. Both complete Qt suites passed 200 tests.
+
 **Depends on F11.1.** Modify `src/design_requirement_checker/ui/checklist_page.py`
 and `ui/main_window.py` in the same package. Reuse the terminal signals in
 `ui/workers.py`. Test in `tests/test_checklist_ui.py` and `tests/test_ui.py`.

@@ -414,6 +414,7 @@ class MainWindow(QMainWindow):
         # handler, which ran validation + persistence before returning).
         self._management_page.close_requested.connect(self._on_management_close)
         self._management_page.saved.connect(self._on_management_saved)
+        self._management_page.draft_changed.connect(self._on_draft_changed)
         self._pages.addWidget(self._management_page)
         #: Identity of the baseline snapshot the management page last loaded.
         #: A different object (set_check_items installs a new tuple) means
@@ -893,6 +894,21 @@ class MainWindow(QMainWindow):
         """返回文档核查 — leaving the section never publishes anything."""
         self._nav_tabs.setCurrentIndex(0)
 
+    def _has_pending_draft(self) -> bool:
+        return (
+            self._management_source is self._check_items
+            and self._management_page.current_items() != self._check_items
+        )
+
+    def _on_draft_changed(self) -> None:
+        if self._has_pending_draft():
+            self._invalidate_verification()
+            if self._document is not None:
+                self._set_doc_state("检查项有未保存的更改，请保存后再核查")
+        elif self._document is not None:
+            self._set_doc_state("已导入 · 尚未核查")
+        self._update_actions()
+
     def _on_management_saved(self) -> None:
         """Keep the saved snapshot in sync and confirm the completed write."""
         from PySide6.QtWidgets import QMessageBox
@@ -959,8 +975,7 @@ class MainWindow(QMainWindow):
         """Begin a verification run; returns the operation generation token."""
         self._op_generation += 1
         self._state = UiState.VERIFYING
-        self._results = ()
-        self._update_summary()
+        self._clear_verification_results()
         self._set_doc_state("正在核查…")
         self._update_actions()
         return self._op_generation
@@ -1622,14 +1637,7 @@ class MainWindow(QMainWindow):
         idle_for_ui = s not in (UiState.IMPORTING, UiState.VERIFYING)
         self._import_button.setEnabled(idle_for_ui)
         self._empty_import_button.setEnabled(idle_for_ui)
-        can_run = self._document is not None and self.has_check_items
-        runnable_states = (
-            UiState.READY,
-            UiState.COMPLETED,
-            UiState.CANCELLED,
-            UiState.FAILED,
-        )
-        self._run_button.setEnabled(can_run and s in runnable_states)
+        self._run_button.setEnabled(self._can_run())
         # Cancel only applies to verification; import has no cooperative cancel.
         self._cancel_button.setEnabled(s is UiState.VERIFYING)
         # The management section is available whenever no background work is
@@ -1640,6 +1648,14 @@ class MainWindow(QMainWindow):
         # failure must show its reason in the detail view instead.
         show_empty = self._document is None and s is not UiState.FAILED
         self._workspace_stack.setCurrentIndex(0 if show_empty else 1)
+
+    def _can_run(self) -> bool:
+        return (
+            self._document is not None
+            and self._state in (UiState.READY, UiState.COMPLETED, UiState.CANCELLED, UiState.FAILED)
+            and not self._has_pending_draft()
+            and any(item.enabled for item in self._check_items)
+        )
 
     def _set_doc_state(self, text: str) -> None:
         """Update the document-bar run-state line (导入/核查 lifecycle)."""
@@ -1770,17 +1786,17 @@ class MainWindow(QMainWindow):
     # --- background verification -------------------------------------------
 
     def _on_run_clicked(self) -> None:
-        if self._document is None or not self._check_items:
+        if not self._can_run():
             return
+        assert self._document is not None
+        enabled_items = tuple(item for item in self._check_items if item.enabled)
         generation = self.start_verification()
         self._cancel_event = threading.Event()
         self._progress.setVisible(True)
         self.statusBar().showMessage("正在核查…")
 
         thread = QThread()
-        worker = VerificationWorker(
-            self._document, self._check_items, self._cancel_event, generation
-        )
+        worker = VerificationWorker(self._document, enabled_items, self._cancel_event, generation)
         self._thread = thread
         self._worker = worker
         self._wire_worker(thread, worker, generation, self._on_verification_finished)
@@ -1917,22 +1933,34 @@ class MainWindow(QMainWindow):
         the document and current state (READY if a document exists, EMPTY
         otherwise).
         """
-        self._op_generation += 1
         self._check_items = items
         if baseline_id:
             self._baseline_id = baseline_id
         self._nav_tabs.setTabText(1, self._management_tab_text())
         self._empty_caption.setText(self._empty_state_caption())
+        self._invalidate_verification()
+        self._update_actions()
+
+    def _invalidate_verification(self) -> None:
+        if self._state is not UiState.IMPORTING:
+            self._op_generation += 1
+            if self._cancel_event is not None:
+                self._cancel_event.set()
+            self._state = UiState.READY if self._document is not None else UiState.EMPTY
+            self._progress.setVisible(False)
+            if self._document is not None:
+                self._set_doc_state("已导入 · 尚未核查")
+        self._clear_verification_results()
+
+    def _clear_verification_results(self) -> None:
         self._results = ()
         self._update_summary()
         self._result_list.clear()
         self._visible_count_label.setText("")
+        self._detail_result = None
+        self._evidence_index = 0
+        self._show_evidence_hits = False
         self._detail_view.clear()
-        if self._document is not None:
-            self._state = UiState.READY
-        else:
-            self._state = UiState.EMPTY
-        self._update_actions()
 
     def _on_verification_finished(self, outcome: VerificationOutcome, generation: int) -> bool:
         """Apply a verification outcome only if it is still current.

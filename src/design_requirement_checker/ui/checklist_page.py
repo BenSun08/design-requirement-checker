@@ -66,6 +66,7 @@ class ChecklistPage(QWidget):
 
     saved = Signal()
     close_requested = Signal()
+    draft_changed = Signal()
 
     def __init__(
         self,
@@ -293,6 +294,7 @@ class ChecklistPage(QWidget):
     def _show_item_change(self, action: str, item: CheckItem) -> None:
         self._refresh_table()
         self._show_feedback(f"已{action}检查项 “{item.code}”。尚未保存到本地，请点击「保存基准」。")
+        self.draft_changed.emit()
 
     def current_items(self) -> tuple[CheckItem, ...]:
         """Return the current working snapshot (immutable tuple)."""
