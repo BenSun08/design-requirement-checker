@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from textwrap import indent
 
+import pytest
+
 from design_requirement_checker.baseline_store import save_baseline
 from design_requirement_checker.domain import CheckItem
 
@@ -22,10 +24,13 @@ def _item(item_id: str = "a") -> CheckItem:
     )
 
 
-def _run_startup_script(tmp_path: Path, assertions: str) -> subprocess.CompletedProcess[str]:
+def _run_startup_script(
+    tmp_path: Path, assertions: str, *, setup: str = ""
+) -> subprocess.CompletedProcess[str]:
     """Run production ``main()`` in a subprocess with the baseline path
     redirected to ``tmp_path`` (never the developer's real AppData) and the
     given post-startup assertions executed against the created MainWindow.
+    Optional setup installs fault injection before the startup call.
     """
     script = f"""
 import os
@@ -37,6 +42,7 @@ import design_requirement_checker.baseline_store as store
 
 baseline_file = Path(os.environ["TEST_BASELINE_PATH"])
 store.default_path = lambda: baseline_file
+{setup}
 
 app = QApplication([])
 created = []
@@ -622,3 +628,146 @@ assert catalog.legacy_assignment.destination_name == "France"
     )
     assert assigned.returncode == 0, assigned.stdout + assigned.stderr
     assert legacy.read_bytes() == original
+
+
+_WINDOWS_RETIREMENT_STAGING = """
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+# On Windows, use the actual write-through rename. On other hosts, exercise
+# the real staging/unlink logic with a local rename in its place. Limit the
+# platform override to cleanup so the transaction uses the host's OS lock.
+if sys.platform != "win32":
+    remove = store._remove_retired_file
+
+    def rename_in_test(source, destination, *, replace_existing):
+        assert not replace_existing
+        assert not destination.exists()
+        source.rename(destination)
+
+    def remove_with_windows_staging(path):
+        with (
+            patch.object(store, "sys", SimpleNamespace(platform="win32")),
+            patch.object(store, "_rename_durably", rename_in_test),
+        ):
+            remove(path)
+
+    store._remove_retired_file = remove_with_windows_staging
+"""
+
+
+@pytest.mark.parametrize(
+    "filename", ["baseline.json", "baseline.json.bak"], ids=["primary", "backup"]
+)
+def test_f12_startup_finishes_interrupted_windows_staging(tmp_path, monkeypatch, filename):
+    import json
+
+    from design_requirement_checker import application
+    from design_requirement_checker import baseline_store as store
+
+    legacy = tmp_path / "baseline.json"
+    monkeypatch.setattr(store, "default_path", lambda: legacy)
+    application.initialize_market_catalog()
+    for market in ("UK", "IT"):
+        application.save_market_baseline(market, (_item(f"{market}-old"),))
+        application.save_market_baseline(market, (_item(f"{market}-new"),))
+    application.select_market("IT")
+
+    markets = tmp_path / "markets"
+    primary = markets / "IT" / "baseline.json"
+    backup = primary.with_suffix(".json.bak")
+    unrelated = {path: path.read_bytes() for path in (markets / "UK").glob("baseline.json*")}
+    assert len(unrelated) == 2
+    staging = markets / "catalog" / ".retired-files" / "IT"
+    target = staging / filename
+    original = (primary.parent / filename).read_bytes()
+    probe = f"""
+retirement_stage = baseline_file.parent / "markets" / "catalog" / ".retired-files" / "IT"
+staged_target = retirement_stage / {filename!r}
+original_target = baseline_file.parent / "markets" / "IT" / {filename!r}
+unlink = Path.unlink
+"""
+    crashed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import os
+from pathlib import Path
+from design_requirement_checker import application, baseline_store as store
+
+baseline_file = Path(os.environ["TEST_BASELINE_PATH"])
+store.default_path = lambda: baseline_file
+"""
+            + _WINDOWS_RETIREMENT_STAGING
+            + probe
+            + """
+def exit_before_staged_unlink(path, *args, **kwargs):
+    if path == staged_target and path.is_file():
+        assert not original_target.exists()
+        os._exit(74)
+    return unlink(path, *args, **kwargs)
+
+Path.unlink = exit_before_staged_unlink
+application.delete_market(application.prepare_market_deletion("IT"))
+""",
+        ],
+        env={**os.environ, "TEST_BASELINE_PATH": str(legacy)},
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+
+    def assert_retirement_state(state):
+        index = json.loads((markets / "catalog" / "index.json").read_text(encoding="utf-8"))
+        assert index["retiredMarkets"] == [{"marketId": "IT", "cleanupState": state}]
+        assert index["selectedMarketId"] == "UK"
+        assert [entry["marketId"] for entry in index["activeMarkets"]] == ["UK"]
+        assert {path: path.read_bytes() for path in unrelated} == unrelated
+
+    assert crashed.returncode == 74, crashed.stdout + crashed.stderr
+    assert_retirement_state("pending")
+    assert not primary.exists()
+    assert backup.exists() == (filename == "baseline.json")
+    assert not (primary.parent / filename).exists()
+    assert target.read_bytes() == original
+    assert list(staging.iterdir()) == [target]
+
+    blocked = _run_startup_script(
+        tmp_path,
+        """
+assert window._market_selector.currentData() == "UK"
+assert window._market_selector.findData("IT") == -1
+assert "清理待重试" in window.statusBar().currentMessage()
+""",
+        setup=_WINDOWS_RETIREMENT_STAGING
+        + probe
+        + """
+def deny_staged_unlink(path, *args, **kwargs):
+    if path == staged_target:
+        raise PermissionError("controlled staging cleanup failure")
+    return unlink(path, *args, **kwargs)
+
+Path.unlink = deny_staged_unlink
+""",
+    )
+    assert blocked.returncode == 0, blocked.stdout + blocked.stderr
+    assert target.read_bytes() == original
+    assert_retirement_state("pending")
+
+    reopened = _run_startup_script(
+        tmp_path,
+        """
+assert window._market_selector.currentData() == "UK"
+assert window._market_selector.findData("IT") == -1
+assert window._check_items[0].item_id == "UK-new"
+assert "清理待重试" not in window.statusBar().currentMessage()
+""",
+        setup=_WINDOWS_RETIREMENT_STAGING,
+    )
+    assert reopened.returncode == 0, reopened.stdout + reopened.stderr
+    assert not primary.exists()
+    assert not backup.exists()
+    assert not list(staging.glob("*"))
+    assert_retirement_state("complete")

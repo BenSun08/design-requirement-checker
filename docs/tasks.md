@@ -402,6 +402,14 @@ confirmation rejection, refusal to save a draft for a retired market, and
 lock acquisition after abrupt exit. Windows execution of these tests has
 not been observed locally.
 
+Two startup tests also passed on macOS with the Windows staging path and
+a host rename in place of the Windows write-through API. A child process
+exited after moving either baseline file into staging but before unlinking
+it. Startup with a denied unlink kept cleanup pending. A subsequent
+startup removed the staged files and marked cleanup complete, preserving
+the other market's primary and backup bytes. Native Windows execution
+and power-loss durability were not verified.
+
 - [ ] Confirm the target ID, name, checklist pair, item count and replacement
   selection. Reject stale confirmations, the last market, a dirty current
   market and a target with pending legacy assignment.
