@@ -412,6 +412,7 @@ class MainWindow(QMainWindow):
             if catalog is not None
             else dict(_MARKET_LABELS)
         )
+        self._retired_draft = False
         self._catalog_enabled = catalog is not None
         self._market_unavailable = False
         self._legacy_available = False
@@ -1039,6 +1040,12 @@ class MainWindow(QMainWindow):
 
     def _activate_market(self, market: str) -> None:
         loaded = application.load_market_baseline(market)
+        if self._retired_draft:
+            retired = self._current_market_id()
+            with QSignalBlocker(self._market_selector):
+                self._market_selector.removeItem(self._market_selector.findData(retired))
+            del self._market_names[retired]
+            self._retired_draft = False
         self._market = market
         self._restore_market_selector()
         self._baseline_id = loaded.baseline_id or ""
@@ -1057,12 +1064,26 @@ class MainWindow(QMainWindow):
 
     def apply_market_catalog(self, catalog: MarketCatalog) -> None:
         self._catalog_enabled = True
-        self._market_names = {
-            entry.market_id: entry.display_name for entry in catalog.active_markets
-        }
+        names = {entry.market_id: entry.display_name for entry in catalog.active_markets}
+        # Another instance can retire the draft owner while the dialog is open.
+        # Keep its identity until the user explicitly leaves the draft.
+        if self._market is not None and self._market not in names and self._has_pending_draft():
+            names[self._market] = self._market_names[self._market]
+            QMessageBox.critical(
+                self,
+                "市场已移除",
+                "当前市场已被移除。草稿仍保留在本窗口，无法保存到原市场。"
+                "请先记录需要保留的内容，再切换市场并选择放弃更改。",
+            )
+            self._retired_draft = True
+        else:
+            self._retired_draft = False
+        self._market_names = names
         with QSignalBlocker(self._market_selector):
             self._market_selector.clear()
             for market_id, name in self._market_names.items():
+                if self._retired_draft and market_id == self._market:
+                    name += "（已移除，草稿）"
                 self._market_selector.addItem(name, market_id)
         if self._market not in self._market_names:
             self._activate_market(catalog.selected_market)
@@ -1090,11 +1111,6 @@ class MainWindow(QMainWindow):
             catalog = application.current_market_catalog()
         except (OSError, ValueError) as exc:
             QMessageBox.critical(self, "无法打开市场管理", f"市场目录无法读取：{exc}")
-            return
-        if self._has_pending_draft() and self._market not in {
-            entry.market_id for entry in catalog.active_markets
-        }:
-            QMessageBox.critical(self, "市场已变更", "当前市场已从目录中移除，请先处理现有草稿。")
             return
         self.apply_market_catalog(catalog)
         dialog = MarketDialog(
@@ -2142,6 +2158,11 @@ class MainWindow(QMainWindow):
             default_path,
         )
 
+        if self._retired_draft:
+            from PySide6.QtWidgets import QMessageBox
+
+            QMessageBox.critical(self, "无法保存", "原市场已移除，草稿仍保留在本窗口。")
+            return False
         if self._market_unavailable:
             return False
         validation = validate_baseline(new_items)

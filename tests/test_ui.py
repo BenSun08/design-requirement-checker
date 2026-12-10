@@ -3398,3 +3398,65 @@ def test_f12_manage_reconciles_retirement_after_ambiguous_commit(f12_window, mon
         assert application.current_market_catalog().retired_markets[0].cleanup_state == "pending"
 
     _with_market_dialog(window, drive)
+
+
+@pytest.mark.parametrize("operation", ["add", "rename", "retry"])
+def test_f12_external_retirement_preserves_open_draft(f12_window, monkeypatch, operation):
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    window._nav_tabs.setCurrentIndex(1)
+    page = window._management_page
+    _market_action(page, "禁用").click()
+    draft = page.current_items()
+    messages = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda parent, title, text: messages.append(text))
+
+    if operation == "retry":
+        extra = app.add_market("France").active_markets[-1].market_id
+
+        def deny(path):
+            raise OSError("keep cleanup pending")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "_remove_retired_file", deny)
+            assert app.delete_market(app.prepare_market_deletion(extra)).cleanup_errors
+
+    def drive(dialog):
+        # Another instance has no knowledge of this window's dirty UK draft.
+        with monkeypatch.context() as patch:
+            if operation == "retry":
+                patch.setattr(store, "_remove_retired_file", deny)
+            app.delete_market(app.prepare_market_deletion("UK"))
+        if operation == "retry":
+            assert dialog._retry.isVisible()
+            dialog._retry.click()
+        else:
+            dialog._market_table.selectRow(1)
+            _market_action(dialog, "新增市场" if operation == "add" else "编辑市场").click()
+            dialog._market_name_input.setText("Updated")
+            _market_action(dialog, "保存市场").click()
+        assert page.current_items() == draft
+        assert window._market_selector.currentData() == "UK"
+        assert window._has_pending_draft()
+        assert "已移除" in window._market_selector.currentText()
+        assert any("草稿" in message for message in messages)
+
+    _with_market_dialog(window, drive)
+    monkeypatch.setattr(
+        app, "save_market_baseline", lambda *a, **kw: pytest.fail("attempted retired draft save")
+    )
+    for choice in ("stay", "save", "discard"):
+        monkeypatch.setattr(window, "_confirm_market_switch", lambda destination, c=choice: c)
+        window._market_selector.setCurrentIndex(window._market_selector.findData("IT"))
+        assert app.load_market_baseline("IT").items == (_item("it"),)
+        if choice != "discard":
+            assert window._current_market_id() == "UK"
+            assert page.current_items() == draft
+    assert window._current_market_id() == "IT"
+    assert page.current_items() == (_item("it"),)
+    assert window._market_selector.findData("UK") == -1

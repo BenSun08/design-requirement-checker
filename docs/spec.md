@@ -418,6 +418,10 @@ the checklist. Both controller families use the same entry point.
   Clear the previous results, summary and evidence selection. Show the new
   scope and prompt the engineer to rerun. With no imported document, keep
   the import view and update its market and count.
+- If a catalog refresh reveals that another instance retired the current
+  market, keep any unsaved draft attached to its original ID in memory.
+  Mark the selection as retired and refuse saves. Switching away requires
+  explicit discard while the draft is dirty.
 - For a dirty switch, the dropdown continues to show the **source** market.
   The dialog names the destination in its question and the source in its
   explanation. For example, `切换到英国市场前，保存更改吗？` and
