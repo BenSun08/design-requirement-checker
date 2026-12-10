@@ -979,8 +979,10 @@ class MainWindow(QMainWindow):
             self._invalidate_verification()
             if self._document is not None:
                 self._set_doc_state("检查项有未保存的更改，请保存后再核查")
-        elif self._document is not None:
-            self._set_doc_state("已导入 · 尚未核查")
+        else:
+            self._management_page.show_restored_draft()
+            if self._state is UiState.READY:
+                self._set_doc_state("已导入 · 尚未核查")
         self._update_actions()
 
     def _restore_market_selector(self) -> None:

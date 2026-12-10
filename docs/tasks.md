@@ -155,10 +155,10 @@ the destination, and future launches restore the last successful selection.
 See the [upgrade and recovery matrix](plan.md#f110-upgrade-and-recovery-decision)
 and [persistence contract](constitution.md#9-persistence-principles).
 
-Review evidence: 48 existing storage tests passed. Eight isolated synthetic
+F11.0 review evidence: 48 existing storage tests passed. Eight isolated synthetic
 load cases preserved the input bytes. A separate occupied-destination probe
-confirmed ordinary save replaces a valid empty baseline. Migration, crash
-replay and desktop acceptance are **NOT RUN**. F11.1 is the next planned task.
+confirmed ordinary save replaces a valid empty baseline. F11.1 and F11.4
+record the subsequent migration, restart and desktop acceptance checks.
 
 ### F11.1 — Isolate market persistence and implement the approved upgrade
 
@@ -356,12 +356,11 @@ path. Use existing worker controls only where deterministic ordering is needed.
 
 ## F12 market administration
 
-**Authorized for local implementation.** F11 local acceptance is recorded
+**Local implementation and acceptance.** F11 local acceptance is recorded
 at `e055a9c`. Use the [market administration requirements](spec.md#market-administration-f12)
 and [desktop persistence design](plan.md#f12-desktop-persistence-design).
-Keep the commit boundaries below. Use temporary application data in every
-test. Record each observed RED and GREEN, including the failure behavior,
-before moving to the next implementation slice.
+The checklist below preserves the execution plan. Each slice records
+local test results obtained with temporary application data.
 
 ### F12.1 — Adopt the F11 workspace into a versioned market catalog
 
@@ -429,6 +428,32 @@ post-retirement cleanup failure feedback.
   `feat(ui): manage the local market list`.
 
 ### F12.4 — Accept the desktop market administration workflow
+
+**Local acceptance.** The F12 selection passed 36 tests and the F11
+regression selection passed 39. Both used
+`python -m pytest tests/test_baseline_store.py tests/test_application.py tests/test_ui.py tests/test_startup.py tests/test_checklist_ui.py -q`
+with `-k f12` and `-k 'f11 and not f12'`, respectively. The final
+acceptance tests initially exposed two defects. A restored draft still
+showed a pending-save message, and the desktop still displayed a retired
+market after a recoverable catalog commit error. Both regressions passed
+after the fixes.
+
+The full `python -m pytest -q` suite passed 765 tests. Ruff lint, Ruff
+format, mypy, pip check and `git diff --check` also passed.
+
+The offscreen Qt suites covered new and renamed markets on normal startup,
+explicit legacy assignment to an added market, active worker handling for
+current and non-current retirement, and disabling deletion of a pending
+assignment target. A subprocess exited immediately after primary removal.
+The next production startup finished backup removal, retained the retired
+ID and original legacy files, showed the prior assignment, and allowed a
+same-name market with a new ID and empty checklist. Controlled exceptions
+also covered retirement before replacement and after each cleanup phase.
+
+Automated native macOS Qt acceptance passed the adopted-catalog F11 DOCX
+scenario and F12 creation, rename, deletion, and recovery feedback.
+Human-operated GUI validation, development-branch macOS and Windows CI,
+Windows packaging and deployment, and power-loss recovery are **NOT RUN**.
 
 - [ ] Reopen through the production entry point after CRUD, interrupted
   cleanup and retirement of a completed legacy target. Include native Qt

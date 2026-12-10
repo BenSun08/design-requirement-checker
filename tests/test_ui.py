@@ -2778,6 +2778,7 @@ def test_f11_draft_across_tabs(qapp, monkeypatch, tmp_path):
     window._nav_tabs.setCurrentIndex(1)
     assert not page.current_items()[0].enabled
     next(button for button in page.findChildren(QPushButton) if button.text() == "启用").click()
+    assert "无待保存更改" in page._feedback_label.text()
     window._nav_tabs.setCurrentIndex(0)
     assert window._run_button.isEnabled()
     window._nav_tabs.setCurrentIndex(1)
@@ -3018,7 +3019,10 @@ def test_f11_two_market_document(qapp, tmp_path, monkeypatch, worker_window):
     disabled = replace(uk, item_id="disabled", code="DV", enabled=False)
     uk_id = application.save_market_baseline(Market.UK, (uk, disabled))
     application.save_market_baseline(Market.IT, (it,))
-    window = worker_window(check_items=(uk, disabled), baseline_id=uk_id, market=Market.UK)
+    catalog = application.initialize_market_catalog()
+    window = worker_window(
+        check_items=(uk, disabled), baseline_id=uk_id, market=Market.UK, catalog=catalog
+    )
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args, **kw: (str(docx), ""))
     window._empty_import_button.click()
     assert _process_until(
@@ -3281,5 +3285,116 @@ def test_f12_market_name_write_failure_keeps_input(f12_window, monkeypatch, oper
         assert "有待保存" in (
             entry.display_name for entry in application.current_market_catalog().active_markets
         )
+
+    _with_market_dialog(window, drive)
+
+
+@pytest.mark.parametrize("retire_current", [False, True])
+def test_f12_delete_while_verifying(qapp, f12_window, monkeypatch, retire_current):
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    document = _document(_block("body:p0", "功能"))
+    window.set_document(document)
+    entered, release, cancelled = threading.Event(), threading.Event(), threading.Event()
+
+    def hold(current, items, cancel_check=None):
+        entered.set()
+        assert release.wait(5)
+        if cancel_check():
+            cancelled.set()
+        return _completed_outcome(current)
+
+    monkeypatch.setattr(application, "verify_document", hold)
+    window._run_button.click()
+    assert entered.wait(5)
+    worker = window._thread
+
+    def drive(dialog):
+        dialog._market_table.selectRow(0 if retire_current else 1)
+        confirmation = []
+        _answer_market_delete(QMessageBox.StandardButton.Yes, confirmation)
+        _market_action(dialog, "删除市场").click()
+        assert confirmation and ("英国" if retire_current else "意大利") in confirmation[0]
+        assert window._document is document
+        if retire_current:
+            assert window._market_selector.currentText() == "意大利"
+            assert window.state is UiState.READY
+        else:
+            assert window._market_selector.currentText() == "英国"
+            assert window.state is UiState.VERIFYING
+
+    try:
+        _with_market_dialog(window, drive)
+    finally:
+        release.set()
+    assert _process_until(qapp, lambda: worker not in window._active_threads, timeout_ms=4000)
+    if retire_current:
+        assert cancelled.is_set()
+        assert window.state is UiState.READY
+        assert window.results == ()
+        assert window._summary_cards_row.isHidden()
+        assert not window._detail_view.toPlainText()
+    else:
+        assert not cancelled.is_set()
+        assert window.state is UiState.COMPLETED
+        assert len(window.results) == 1
+
+
+def test_f12_pending_legacy_target_cannot_be_deleted_in_dialog(f12_window, tmp_path, monkeypatch):
+    from design_requirement_checker import application, baseline_store
+
+    window, _ = f12_window
+    window.apply_market_catalog(application.current_market_catalog())
+    path = tmp_path / "baseline.json"
+    baseline_store.save_baseline(path, (_item("legacy"),), "legacy-id")
+    france = application.add_market("France").active_markets[-1]
+
+    def fail_publish(*args):
+        raise OSError("controlled interruption before install")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(baseline_store, "_publish_legacy_copy", fail_publish)
+        result = application.assign_legacy_baseline(
+            application.inspect_legacy_baseline(), france.market_id
+        )
+        assert result.status.value == "error"
+
+    def drive(dialog):
+        dialog._market_table.selectRow(2)
+        assert dialog._market_table.item(2, 0).text() == "France"
+        assert not _market_action(dialog, "删除市场").isEnabled()
+        assert "旧版基准归属" in dialog._delete_hint.text()
+
+    _with_market_dialog(window, drive)
+    assert application.current_market_catalog().legacy_assignment.status.value == "pending"
+
+
+def test_f12_manage_reconciles_retirement_after_ambiguous_commit(f12_window, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application, baseline_store
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    rename = baseline_store._rename_durably
+
+    def replaced_then_error(source, destination, *, replace_existing):
+        rename(source, destination, replace_existing=replace_existing)
+        if destination.name == "index.json":
+            raise OSError("controlled interruption after retirement replacement")
+
+    def drive(dialog):
+        with monkeypatch.context() as patch:
+            patch.setattr(baseline_store, "_rename_durably", replaced_then_error)
+            _answer_market_delete(QMessageBox.StandardButton.Yes, [])
+            _market_action(dialog, "删除市场").click()
+            assert window._market_selector.currentText() == "意大利"
+            assert dialog._market_table.rowCount() == 1
+            assert "清理待重试" in dialog._market_feedback.text()
+        assert application.current_market_catalog().retired_markets[0].cleanup_state == "pending"
 
     _with_market_dialog(window, drive)

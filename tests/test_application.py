@@ -1801,3 +1801,48 @@ def test_f12_uncertain_retirement_blocks_cleanup_until_synced(f12_retirement, mo
     assert not result.cleanup_errors
     assert result.catalog.selected_market == "UK"
     assert _pair_snapshot(italy) == (None, None)
+
+
+def test_f11_concurrent_first_saves_share_the_market_baseline_identity(
+    f11_legacy_root, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    _, _, italy, uk, _ = f11_legacy_root
+    first, second = (
+        CheckItem("first", "GN-1", "First edit", "first"),
+        CheckItem("second", "GN-2", "Second edit", "second"),
+    )
+    first_publishing, release_first, second_attempting = Event(), Event(), Event()
+    replace_file = store._phase_replace
+
+    def held_first(*args, phase):
+        if phase == 2 and not first_publishing.is_set():
+            first_publishing.set()
+            assert release_first.wait(5)
+        replace_file(*args, phase=phase)
+
+    def second_save():
+        second_attempting.set()
+        return app.save_market_baseline("IT", (second,))
+
+    monkeypatch.setattr(store, "_phase_replace", held_first)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        saving_first = workers.submit(app.save_market_baseline, "IT", (first,))
+        try:
+            assert first_publishing.wait(5)
+            saving_second = workers.submit(second_save)
+            assert second_attempting.wait(5)
+        finally:
+            release_first.set()
+        first_id = saving_first.result(timeout=5)
+        assert saving_second.result(timeout=5) == first_id
+    assert app.load_market_baseline("IT").items == (second,)
+    archived = app.load_baseline_from(italy.with_suffix(".json.bak"))
+    assert archived.baseline_id == first_id
+    assert archived.items == (first,)
+    assert _pair_snapshot(uk) == (None, None)

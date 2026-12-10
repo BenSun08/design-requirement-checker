@@ -450,3 +450,175 @@ assert not window._nav_tabs.isTabEnabled(1)
     )
     assert blocked.returncode == 0, blocked.stdout + blocked.stderr
     assert index.read_bytes() == b"malformed index"
+
+
+def test_f12_startup_retries_cleanup_and_keeps_retired_legacy_history(tmp_path):
+    legacy = tmp_path / "baseline.json"
+    backup = tmp_path / "baseline.json.bak"
+    save_baseline(legacy, (_item("legacy"),), "legacy-id")
+    save_baseline(backup, (_item("older"),), "older-id")
+    original_pair = (legacy.read_bytes(), backup.read_bytes())
+    process = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import os
+from pathlib import Path
+from design_requirement_checker import application, baseline_store
+
+baseline_store.default_path = lambda: Path(os.environ["TEST_BASELINE_PATH"])
+application.initialize_market_catalog()
+market = application.add_market("Legacy region").active_markets[-1]
+application.assign_legacy_baseline(application.inspect_legacy_baseline(), market.market_id)
+application.save_market_baseline(market.market_id, ())
+confirmation = application.prepare_market_deletion(market.market_id)
+print(market.market_id, flush=True)
+remove = baseline_store._remove_retired_file
+
+def remove_then_exit(path):
+    remove(path)
+    os._exit(74)
+
+baseline_store._remove_retired_file = remove_then_exit
+application.delete_market(confirmation)
+""",
+        ],
+        env={**os.environ, "TEST_BASELINE_PATH": str(legacy)},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert process.returncode == 74, process.stdout + process.stderr
+    retired_id = process.stdout.strip()
+    primary = tmp_path / "markets" / retired_id / "baseline.json"
+    assert not primary.exists()
+    assert primary.with_suffix(".json.bak").exists()
+    reopened = _run_startup_script(
+        tmp_path,
+        f"""
+from design_requirement_checker import application
+catalog = application.current_market_catalog()
+assert window._market_selector.currentText() == "英国"
+assert window._market_selector.findText("Legacy region") < 0
+assert catalog.retired_markets[0].market_id == {retired_id!r}
+assert catalog.retired_markets[0].cleanup_state == "complete"
+assert catalog.legacy_assignment.destination == {retired_id!r}
+assert "Legacy region" in window._legacy_notice.text()
+assert "该市场随后已删除" in window._legacy_notice.text()
+assert window._legacy_resume.isHidden()
+app_catalog = application.add_market("Legacy region")
+recreated = app_catalog.active_markets[-1]
+assert recreated.market_id != {retired_id!r}
+assert application.load_market_baseline(recreated.market_id).source == "no-baseline"
+""",
+    )
+    assert reopened.returncode == 0, reopened.stdout + reopened.stderr
+    assert not primary.with_suffix(".json.bak").exists()
+    assert (legacy.read_bytes(), backup.read_bytes()) == original_pair
+
+
+def test_f12_startup_reopens_added_renamed_and_selected_market(tmp_path):
+    created = _run_startup_script(
+        tmp_path,
+        """
+from design_requirement_checker import application
+market = application.add_market("France").active_markets[-1]
+application.rename_market(market.market_id, "French market")
+application.select_market(market.market_id)
+""",
+    )
+    assert created.returncode == 0, created.stdout + created.stderr
+    reopened = _run_startup_script(
+        tmp_path,
+        """
+assert window._market_selector.count() == 3
+assert window._market_selector.currentText() == "French market"
+assert "French market" in window._empty_caption.text()
+assert window._check_items == ()
+assert not window._run_button.isEnabled()
+""",
+    )
+    assert reopened.returncode == 0, reopened.stdout + reopened.stderr
+
+
+def test_f11_startup_restores_last_switch_and_preserves_unsaved_draft_boundary(tmp_path):
+    markets = tmp_path / "markets"
+    save_baseline(markets / "UK" / "baseline.json", (_item("uk"),), "uk-baseline-id")
+    save_baseline(markets / "IT" / "baseline.json", (_item("it"),), "it-baseline-id")
+
+    for selected, decision in (("英国", "stay"), ("意大利", "save"), ("英国", None)):
+        script = f"""
+from PySide6.QtWidgets import QPushButton
+from design_requirement_checker import application
+assert window._market_selector.currentText() == {selected!r}
+decision = {decision!r}
+if decision is not None:
+    if decision == "stay":
+        window._market_selector.setCurrentIndex(1)
+    window._nav_tabs.setCurrentIndex(1)
+    page = window._management_page
+    assert page.current_items()[0].item_id == "it"
+    assert page.current_items()[0].enabled
+    next(button for button in page.findChildren(QPushButton) if button.text() == "禁用").click()
+    window._confirm_market_switch = lambda destination: decision
+    window._market_selector.setCurrentIndex(0)
+    assert window._market_selector.currentText() == ("意大利" if decision == "stay" else "英国")
+else:
+    assert window._baseline_id == "uk-baseline-id"
+    assert window._check_items[0].item_id == "uk"
+    window._market_selector.setCurrentIndex(1)
+    assert window._baseline_id == "it-baseline-id"
+    assert not window._check_items[0].enabled
+"""
+        result = _run_startup_script(tmp_path, script)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_f12_desktop_assigns_deferred_legacy_to_an_added_market(tmp_path):
+    legacy = tmp_path / "baseline.json"
+    save_baseline(legacy, (_item("legacy"),), "legacy-id")
+    original = legacy.read_bytes()
+    prepared = _run_startup_script(
+        tmp_path,
+        """
+from design_requirement_checker import application
+application.add_market("France")
+""",
+    )
+    assert prepared.returncode == 0, prepared.stdout + prepared.stderr
+
+    assigned = _run_startup_script(
+        tmp_path,
+        """
+from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QMessageBox, QPushButton
+from design_requirement_checker import application
+
+def confirm_assignment():
+    confirmation = QApplication.activeModalWidget()
+    assert isinstance(confirmation, QMessageBox)
+    assert "France" in confirmation.text()
+    confirmation.button(QMessageBox.StandardButton.Yes).click()
+
+def choose_market():
+    dialog = QApplication.activeModalWidget()
+    assert isinstance(dialog, QDialog)
+    choices = dialog.findChild(QComboBox)
+    assert choices.currentText() == "暂不归属"
+    choices.setCurrentIndex(choices.findText("France"))
+    QTimer.singleShot(0, confirm_assignment)
+    next(button for button in dialog.findChildren(QPushButton) if button.text() == "继续").click()
+
+window._nav_tabs.setCurrentIndex(1)
+QTimer.singleShot(0, choose_market)
+window._legacy_resume.click()
+assert window._market_selector.currentText() == "France"
+assert window._legacy_resume.isHidden()
+assert window._baseline_id == "legacy-id"
+catalog = application.current_market_catalog()
+assert catalog.legacy_assignment.destination == catalog.selected_market
+assert catalog.legacy_assignment.destination_name == "France"
+""",
+    )
+    assert assigned.returncode == 0, assigned.stdout + assigned.stderr
+    assert legacy.read_bytes() == original

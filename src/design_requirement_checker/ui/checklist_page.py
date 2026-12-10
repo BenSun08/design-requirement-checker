@@ -310,6 +310,9 @@ class ChecklistPage(QWidget):
         self._feedback_label.setText(message)
         self._feedback_label.show()
 
+    def show_restored_draft(self) -> None:
+        self._show_feedback("已恢复为当前基准，无待保存更改。")
+
     def _show_item_change(self, action: str, item: CheckItem) -> None:
         self._refresh_table()
         self._show_feedback(f"已{action}检查项 “{item.code}”。尚未保存到本地，请点击「保存基准」。")

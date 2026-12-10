@@ -799,6 +799,9 @@ def save_market_workspace(legacy_path: Path, workspace: MarketWorkspace) -> None
 
 
 def _publish_market_catalog(staged: Path, destination: Path) -> None:
+    root = destination.parent.parent
+    _sync_directory(root.parent)
+    _sync_directory(root)
     _rename_durably(staged, destination, replace_existing=False)
 
 
@@ -1020,7 +1023,19 @@ def retire_market(
         ),
         retired_markets=(*catalog.retired_markets, RetiredMarket(market, "pending")),
     )
-    save_market_workspace(legacy_path, retired)
+    try:
+        save_market_workspace(legacy_path, retired)
+    except (OSError, ValueError) as exc:
+        # A failed directory sync can follow a successful replacement.
+        # Publish the retirement only once its authoritative state can
+        # be re-read and synchronized under this same lock.
+        try:
+            observed = require_market_catalog(legacy_path)
+        except (OSError, ValueError):
+            raise exc from None
+        if observed != retired:
+            raise
+        return MarketCleanupResult(observed, (str(exc),))
     return clean_retired_markets(legacy_path, retired)
 
 
@@ -1035,8 +1050,16 @@ def _publish_legacy_copy(target: Path, raw: bytes) -> None:
     # Keep an inode witness until completion. A coincidentally identical
     # pre-existing file cannot satisfy recovery after durable intent.
     _atomic_write_bytes(stage, raw)
-    os.link(stage, target)
-    _sync_directory(target.parent)
+    if sys.platform == "win32":
+        # Retain the hard-link witness while publishing the target name
+        # with a no-replace, write-through rename on the same volume.
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix=".install-") as directory:
+            staged_link = Path(directory) / target.name
+            os.link(stage, staged_link)
+            _rename_durably(staged_link, target, replace_existing=False)
+    else:
+        os.link(stage, target)
+        _sync_directory(target.parent)
 
 
 def _verified_legacy_copy(target: Path, candidate: LegacyInspection) -> bool:
