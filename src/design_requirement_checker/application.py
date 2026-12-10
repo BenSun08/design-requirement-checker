@@ -24,6 +24,9 @@ from design_requirement_checker.baseline_store import (
     LegacyInspection as LegacyInspection,
 )
 from design_requirement_checker.baseline_store import MarketCatalog as MarketCatalog
+from design_requirement_checker.baseline_store import (
+    MarketCatalogCommitUnknown as MarketCatalogCommitUnknown,
+)
 from design_requirement_checker.baseline_store import MarketCleanupResult as MarketCleanupResult
 from design_requirement_checker.baseline_store import MarketDeletion as MarketDeletion
 from design_requirement_checker.docx_adapter import DocxReadError, read_document
@@ -429,9 +432,14 @@ def select_market(market: str) -> None:
     with baseline_store.market_transaction() as legacy_path:
         workspace = baseline_store.load_market_workspace(legacy_path)
         baseline_store.managed_market_path(legacy_path, workspace, market)
-        baseline_store.save_market_workspace(
-            legacy_path, replace(workspace, selected_market=market)
-        )
+        if isinstance(workspace, MarketCatalog):
+            baseline_store.commit_market_catalog(
+                legacy_path, workspace, replace(workspace, selected_market=market)
+            )
+        else:
+            baseline_store.save_market_workspace(
+                legacy_path, replace(workspace, selected_market=market)
+            )
 
 
 def inspect_legacy_baseline() -> LegacyInspection:

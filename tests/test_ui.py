@@ -3510,3 +3510,92 @@ def test_f12_delete_disabled_until_retired_draft_is_resolved(f12_window, monkeyp
 
     _with_market_dialog(window, delete_after_discard)
     assert [entry.market_id for entry in app.current_market_catalog().active_markets] == ["IT"]
+
+
+@pytest.mark.parametrize("operation", ["add", "rename", "switch"])
+@pytest.mark.parametrize("outcome", ["uncommitted", "committed", "unknown"])
+def test_f12_catalog_update_reconciles_sync_failure(f12_window, monkeypatch, operation, outcome):
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    window._nav_tabs.setCurrentIndex(1)
+    page = window._management_page
+    _market_action(page, "禁用").click()
+    draft = page.current_items()
+    index = store.default_path().parent / "markets" / "catalog" / "index.json"
+    original = index.read_bytes()
+    sync = store._sync_directory
+    rename = store._rename_durably
+    errors = []
+    sync_failures = 0
+
+    def fail_sync(path):
+        nonlocal sync_failures
+        if path == index.parent and index.read_bytes() != original:
+            if outcome == "unknown" or (outcome == "committed" and sync_failures == 0):
+                sync_failures += 1
+                raise OSError("controlled directory sync failure")
+        sync(path)
+
+    def fail_before_replace(source, destination, *, replace_existing):
+        if destination == index and outcome == "uncommitted":
+            raise OSError("controlled pre-replacement failure")
+        rename(source, destination, replace_existing=replace_existing)
+
+    def inject(patch):
+        patch.setattr(store, "_sync_directory", fail_sync)
+        patch.setattr(store, "_rename_durably", fail_before_replace)
+
+    def drive(dialog):
+        action = "新增市场" if operation == "add" else "编辑市场"
+        _market_action(dialog, action).click()
+        dialog._market_name_input.setText("Updated")
+        with monkeypatch.context() as patch:
+            inject(patch)
+            _market_action(dialog, "保存市场").click()
+        feedback = dialog._market_feedback.text()
+        if outcome == "committed":
+            assert dialog._name_editor.isHidden()
+            assert ("已新增" if operation == "add" else "已保存") in feedback
+            assert window._market_selector.findText("Updated") >= 0
+        else:
+            assert dialog._market_name_input.isVisible()
+            assert dialog._market_name_input.text() == "Updated"
+            assert ("无法确认" if outcome == "unknown" else "保存市场失败") in feedback
+            assert window._market_selector.findText("Updated") == -1
+        assert page.current_items() == draft
+
+    if operation == "switch":
+        monkeypatch.setattr(window, "_confirm_market_switch", lambda _: "discard")
+        monkeypatch.setattr(
+            QMessageBox, "critical", lambda parent, title, body: errors.append(body)
+        )
+        with monkeypatch.context() as patch:
+            inject(patch)
+            window._market_selector.setCurrentIndex(window._market_selector.findData("IT"))
+        if outcome == "committed":
+            assert not errors
+            assert window._market_selector.currentData() == "IT"
+            assert page.current_items() == (_item("it"),)
+        else:
+            assert ("无法确认" if outcome == "unknown" else "无法保存") in errors[-1]
+            assert window._market_selector.currentData() == "UK"
+            assert page.current_items() == draft
+    else:
+        _with_market_dialog(window, drive)
+
+    observed = app.current_market_catalog()
+    if outcome == "uncommitted":
+        assert observed == catalog
+        assert index.read_bytes() == original
+    else:
+        assert sync_failures >= (2 if outcome == "unknown" else 1)
+        if operation == "switch":
+            assert observed.selected_market == "IT"
+        else:
+            assert sum(entry.display_name == "Updated" for entry in observed.active_markets) == 1
+            assert len(observed.active_markets) == (3 if operation == "add" else 2)

@@ -798,6 +798,28 @@ def save_market_workspace(legacy_path: Path, workspace: MarketWorkspace) -> None
     )
 
 
+class MarketCatalogCommitUnknown(OSError):
+    """The catalog update could not be confirmed after a write error."""
+
+
+def commit_market_catalog(
+    legacy_path: Path, previous: MarketCatalog, updated: MarketCatalog
+) -> None:
+    """Commit an update or reconcile it while the caller still holds the market lock."""
+    try:
+        save_market_workspace(legacy_path, updated)
+    except (OSError, ValueError) as write_error:
+        try:
+            observed = require_market_catalog(legacy_path)
+        except (OSError, ValueError) as read_error:
+            raise MarketCatalogCommitUnknown(str(read_error)) from write_error
+        if observed == updated:
+            return
+        if observed == previous:
+            raise
+        raise MarketCatalogCommitUnknown(str(write_error)) from write_error
+
+
 def _publish_market_catalog(staged: Path, destination: Path) -> None:
     root = destination.parent.parent
     _sync_directory(root.parent)
@@ -867,7 +889,7 @@ def update_catalog_market(
             for entry in catalog.active_markets
         )
     updated = replace(catalog, active_markets=active)
-    save_market_workspace(legacy_path, updated)
+    commit_market_catalog(legacy_path, catalog, updated)
     return updated
 
 

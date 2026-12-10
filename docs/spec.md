@@ -563,6 +563,12 @@ its saved checklist.
   commit retains the selection, checklist state and dialog input for
   retry. A file cleanup failure after deletion commits leaves the market
   removed and reports cleanup pending for retry.
+- If adding, renaming or switching markets encounters a catalog write
+  error, check the previous and intended states against the catalog
+  within the same transaction. Apply the change if the intended state
+  can be confirmed and synchronized. If the outcome cannot be confirmed,
+  report uncertainty and retain the current view and any pending input
+  or draft.
 - If a legacy assignment is pending for the selected deletion target,
   explain that the assignment must be resolved first. If the assignment
   already completed, retain its historical receipt. When the assigned

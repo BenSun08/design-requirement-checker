@@ -197,6 +197,11 @@ class MarketDialog(QDialog):
                 selected = self._renaming_id
                 updated = application.rename_market(selected, text)
                 message = f"已保存市场名称「{text.strip()}」。"
+        except application.MarketCatalogCommitUnknown as exc:
+            self._market_feedback.setText(
+                f"无法确认市场是否已保存。输入已保留，请重新打开市场管理核对后再试。\n{exc}"
+            )
+            return
         except (OSError, ValueError) as exc:
             self._market_feedback.setText(f"保存市场失败：{exc}")
             return

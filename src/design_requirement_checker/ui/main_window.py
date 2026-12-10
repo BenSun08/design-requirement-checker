@@ -1033,6 +1033,13 @@ class MainWindow(QMainWindow):
                 return
         try:
             application.select_market(destination)
+        except application.MarketCatalogCommitUnknown as exc:
+            QMessageBox.critical(
+                self,
+                "无法确认市场选择",
+                f"无法确认市场选择是否已保存。当前窗口保留原选择，请等市场目录恢复后再切换。\n{exc}",
+            )
+            return
         except (ValueError, OSError) as exc:
             QMessageBox.critical(self, "切换市场失败", f"无法保存市场选择：{exc}")
             return
