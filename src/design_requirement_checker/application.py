@@ -15,9 +15,13 @@ from uuid import uuid4
 
 from design_requirement_checker import baseline_store
 from design_requirement_checker.baseline_store import (
-    LegacyAssignmentResult,
-    LegacyAssignmentStatus,
-    LegacyInspection,
+    LegacyAssignmentResult as LegacyAssignmentResult,
+)
+from design_requirement_checker.baseline_store import (
+    LegacyAssignmentStatus as LegacyAssignmentStatus,
+)
+from design_requirement_checker.baseline_store import (
+    LegacyInspection as LegacyInspection,
 )
 from design_requirement_checker.docx_adapter import DocxReadError, read_document
 from design_requirement_checker.domain import (
@@ -382,7 +386,9 @@ def load_market_baseline(market: Market) -> BaselineLoadResult:
         return BaselineLoadResult(None, None, "load-error", str(exc))
 
 
-def save_market_baseline(market: Market, items: Sequence[CheckItem]) -> str:
+def save_market_baseline(
+    market: Market, items: Sequence[CheckItem], *, replace_damaged: bool = False
+) -> str:
     with baseline_store.market_transaction() as legacy_path:
         workspace = baseline_store.load_market_workspace(legacy_path)
         if workspace.assignment is not None and workspace.assignment.destination is market:
@@ -390,7 +396,14 @@ def save_market_baseline(market: Market, items: Sequence[CheckItem]) -> str:
             if result.status is LegacyAssignmentStatus.CONFLICT:
                 raise ValueError(result.detail)
         path = baseline_store.market_baseline_path(legacy_path, market)
-        _, existing_id, _ = baseline_store.load_baseline(path)
+        try:
+            _, existing_id, _ = baseline_store.load_baseline(path)
+        except baseline_store.UnsupportedBaselineSchemaError:
+            raise
+        except ValueError:
+            if not replace_damaged:
+                raise
+            existing_id = ""
         baseline_id = existing_id or str(uuid4())
         save_baseline_to(path, items, baseline_id)
         return baseline_id

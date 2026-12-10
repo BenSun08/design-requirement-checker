@@ -2845,3 +2845,156 @@ def test_f11_late_verification(qapp, monkeypatch, worker_window, terminal):
     finally:
         release_old.set()
         release_new.set()
+
+
+@pytest.fixture
+def f11_window(qapp, monkeypatch, tmp_path, worker_window):
+    from design_requirement_checker import application, baseline_store
+    from design_requirement_checker.domain import Market
+
+    monkeypatch.setattr(baseline_store, "default_path", lambda: tmp_path / "baseline.json")
+    uk_id = application.save_market_baseline(Market.UK, (_item("uk"),))
+    it_id = application.save_market_baseline(Market.IT, (_item("it"),))
+    return worker_window(check_items=(_item("uk"),), baseline_id=uk_id, market=Market.UK), it_id
+
+
+def test_f11_market_workspace(f11_window, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    window, _ = f11_window
+    assert window.windowTitle() == "设计开发要求核查工具"
+    assert window._market_selector.currentText() == "英国"
+    assert "英国" in window._empty_caption.text() and "1" in window._empty_caption.text()
+    assert not window._run_button.isEnabled()
+    picked = []
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", lambda *args, **kwargs: (picked.append(True) or "", "")
+    )
+    window._empty_import_button.click()
+    window._import_button.click()
+    assert picked == [True, True]
+    window._market_selector.setCurrentIndex(1)
+    assert "意大利" in window._empty_caption.text()
+    window._nav_tabs.setCurrentIndex(1)
+    assert window._market_selector.currentText() == "意大利"
+    assert window._management_page.current_items() == (_item("it"),)
+    window._nav_tabs.setCurrentIndex(0)
+    window.set_document(_document(_block("body:p0", "功能")))
+    assert window._run_button.isEnabled()
+    assert "本次核查范围" in window._scope_label.text()
+    assert "IT" in window._scope_label.text() and "name-it" in window._scope_label.text()
+
+
+@pytest.mark.parametrize(
+    ("decision", "switched", "saved"),
+    [
+        ("留在当前市场", False, False),
+        ("escape", False, False),
+        ("放弃更改并切换", True, False),
+        ("保存并切换", True, True),
+    ],
+)
+def test_f11_dirty_switch(f11_window, decision, switched, saved):
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from design_requirement_checker import application
+    from design_requirement_checker.domain import Market
+
+    window, it_id = f11_window
+    window._market_selector.setCurrentIndex(1)
+    window._nav_tabs.setCurrentIndex(1)
+    page = window._management_page
+    next(b for b in page.findChildren(QPushButton) if b.text() == "禁用").click()
+    seen = []
+
+    def choose():
+        dialog = QApplication.activeModalWidget()
+        if not isinstance(dialog, QMessageBox):
+            return
+        seen.append(
+            (dialog.text(), dialog.informativeText(), window._market_selector.currentText())
+        )
+        if decision == "escape":
+            QTest.keyClick(dialog, Qt.Key.Key_Escape)
+        else:
+            button = next(b for b in dialog.buttons() if b.text() == decision)
+            button.click()
+
+    QTimer.singleShot(0, choose)
+    window._market_selector.setCurrentIndex(0)
+    assert seen and "英国" in seen[0][0] and "意大利" in seen[0][1] and seen[0][2] == "意大利"
+    assert application.selected_market() is (Market.UK if switched else Market.IT)
+    assert application.load_market_baseline(Market.UK).items == (_item("uk"),)
+    loaded = application.load_market_baseline(Market.IT)
+    assert loaded.baseline_id == it_id
+    assert loaded.items[0].enabled is not saved
+    if switched:
+        window._market_selector.setCurrentIndex(1)
+        assert page.current_items()[0].enabled is not saved
+    else:
+        assert not page.current_items()[0].enabled
+
+
+def test_f11_failed_switch_save(f11_window, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application, baseline_store
+    from design_requirement_checker.domain import Market
+
+    window, it_id = f11_window
+    window._market_selector.setCurrentIndex(1)
+    window._nav_tabs.setCurrentIndex(1)
+    page = window._management_page
+    next(b for b in page.findChildren(QPushButton) if b.text() == "禁用").click()
+    errors = []
+    monkeypatch.setattr(
+        QMessageBox, "critical", lambda parent, title, message: errors.append(message)
+    )
+    monkeypatch.setattr(window, "_confirm_market_switch", lambda market: "save")
+
+    def fail(*args, **kwargs):
+        raise OSError("controlled disk failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(baseline_store, "_phase_replace", fail)
+        window._market_selector.setCurrentIndex(0)
+    assert errors and "controlled disk failure" in errors[0]
+    assert window._market_selector.currentText() == "意大利"
+    assert application.selected_market() is Market.IT
+    assert not page.current_items()[0].enabled
+    assert application.load_market_baseline(Market.IT).items[0].enabled
+    window._market_selector.setCurrentIndex(0)
+    assert window._market_selector.currentText() == "英国"
+    loaded = application.load_market_baseline(Market.IT)
+    assert not loaded.items[0].enabled and loaded.baseline_id == it_id
+
+
+def test_f11_switch_to_damaged_market_then_replace(f11_window, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application
+    from design_requirement_checker.domain import Market
+
+    window, _ = f11_window
+    original_id = window._baseline_id
+    italy = tmp_path / "markets" / "IT" / "baseline.json"
+    italy.write_bytes(b"invalid")
+    window._market_selector.setCurrentIndex(1)
+    assert window._baseline_load_state == "load-error"
+    assert not window._baseline_banner.isHidden()
+    assert window._baseline_id == ""
+    assert window._management_page.current_items() == ()
+    assert "0" in window._empty_caption.text()
+    window.set_document(_document(_block("body:p0", "功能")))
+    assert not window._run_button.isEnabled()
+    assert "当前市场没有启用的检查项" in window._scope_label.text()
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    assert window._save_baseline_snapshot((_item("new"),))
+    saved = application.load_market_baseline(Market.IT)
+    assert saved.baseline_id and saved.baseline_id != original_id
+    assert saved.items == (_item("new"),)
+    window._market_selector.setCurrentIndex(0)
+    assert window._baseline_id == original_id
+    assert window._baseline_banner.isHidden()

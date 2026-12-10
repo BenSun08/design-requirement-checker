@@ -266,6 +266,14 @@ and `ui/main_window.py` in the same package. Reuse the terminal signals in
 
 ### F11.3 — Connect both tabs to one guarded market selector
 
+**Local automated evidence.** Seven focused startup and Qt cases failed
+on the missing selector or the old window title. With market startup and
+switching wired, the focused selection passed, and the complete startup,
+checklist and review suites passed 213 tests. This includes recovery from
+backup through the production entry point in a separate offscreen process,
+draft choices and Escape, write-failure retry, and entry into a damaged
+market followed by an explicitly confirmed replacement.
+
 **Depends on F11.1–2.** Modify `src/design_requirement_checker/__main__.py`,
 `ui/main_window.py` and `ui/checklist_page.py` in that package. Test from
 normal startup and visible controls in `tests/test_startup.py`,

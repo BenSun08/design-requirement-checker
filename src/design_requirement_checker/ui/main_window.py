@@ -22,19 +22,23 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QThread, QTimer, QUrl
+from PySide6.QtCore import QEvent, QObject, QSignalBlocker, QSize, Qt, QThread, QTimer, QUrl
 from PySide6.QtGui import QCloseEvent, QColor, QKeySequence, QPalette, QResizeEvent, QShortcut
 from PySide6.QtWidgets import (
     QBoxLayout,
+    QComboBox,
     QFileDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSplitter,
     QStackedWidget,
@@ -44,7 +48,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from design_requirement_checker import application
 from design_requirement_checker.application import (
+    LegacyAssignmentResult,
+    LegacyAssignmentStatus,
+    LegacyInspection,
     VerificationOutcome,
     VerificationState,
 )
@@ -57,6 +65,7 @@ from design_requirement_checker.domain import (
     Document,
     DocumentBlock,
     DocumentLocation,
+    Market,
     MatchEvidence,
     MatchType,
     Resolution,
@@ -71,6 +80,7 @@ if TYPE_CHECKING:
     from design_requirement_checker.application import ImportFailure
 
 _LEGEND = "图例：<s>删除线</s>＝已划线文本；〔…〕＝删除线状态未知；其余为未划线原文。"
+_MARKET_LABELS = {Market.UK: "英国", Market.IT: "意大利"}
 
 _COMPARISON_LABELS = {
     ComparisonState.SAME: "描述一致",
@@ -371,14 +381,18 @@ class MainWindow(QMainWindow):
         check_items: Sequence[CheckItem] = (),
         baseline_id: str = "",
         baseline_load_state: str | None = None,
+        *,
+        market: Market | None = None,
     ) -> None:
         super().__init__()
-        self.setWindowTitle("设计需求核查工具")
+        self.setWindowTitle("设计开发要求核查工具")
         self.resize(1440, 900)
         self.setMinimumSize(1024, 600)
 
         self._check_items: tuple[CheckItem, ...] = tuple(check_items)
         self._baseline_id: str = baseline_id
+        self._market = market
+        self._legacy_available = False
         #: Startup baseline UI lifecycle state — never inferred from banner
         #: text or item counts. Valid values: normal / no-baseline / backup /
         #: load-error / unsupported-schema. Persistence provenance tokens
@@ -402,6 +416,12 @@ class MainWindow(QMainWindow):
         root.setSpacing(0)
         root.addWidget(self._build_header())
         root.addWidget(self._build_nav())
+        self._legacy_notice = QLabel()
+        self._legacy_notice.setTextFormat(Qt.TextFormat.PlainText)
+        self._legacy_notice.setWordWrap(True)
+        self._legacy_notice.setStyleSheet(style.banner_stylesheet())
+        self._legacy_notice.hide()
+        root.addWidget(self._legacy_notice)
 
         # --- pages: workspace (文档核查) and management (检查项管理) ---
         self._pages = QStackedWidget()
@@ -415,6 +435,10 @@ class MainWindow(QMainWindow):
         self._management_page.close_requested.connect(self._on_management_close)
         self._management_page.saved.connect(self._on_management_saved)
         self._management_page.draft_changed.connect(self._on_draft_changed)
+        self._legacy_resume = self._management_page._legacy_resume
+        self._legacy_resume.clicked.connect(self._on_legacy_resume)
+        if market is not None:
+            self._management_page.set_market_name(_MARKET_LABELS[market])
         self._pages.addWidget(self._management_page)
         #: Identity of the baseline snapshot the management page last loaded.
         #: A different object (set_check_items installs a new tuple) means
@@ -479,18 +503,28 @@ class MainWindow(QMainWindow):
         )
         titles = QVBoxLayout()
         titles.setSpacing(2)
-        title = QLabel("Design Requirement Checker")
+        title = QLabel("设计开发要求核查")
         title_font = title.font()
         title_font.setBold(True)
         title_font.setPointSizeF(style.FONT_BRAND_PT)
         title.setFont(title_font)
-        subtitle = QLabel("设计开发要求核查 · 驱动模块")
-        subtitle.setStyleSheet(f"color: {style.MUTED}; font-size: {style.FONT_SECONDARY_PT}pt;")
         titles.addWidget(title)
-        titles.addWidget(subtitle)
         row.addWidget(mark)
         row.addLayout(titles)
         row.addStretch()
+        self._market_selector = QComboBox()
+        self._market_selector.setAccessibleName("当前市场")
+        if self._market is not None:
+            market_label = QLabel("当前市场")
+            market_label.setBuddy(self._market_selector)
+            row.addWidget(market_label)
+            row.addWidget(self._market_selector)
+            for market, name in _MARKET_LABELS.items():
+                self._market_selector.addItem(name, market.value)
+            self._restore_market_selector()
+            self._market_selector.currentIndexChanged.connect(self._on_market_selected)
+        else:
+            self._market_selector.hide()
         local_badge = QLabel("本地")
         local_badge.setStyleSheet(
             f"color: {style.MUTED}; border: 1px solid {style.BORDER};"
@@ -611,6 +645,14 @@ class MainWindow(QMainWindow):
         self._summary_label.setStyleSheet(f"color: {style.MUTED};")
         self._summary_label.setVisible(False)
         layout.addWidget(self._summary_label)
+        self._scope_label = QLabel()
+        self._scope_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._scope_label.setWordWrap(True)
+        self._scope_scroll = QScrollArea()
+        self._scope_scroll.setWidgetResizable(True)
+        self._scope_scroll.setMaximumHeight(88)
+        self._scope_scroll.setWidget(self._scope_label)
+        layout.addWidget(self._scope_scroll)
 
         # Empty import state vs the review work area.
         self._workspace_stack = QStackedWidget()
@@ -684,6 +726,9 @@ class MainWindow(QMainWindow):
 
     def _empty_state_caption(self) -> str:
         """Honest baseline summary — no mock claims, no result promises."""
+        if self._market is not None:
+            enabled_count = sum(item.enabled for item in self._check_items)
+            return f"{_MARKET_LABELS[self._market]}市场 · {enabled_count} 个已启用检查项"
         if self._check_items:
             return f"{len(self._check_items)} 个检查项 · 本地核查"
         return "尚未配置检查基准 — 切换到 “检查项管理” 新增"
@@ -901,6 +946,7 @@ class MainWindow(QMainWindow):
         )
 
     def _on_draft_changed(self) -> None:
+        self._nav_tabs.setTabText(1, f"检查项管理 ({len(self._management_page.current_items())})")
         if self._has_pending_draft():
             self._invalidate_verification()
             if self._document is not None:
@@ -908,6 +954,140 @@ class MainWindow(QMainWindow):
         elif self._document is not None:
             self._set_doc_state("已导入 · 尚未核查")
         self._update_actions()
+
+    def _restore_market_selector(self) -> None:
+        assert self._market is not None
+        with QSignalBlocker(self._market_selector):
+            self._market_selector.setCurrentIndex(
+                self._market_selector.findData(self._market.value)
+            )
+
+    def _on_market_selected(self, index: int) -> None:
+        if index >= 0 and self._market is not None:
+            self._request_market_switch(Market(self._market_selector.itemData(index)))
+
+    def _confirm_market_switch(self, destination: Market) -> str:
+        assert self._market is not None
+        dialog = QMessageBox(QMessageBox.Icon.Question, "切换市场", "", parent=self)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(f"切换到{_MARKET_LABELS[destination]}市场前，保存更改吗？")
+        dialog.setInformativeText(f"{_MARKET_LABELS[self._market]}市场的检查项有未保存的更改。")
+        save = dialog.addButton("保存并切换", QMessageBox.ButtonRole.AcceptRole)
+        discard = dialog.addButton("放弃更改并切换", QMessageBox.ButtonRole.DestructiveRole)
+        stay = dialog.addButton("留在当前市场", QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(stay)
+        dialog.setEscapeButton(stay)
+        dialog.exec()
+        clicked = dialog.clickedButton()
+        if clicked is save:
+            return "save"
+        if clicked is discard:
+            return "discard"
+        return "stay"
+
+    def _request_market_switch(self, destination: Market) -> None:
+        self._restore_market_selector()
+        if destination is self._market or self._state is UiState.IMPORTING:
+            return
+        if self._has_pending_draft():
+            choice = self._confirm_market_switch(destination)
+            if choice == "stay":
+                return
+            if choice == "save" and not self._save_baseline_snapshot(
+                self._management_page.current_items()
+            ):
+                return
+        try:
+            application.select_market(destination)
+        except (ValueError, OSError) as exc:
+            QMessageBox.critical(self, "切换市场失败", f"无法保存市场选择：{exc}")
+            return
+        self._activate_market(destination)
+
+    def _activate_market(self, market: Market) -> None:
+        loaded = application.load_market_baseline(market)
+        self._market = market
+        self._restore_market_selector()
+        self._baseline_id = loaded.baseline_id or ""
+        self.set_check_items(loaded.items or ())
+        self._management_page.load_items(self._check_items)
+        self._management_source = self._check_items
+        self._management_page.set_market_name(_MARKET_LABELS[market])
+        self.apply_baseline_load(loaded.source, loaded.error)
+        self._update_actions()
+        if self._document is not None:
+            self._set_doc_state(f"已切换至{_MARKET_LABELS[market]}市场，请重新核查")
+
+    def show_legacy_assignment(self, result: LegacyAssignmentResult) -> None:
+        self._legacy_available = False
+        message = ""
+        if result.status is LegacyAssignmentStatus.COMPLETED:
+            assert result.destination is not None and result.candidate is not None
+            source = "备份" if result.candidate.source == "backup" else "主文件"
+            message = (
+                f"已将旧版基准{source}的 {result.candidate.item_count} 项检查项"
+                f"归属到{_MARKET_LABELS[result.destination]}市场。"
+            )
+        elif result.status in (LegacyAssignmentStatus.CONFLICT, LegacyAssignmentStatus.ERROR):
+            message = f"旧版基准归属需要处理：{result.detail}"
+            self._legacy_available = result.status is LegacyAssignmentStatus.CONFLICT
+        else:
+            candidate = application.inspect_legacy_baseline()
+            if candidate.error is not None:
+                message = f"无法读取旧版基准：{candidate.error}"
+            elif candidate.digest is not None:
+                source = "备份" if candidate.source == "backup" else "主文件"
+                message = (
+                    f"发现旧版基准{source}，共 {candidate.item_count} 项。"
+                    "可在「检查项管理」确认归属，也可以暂不归属。"
+                )
+                self._legacy_available = True
+        self._legacy_notice.setText(message)
+        self._legacy_notice.setVisible(bool(message))
+        self._legacy_resume.setVisible(self._legacy_available)
+        self._update_actions()
+
+    def _choose_legacy_destination(self, candidate: LegacyInspection) -> Market | None:
+        source = "备份" if candidate.source == "backup" else "主文件"
+        name, accepted = QInputDialog.getItem(
+            self,
+            "归属旧版基准",
+            f"旧版基准{source} · {candidate.item_count} 项。请选择归属市场。",
+            ["暂不归属", *_MARKET_LABELS.values()],
+            0,
+            False,
+        )
+        if not accepted:
+            return None
+        return next((market for market, label in _MARKET_LABELS.items() if label == name), None)
+
+    def _on_legacy_resume(self) -> None:
+        if self._has_pending_draft():
+            return
+        candidate = application.inspect_legacy_baseline()
+        if candidate.digest is None:
+            self.show_legacy_assignment(application.recover_legacy_assignment())
+            return
+        destination = self._choose_legacy_destination(candidate)
+        if destination is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "确认归属旧版基准",
+            f"将旧版基准的 {candidate.item_count} 项检查项"
+            f"归属到{_MARKET_LABELS[destination]}市场？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        result = application.assign_legacy_baseline(candidate, destination)
+        if result.status is LegacyAssignmentStatus.COMPLETED:
+            self._activate_market(destination)
+            self.show_legacy_assignment(result)
+        else:
+            QMessageBox.critical(self, "旧版基准归属失败", result.detail or "无法完成归属")
+            self.show_legacy_assignment(application.recover_legacy_assignment())
 
     def _on_management_saved(self) -> None:
         """Keep the saved snapshot in sync and confirm the completed write."""
@@ -1011,6 +1191,7 @@ class MainWindow(QMainWindow):
             raise ValueError(f"unknown baseline load source: {source!r}")
         state = _BASELINE_SOURCE_TO_UI_STATE[source]
         self._baseline_load_state = state
+        self.clear_baseline_banner()
         if state == "backup":
             self.set_baseline_recovered(
                 "已从备份基准恢复 · 主基准文件不可用 · 建议检查文件系统权限"
@@ -1643,6 +1824,9 @@ class MainWindow(QMainWindow):
         # The management section is available whenever no background work is
         # running (same rule the former modal entry button carried).
         self._nav_tabs.setTabEnabled(1, idle_for_ui)
+        self._market_selector.setEnabled(s is not UiState.IMPORTING)
+        self._legacy_resume.setEnabled(self._legacy_available and not self._has_pending_draft())
+        self._update_market_scope()
         # Empty import state vs the review work area. A first import keeps
         # the empty card visible (with a busy document bar); an import
         # failure must show its reason in the detail view instead.
@@ -1656,6 +1840,23 @@ class MainWindow(QMainWindow):
             and not self._has_pending_draft()
             and any(item.enabled for item in self._check_items)
         )
+
+    def _update_market_scope(self) -> None:
+        show_scope = (
+            self._market is not None
+            and self._document is not None
+            and self._state not in (UiState.IMPORTING, UiState.VERIFYING, UiState.COMPLETED)
+        )
+        self._scope_scroll.setVisible(show_scope)
+        if self._market is None or not show_scope:
+            return
+        items = [f"{item.code} · {item.name}" for item in self._check_items if item.enabled]
+        heading = f"本次核查范围 · {_MARKET_LABELS[self._market]}市场 · {len(items)} 项"
+        if self._has_pending_draft():
+            items.insert(0, "当前市场有未保存的更改，请保存后再核查。")
+        elif not items:
+            items.append("当前市场没有启用的检查项。")
+        self._scope_label.setText("\n".join((heading, *items)))
 
     def _set_doc_state(self, text: str) -> None:
         """Update the document-bar run-state line (导入/核查 lifecycle)."""
@@ -1884,10 +2085,15 @@ class MainWindow(QMainWindow):
         try:
             import uuid
 
-            baseline_path = default_path()
-            # Generate identity exactly once — on the very first save.
-            baseline_id = self._baseline_id or uuid.uuid4().hex
-            save_baseline_to(baseline_path, new_items, baseline_id)
+            if self._market is not None:
+                baseline_id = application.save_market_baseline(
+                    self._market,
+                    new_items,
+                    replace_damaged=self._baseline_load_state == "load-error",
+                )
+            else:
+                baseline_id = self._baseline_id or uuid.uuid4().hex
+                save_baseline_to(default_path(), new_items, baseline_id)
         except UnsupportedBaselineSchemaError:
             from PySide6.QtWidgets import QMessageBox
 

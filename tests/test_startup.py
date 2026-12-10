@@ -36,7 +36,6 @@ import design_requirement_checker.__main__ as entry
 import design_requirement_checker.baseline_store as store
 
 baseline_file = Path(os.environ["TEST_BASELINE_PATH"])
-entry.default_path = lambda: baseline_file
 store.default_path = lambda: baseline_file
 
 app = QApplication([])
@@ -90,7 +89,7 @@ class TestPersistedBaselineStartupComposition:
     """
 
     def test_valid_primary_baseline_starts_without_crash(self, tmp_path) -> None:
-        baseline_path = tmp_path / "baseline.json"
+        baseline_path = tmp_path / "markets" / "UK" / "baseline.json"
         items = (_item("a"), _item("b"))
         save_baseline(baseline_path, items, "bid-startup-1")
 
@@ -107,8 +106,9 @@ assert window._baseline_id == "bid-startup-1"
         assert "STARTUP-OK" in result.stdout
 
     def test_backup_recovery_startup_shows_warning(self, tmp_path) -> None:
-        baseline_path = tmp_path / "baseline.json"
-        backup_path = tmp_path / "baseline.json.bak"
+        baseline_path = tmp_path / "markets" / "UK" / "baseline.json"
+        backup_path = baseline_path.with_suffix(".json.bak")
+        baseline_path.parent.mkdir(parents=True)
         # Primary corrupt, backup valid → recovery from backup.
         baseline_path.write_text("{ not json", encoding="utf-8")
         save_baseline(backup_path, (_item("a"),), "bid-startup-2")
@@ -152,7 +152,7 @@ class TestImportWorkflowStaysAlive:
     """
 
     def test_startup_then_import_then_verify_keeps_process_alive(self, tmp_path) -> None:
-        baseline_path = tmp_path / "baseline.json"
+        baseline_path = tmp_path / "markets" / "UK" / "baseline.json"
         # Detection phrase matches text produced by fixture_factory.build_normal.
         item = CheckItem(
             item_id="a",
@@ -178,7 +178,6 @@ docx_file = Path(os.environ["TEST_DOCX_PATH"])
 fixture_factory.build_normal(docx_file)
 
 baseline_file = Path(os.environ["TEST_BASELINE_PATH"])
-entry.default_path = lambda: baseline_file
 store.default_path = lambda: baseline_file
 
 app = QApplication([])
@@ -280,7 +279,7 @@ print("WORKFLOW-OK rc=", rc)
             env={
                 **os.environ,
                 "QT_QPA_PLATFORM": "offscreen",
-                "TEST_BASELINE_PATH": str(baseline_path),
+                "TEST_BASELINE_PATH": str(tmp_path / "baseline.json"),
                 "TEST_DOCX_PATH": str(docx_path),
                 "PYTHONFAULTHANDLER": "1",
             },
@@ -338,3 +337,44 @@ assert not window._management_page.isVisible()
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "STARTUP-OK" in result.stdout
+
+
+def test_f11_startup_defers_legacy_and_can_resume(tmp_path):
+    legacy_backup = tmp_path / "baseline.json.bak"
+    save_baseline(legacy_backup, (_item("legacy"),), "legacy-id")
+    before = legacy_backup.read_bytes()
+    result = _run_startup_script(
+        tmp_path,
+        """
+from PySide6.QtWidgets import QMessageBox
+from design_requirement_checker.domain import Market
+assert window._market_selector.currentText() == "英国"
+assert window._check_items == ()
+assert not (baseline_file.parent / "markets" / "UK" / "baseline.json").exists()
+assert "备份" in window._legacy_notice.text() and "1" in window._legacy_notice.text()
+window._nav_tabs.setCurrentIndex(1)
+assert window._legacy_resume.isVisible()
+window._choose_legacy_destination = lambda candidate: None
+window._legacy_resume.click()
+assert window._market_selector.currentText() == "英国"
+window._choose_legacy_destination = lambda candidate: Market.IT
+QMessageBox.question = lambda *args: QMessageBox.StandardButton.Yes
+window._legacy_resume.click()
+assert window._market_selector.currentText() == "意大利"
+assert window._baseline_id == "legacy-id"
+assert [item.item_id for item in window._check_items] == ["legacy"]
+assert "备份" in window._legacy_notice.text()
+""",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "markets" / "IT" / "baseline.json").read_bytes() == before
+    assert legacy_backup.read_bytes() == before
+    reopened = _run_startup_script(
+        tmp_path,
+        """
+assert window._market_selector.currentText() == "意大利"
+assert window._baseline_id == "legacy-id"
+assert window._legacy_resume.isHidden()
+""",
+    )
+    assert reopened.returncode == 0, reopened.stdout + reopened.stderr
