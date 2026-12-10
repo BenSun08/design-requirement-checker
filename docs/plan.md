@@ -315,7 +315,9 @@ store, python-docx and pytest. Read the [F11 specification](spec.md#market-speci
 [constitution §§8–9](constitution.md#8-ui-and-concurrency-principles) and
 [approved prototype](../prototype/multi-market/index.html).
 [Issue #26](https://github.com/BenSun08/design-requirement-checker/issues/26)
-tracks the feature. Desktop F11 acceptance is **NOT RUN**.
+tracks the feature. F11 passed local desktop acceptance on
+`feat/v2-multi-market`. See [F11.4](tasks.md#f114--accept-the-complete-desktop-workflow)
+for the checks and validation scope.
 
 **Global constraints.** Keep the source DOCX immutable, all data local, and
 the existing stable baseline, item and alias IDs. Preserve atomic replacement,
@@ -403,7 +405,10 @@ Legacy publication uses a no-replace hard link to a flushed staged copy.
 While the intent is pending, the link and digest together identify the
 installed copy. The staged copy can be removed after completion. Local
 tests on macOS exercised interruption before and after publication.
-Windows filesystem durability and recovery after power loss are **NOT RUN**.
+One subprocess exited immediately after publication before the completion
+record. The next production startup reconciled the assignment without
+replacing the installed file or creating a backup. Windows filesystem
+durability and recovery after power loss are **NOT RUN**.
 
 #### Responsibilities and planned interfaces
 

@@ -123,9 +123,9 @@ not start them without explicit owner authorization.
 
 ## F11 market-specific checklists
 
-**Status.** The prototype and product requirements are approved. These tasks
-include a recorded F11.0 decision; F11.1–4 remain planned and unchecked. Desktop
-implementation, desktop acceptance and release are separate milestones.
+**Status.** F11.1–4 are implemented and accepted locally on
+`feat/v2-multi-market`. The checkboxes below describe the pre-implementation
+acceptance plan. Local execution evidence is recorded in each slice.
 Use the interfaces and review focus in the [F11 implementation plan](plan.md#f11-implementation-plan)
 and the six acceptance scenarios in the [specification](spec.md#testing-decisions).
 
@@ -138,8 +138,8 @@ and the six acceptance scenarios in the [specification](spec.md#testing-decision
 | Empty scope or no document | F11.3 checks both Start guards and the displayed count. |
 | Switch during or after verification | F11.4 checks both a completed run and a late worker after a round trip. |
 
-Each numbered slice ends at its reviewable commit. All pytest commands
-below are **planned**. Select the project Python 3.13 environment first.
+Each numbered slice ends at its reviewable commit. Select the project
+Python 3.13 environment first.
 Use `tmp_path` for every storage root (including legacy files and backups)
 and independent expected values. For each code slice, run the named focused
 command after writing its tests, observe the expected behavior fail, then run
@@ -311,6 +311,24 @@ normal startup and visible controls in `tests/test_startup.py`,
   `feat(ui): switch market checklists across the desktop workspace`.
 
 ### F11.4 — Accept the complete desktop workflow
+
+**Local acceptance.** The F11 selection across application, storage,
+startup and Qt suites passed 37 cases. The full suite passed 727 cases.
+Ruff check, Ruff format check, mypy, pip check and `git diff --check`
+passed. The existing implementation passed the new F11.4 acceptance cases
+on their first run. The same real DOCX produced `CONFIGURED + SAME` in
+the UK and `CONFIGURED + DIFFERENT` in Italy. The test asserted both
+expected descriptions, the actual 2s source text and location, unchanged
+source bytes, and an explicit rerun after clearing the previous result.
+A pending UK worker released after a round trip could publish neither a
+late success nor a late error. Two separate processes exercised abrupt
+exit after legacy publication and normal startup reconciliation.
+
+The two-market DOCX acceptance also passed in a visible native macOS Qt
+Cocoa window under automated control. Human-operated desktop validation,
+F11 branch macOS and Windows CI, Windows packaging and deployment, and
+power-loss recovery are **NOT RUN**. The green PR #27 merge CI applies to
+the main baseline only.
 
 **Depends on F11.3.** Extend `tests/test_ui.py` and `tests/test_startup.py`
 using `tests/fixture_factory.py`. Drive the real window, import and matching

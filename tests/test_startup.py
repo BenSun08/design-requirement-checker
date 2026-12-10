@@ -378,3 +378,49 @@ assert window._legacy_resume.isHidden()
 """,
     )
     assert reopened.returncode == 0, reopened.stdout + reopened.stderr
+
+
+def test_f11_startup_reconciles_after_abrupt_process_exit(tmp_path):
+    baseline = tmp_path / "baseline.json"
+    save_baseline(baseline, (_item("legacy"),), "legacy-id")
+    original = baseline.read_bytes()
+    process = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import os
+from pathlib import Path
+from design_requirement_checker import application, baseline_store
+from design_requirement_checker.domain import Market
+
+baseline_store.default_path = lambda: Path(os.environ["TEST_BASELINE_PATH"])
+publish = baseline_store._publish_legacy_copy
+
+def install_and_exit(target, raw):
+    publish(target, raw)
+    os._exit(73)
+
+baseline_store._publish_legacy_copy = install_and_exit
+application.assign_legacy_baseline(application.inspect_legacy_baseline(), Market.IT)
+""",
+        ],
+        env={**os.environ, "TEST_BASELINE_PATH": str(baseline)},
+        capture_output=True,
+        timeout=15,
+    )
+    assert process.returncode == 73, process.stdout + process.stderr
+    target = tmp_path / "markets" / "IT" / "baseline.json"
+    assert target.read_bytes() == original
+    reopened = _run_startup_script(
+        tmp_path,
+        """
+assert window._market_selector.currentText() == "意大利"
+assert window._baseline_id == "legacy-id"
+assert window._legacy_resume.isHidden()
+assert "已将旧版基准主文件" in window._legacy_notice.text()
+""",
+    )
+    assert reopened.returncode == 0, reopened.stdout + reopened.stderr
+    assert target.read_bytes() == baseline.read_bytes() == original
+    assert not target.with_suffix(".json.bak").exists()

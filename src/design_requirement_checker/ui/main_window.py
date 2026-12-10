@@ -57,6 +57,7 @@ from design_requirement_checker.application import (
     VerificationState,
 )
 from design_requirement_checker.domain import (
+    RULE_REVISION,
     CheckItem,
     CheckResult,
     CheckStatus,
@@ -81,6 +82,16 @@ if TYPE_CHECKING:
 
 _LEGEND = "图例：<s>删除线</s>＝已划线文本；〔…〕＝删除线状态未知；其余为未划线原文。"
 _MARKET_LABELS = {Market.UK: "英国", Market.IT: "意大利"}
+
+
+@dataclass(frozen=True)
+class _VerificationScope:
+    generation: int
+    market: Market | None
+    document_id: str
+    enabled_items: tuple[CheckItem, ...]
+    rule_revision: str
+
 
 _COMPARISON_LABELS = {
     ComparisonState.SAME: "描述一致",
@@ -409,6 +420,7 @@ class MainWindow(QMainWindow):
         #: Monotonic operation generation; workers complete only when their
         #: generation still matches, so stale outcomes never become current.
         self._op_generation: int = 0
+        self._verification_scope: _VerificationScope | None = None
 
         central = QWidget()
         root = QVBoxLayout(central)
@@ -1143,11 +1155,8 @@ class MainWindow(QMainWindow):
         """Replace the current document; clears results and invalidates ops."""
         self._op_generation += 1
         self._document = document
-        self._results = ()
+        self._clear_verification_results()
         self._state = UiState.READY
-        self._result_list.clear()
-        self._visible_count_label.setText("")
-        self._update_summary()
         self._show_document(document)
         self._update_actions()
 
@@ -1990,14 +1999,17 @@ class MainWindow(QMainWindow):
         if not self._can_run():
             return
         assert self._document is not None
-        enabled_items = tuple(item for item in self._check_items if item.enabled)
         generation = self.start_verification()
+        scope = self._snapshot_verification_scope(self._document, generation)
+        self._verification_scope = scope
         self._cancel_event = threading.Event()
         self._progress.setVisible(True)
         self.statusBar().showMessage("正在核查…")
 
         thread = QThread()
-        worker = VerificationWorker(self._document, enabled_items, self._cancel_event, generation)
+        worker = VerificationWorker(
+            self._document, scope.enabled_items, self._cancel_event, generation
+        )
         self._thread = thread
         self._worker = worker
         self._wire_worker(thread, worker, generation, self._on_verification_finished)
@@ -2159,6 +2171,7 @@ class MainWindow(QMainWindow):
         self._clear_verification_results()
 
     def _clear_verification_results(self) -> None:
+        self._verification_scope = None
         self._results = ()
         self._update_summary()
         self._result_list.clear()
@@ -2168,6 +2181,25 @@ class MainWindow(QMainWindow):
         self._show_evidence_hits = False
         self._detail_view.clear()
 
+    def _snapshot_verification_scope(
+        self, document: Document, generation: int
+    ) -> _VerificationScope:
+        return _VerificationScope(
+            generation,
+            self._market,
+            document.document_id,
+            tuple(item for item in self._check_items if item.enabled),
+            RULE_REVISION,
+        )
+
+    def _is_current_verification(self, generation: int) -> bool:
+        if self._document is None or generation != self._op_generation:
+            return False
+        scope = self._verification_scope
+        return scope is None or scope == self._snapshot_verification_scope(
+            self._document, generation
+        )
+
     def _on_verification_finished(self, outcome: VerificationOutcome, generation: int) -> bool:
         """Apply a verification outcome only if it is still current.
 
@@ -2175,10 +2207,11 @@ class MainWindow(QMainWindow):
         current) are discarded. A cancelled run never carries results.
         """
         self._finish_operation(generation)
-        if self._close_requested or generation != self._op_generation:
+        if self._close_requested or not self._is_current_verification(generation):
             return False
         if self._document is None or outcome.document_id != self._document.document_id:
             return False
+        self._verification_scope = None
         self._progress.setVisible(False)
         if outcome.state is VerificationState.CANCELLED:
             self.cancel_verification()
@@ -2193,6 +2226,10 @@ class MainWindow(QMainWindow):
         self._finish_operation(generation)
         if self._close_requested or generation != self._op_generation:
             return False
+        if category == "verification-error":
+            if not self._is_current_verification(generation):
+                return False
+            self._verification_scope = None
         self._progress.setVisible(False)
         if category == "import-error":
             self._state = UiState.FAILED

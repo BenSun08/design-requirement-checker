@@ -2998,3 +2998,117 @@ def test_f11_switch_to_damaged_market_then_replace(f11_window, tmp_path, monkeyp
     window._market_selector.setCurrentIndex(0)
     assert window._baseline_id == original_id
     assert window._baseline_banner.isHidden()
+
+
+def test_f11_two_market_document(qapp, tmp_path, monkeypatch, worker_window):
+    from dataclasses import replace
+
+    from PySide6.QtWidgets import QFileDialog
+
+    from design_requirement_checker import application, baseline_store
+    from design_requirement_checker.domain import Market
+
+    monkeypatch.setattr(baseline_store, "default_path", lambda: tmp_path / "baseline.json")
+    docx = fixtures.build_gn_requirements(tmp_path / "timing.docx", (("延时2s", False),))
+    original = docx.read_bytes()
+    uk = CheckItem(
+        "uk-timing", "GN36", "票机延时退电功能", "票机延时", expected_description="延时2s"
+    )
+    it = replace(uk, item_id="it-timing", expected_description="延时3s")
+    disabled = replace(uk, item_id="disabled", code="DV", enabled=False)
+    uk_id = application.save_market_baseline(Market.UK, (uk, disabled))
+    application.save_market_baseline(Market.IT, (it,))
+    window = worker_window(check_items=(uk, disabled), baseline_id=uk_id, market=Market.UK)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args, **kw: (str(docx), ""))
+    window._empty_import_button.click()
+    assert _process_until(
+        qapp,
+        lambda: window.state is UiState.READY and not window._active_threads,
+        timeout_ms=4000,
+    )
+    imported = window._document
+    assert imported is not None
+    fingerprint = imported.content_fingerprint
+    assert "GN36" in window._scope_label.text()
+    assert "DV" not in window._scope_label.text()
+
+    for current, expected_comparison in (
+        (uk, ComparisonState.SAME),
+        (it, ComparisonState.DIFFERENT),
+    ):
+        window._run_button.click()
+        assert _process_until(
+            qapp,
+            lambda: window.state is UiState.COMPLETED and not window._active_threads,
+            timeout_ms=4000,
+        )
+        (result,) = window.results
+        assert result.check_item == current
+        assert result.status is CheckStatus.CONFIGURED
+        assert result.comparison_state is expected_comparison
+        (evidence,) = [
+            entry for entry in result.evidence if entry.match_type is MatchType.TABLE_DESCRIPTION
+        ]
+        assert evidence.block_id == "t0r1c2:table-cell:p0"
+        assert evidence.raw_text == "延时2s"
+        assert current.expected_description in window._detail_view.toPlainText()
+        assert window._document is imported
+        assert window._document.content_fingerprint == fingerprint
+        assert result.document_id == imported.document_id
+        assert docx.read_bytes() == original
+        if current is uk:
+            window._market_selector.setCurrentIndex(1)
+            assert window.state is UiState.READY
+            assert window.results == ()
+            assert window._summary_cards_row.isHidden()
+            assert not window._detail_view.toPlainText()
+            assert window._result_list.count() == 0
+
+
+@pytest.mark.parametrize("late_failure", [False, True])
+def test_f11_market_round_trip_during_run(qapp, f11_window, monkeypatch, late_failure):
+    from design_requirement_checker import application
+
+    real_verify = application.verify_document
+    entered, release = threading.Event(), threading.Event()
+
+    def hold(doc, items, cancel_check=None):
+        entered.set()
+        assert release.wait(5)
+        assert cancel_check is not None and cancel_check()
+        if late_failure:
+            raise OSError("late UK failure")
+        return real_verify(doc, items)
+
+    window, _ = f11_window
+    document = _document(_block("body:p0", "功能"))
+    window.set_document(document)
+    with monkeypatch.context() as patch:
+        patch.setattr(application, "verify_document", hold)
+        window._run_button.click()
+        assert entered.wait(5)
+        old_thread = window._thread
+        try:
+            window._market_selector.setCurrentIndex(1)
+            window._market_selector.setCurrentIndex(0)
+            assert window._market_selector.currentText() == "英国"
+            assert window._run_button.isEnabled()
+            release.set()
+            assert _process_until(
+                qapp, lambda: old_thread not in window._active_threads, timeout_ms=4000
+            )
+            assert window.state is UiState.READY
+            assert window._document is document
+            assert window.results == ()
+            assert window._summary_cards_row.isHidden()
+            assert not window._detail_view.toPlainText()
+        finally:
+            release.set()
+    window._run_button.click()
+    assert _process_until(
+        qapp,
+        lambda: window.state is UiState.COMPLETED and not window._active_threads,
+        timeout_ms=4000,
+    )
+    (result,) = window.results
+    assert result.check_item == _item("uk")
