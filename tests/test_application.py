@@ -1547,3 +1547,257 @@ def test_f12_adoption_falls_back_from_unavailable_f11_preference(f11_legacy_root
     workspace.write_bytes(original)
     assert app.initialize_market_catalog().selected_market == "UK"
     assert workspace.read_bytes() == original
+
+
+@pytest.fixture
+def f12_retirement(f11_legacy_root):
+    from design_requirement_checker import application as app
+    from design_requirement_checker.domain import Market
+
+    legacy, _, italy, uk, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    app.initialize_market_catalog()
+    assert app.assign_legacy_baseline(app.inspect_legacy_baseline(), Market.IT).status.value == (
+        "completed"
+    )
+    item = CheckItem("new-it", "GN-2", "New Italy", "Italy")
+    app.save_market_baseline(Market.IT, (item,))
+    app.save_market_baseline(Market.UK, ())
+    return legacy, italy, uk, item
+
+
+@pytest.mark.parametrize("phase", ["before-retirement", "after-retirement", "primary", "backup"])
+def test_f12_restartable_market_retirement(f12_retirement, monkeypatch, phase):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    legacy, italy, uk, _ = f12_retirement
+    original_catalog = app.current_market_catalog()
+    legacy_before, italy_before, uk_before = map(_pair_snapshot, (legacy, italy, uk))
+    confirmation = app.prepare_market_deletion("IT")
+    assert confirmation.target.display_name == "意大利"
+    assert confirmation.replacement.display_name == "英国"
+    assert confirmation.saved_item_count == 1
+    publish = store._rename_durably
+    remove = store._remove_retired_file
+
+    def fail_commit(source, destination, **kwargs):
+        if destination.name == "index.json":
+            raise OSError("before retirement")
+        publish(source, destination, **kwargs)
+
+    def interrupted_remove(path):
+        if phase == "after-retirement":
+            raise _SimulatedInterruption
+        remove(path)
+        if (phase == "primary" and path == italy) or (
+            phase == "backup" and path == italy.with_suffix(".json.bak")
+        ):
+            raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_remove_retired_file", interrupted_remove)
+        if phase == "before-retirement":
+            patch.setattr(store, "_rename_durably", fail_commit)
+            with pytest.raises(OSError, match="before retirement"):
+                app.delete_market(confirmation)
+            assert app.current_market_catalog() == original_catalog
+            assert _pair_snapshot(italy) == italy_before
+            return
+        with pytest.raises(_SimulatedInterruption):
+            app.delete_market(confirmation)
+    after_interruption = app.current_market_catalog()
+    assert after_interruption.selected_market == "UK"
+    assert [market.market_id for market in after_interruption.active_markets] == ["UK"]
+    assert after_interruption.retired_markets[0].cleanup_state == "pending"
+    assert (
+        _pair_snapshot(italy)
+        == {
+            "after-retirement": italy_before,
+            "primary": (None, italy_before[1]),
+            "backup": (None, None),
+        }[phase]
+    )
+    assert not app.load_market_baseline("IT").ok
+    with pytest.raises(ValueError, match="not active"):
+        app.save_market_baseline("IT", ())
+    resumed = app.retry_market_cleanup()
+    assert not resumed.cleanup_errors
+    assert resumed.catalog.retired_markets[0].cleanup_state == "complete"
+    assert app.retry_market_cleanup().catalog == resumed.catalog
+    assert _pair_snapshot(italy) == (None, None)
+    assert _pair_snapshot(legacy) == legacy_before
+    assert _pair_snapshot(uk) == uk_before
+    historical = app.recover_legacy_assignment()
+    assert historical.status.value == "completed"
+    assert historical.destination == "IT"
+    assert historical.destination_name == "意大利"
+    restored_name = app.add_market("意大利").active_markets[-1]
+    assert restored_name.market_id != "IT"
+    assert app.load_market_baseline(restored_name.market_id).source == "no-baseline"
+    assert (
+        app.assign_legacy_baseline(
+            app.inspect_legacy_baseline(), restored_name.market_id
+        ).status.value
+        == "conflict"
+    )
+
+
+def test_f12_retirement_cleanup_error_leaves_market_retired(f12_retirement, monkeypatch):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    _, italy, _, _ = f12_retirement
+    original = _pair_snapshot(italy)
+    confirmation = app.prepare_market_deletion("IT")
+
+    def fail_unlink(path):
+        raise PermissionError("controlled permission failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_remove_retired_file", fail_unlink)
+        deletion = app.delete_market(confirmation)
+        assert (
+            deletion.cleanup_errors
+            and "controlled permission failure" in deletion.cleanup_errors[0]
+        )
+        assert deletion.catalog.selected_market == "UK"
+        assert _pair_snapshot(italy) == original
+    assert not app.retry_market_cleanup().cleanup_errors
+    assert _pair_snapshot(italy) == (None, None)
+
+
+def test_f12_concurrent_save_invalidates_delete_confirmation(f12_retirement, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from threading import Event
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    _, italy, _, item = f12_retirement
+    confirmation = app.prepare_market_deletion("IT")
+    entered, release, attempted = Event(), Event(), Event()
+    phase_replace = store._phase_replace
+
+    def controlled_save(*args, phase):
+        if phase == 2:
+            entered.set()
+            assert release.wait(5)
+        phase_replace(*args, phase=phase)
+
+    def confirm():
+        attempted.set()
+        return app.delete_market(confirmation)
+
+    monkeypatch.setattr(store, "_phase_replace", controlled_save)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        saving = workers.submit(app.save_market_baseline, "IT", (replace(item, notes="edited"),))
+        try:
+            assert entered.wait(5)
+            deleting = workers.submit(confirm)
+            assert attempted.wait(5)
+        finally:
+            release.set()
+        assert saving.result(timeout=5)
+        with pytest.raises(ValueError, match="confirmation"):
+            deleting.result(timeout=5)
+    assert app.current_market_catalog().selected_market == "IT"
+    assert app.load_market_baseline("IT").items[0].notes == "edited"
+    assert all(content is not None for content in _pair_snapshot(italy))
+
+
+def test_f12_retirement_guards_current_draft_last_market_and_pending(f11_legacy_root, monkeypatch):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    legacy, _, _, _, raw = f11_legacy_root
+    app.initialize_market_catalog()
+    legacy.write_bytes(raw)
+    confirmation = app.prepare_market_deletion("UK")
+    with pytest.raises(ValueError, match="draft"):
+        app.delete_market(confirmation, has_pending_draft=True)
+
+    def interrupt(*args):
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_publish_legacy_copy", interrupt)
+        with pytest.raises(_SimulatedInterruption):
+            app.assign_legacy_baseline(app.inspect_legacy_baseline(), "UK")
+    with pytest.raises(ValueError, match="pending legacy"):
+        app.delete_market(confirmation)
+    with pytest.raises(ValueError, match="pending legacy"):
+        app.prepare_market_deletion("UK")
+    app.delete_market(app.prepare_market_deletion("IT"))
+    with pytest.raises(ValueError, match="last market"):
+        app.prepare_market_deletion("UK")
+    assert app.current_market_catalog().selected_market == "UK"
+
+
+def test_f12_cleanup_refuses_redirected_pair(f12_retirement, monkeypatch, tmp_path):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    _, italy, uk, _ = f12_retirement
+    confirmation = app.prepare_market_deletion("IT")
+    original = _pair_snapshot(uk)
+
+    def interrupt(*args):
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_remove_retired_file", interrupt)
+        with pytest.raises(_SimulatedInterruption):
+            app.delete_market(confirmation)
+    italy.parent.rename(tmp_path / "retained")
+    try:
+        italy.parent.symlink_to(uk.parent, target_is_directory=True)
+    except OSError:
+        pytest.skip("creating a directory symlink requires privileges on this host")
+    result = app.retry_market_cleanup()
+    assert result.cleanup_errors and "redirect" in result.cleanup_errors[0].lower()
+    assert result.catalog.retired_markets[0].cleanup_state == "pending"
+    assert _pair_snapshot(uk) == original
+    assert (tmp_path / "retained" / italy.name).is_file()
+
+
+def test_f12_uncertain_retirement_blocks_cleanup_until_synced(f12_retirement, monkeypatch):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    _, italy, _, _ = f12_retirement
+    confirmation = app.prepare_market_deletion("IT")
+    original = _pair_snapshot(italy)
+    rename = store._rename_durably
+    sync = store._sync_directory
+    fail_after_replace = False
+
+    def replace_then_fail(source, destination, *, replace_existing):
+        nonlocal fail_after_replace
+        if destination.name == "index.json":
+            fail_after_replace = True
+        rename(source, destination, replace_existing=replace_existing)
+        if fail_after_replace:
+            raise OSError("catalog sync unavailable")
+
+    def fail_sync(path):
+        if fail_after_replace and path.name == "catalog":
+            raise OSError("catalog sync unavailable")
+        sync(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_rename_durably", replace_then_fail)
+        patch.setattr(store, "_sync_directory", fail_sync)
+        with pytest.raises(OSError, match="catalog sync unavailable"):
+            app.delete_market(confirmation)
+        assert _pair_snapshot(italy) == original
+        with pytest.raises(ValueError, match="catalog sync unavailable"):
+            app.retry_market_cleanup()
+        with pytest.raises(ValueError, match="catalog sync unavailable"):
+            app.save_market_baseline("UK", ())
+        assert _pair_snapshot(italy) == original
+    result = app.retry_market_cleanup()
+    assert not result.cleanup_errors
+    assert result.catalog.selected_market == "UK"
+    assert _pair_snapshot(italy) == (None, None)

@@ -387,6 +387,14 @@ complete application and storage suites passed 161 tests.
 
 ### F12.2 — Retire markets and resume file cleanup
 
+**Local automated evidence.** Eight initial retirement tests collected and
+failed on the missing deletion preparation entry point, then passed.
+A ninth case injected an error after catalog replacement and blocked
+writes and cleanup until the next successful synchronization. Both
+complete application and storage suites passed 170 tests. The checks
+also exercised retained historical receipts, same-name recreation and
+refusal to follow a redirected retired directory.
+
 - [ ] Confirm the target ID, name, checklist pair, item count and replacement
   selection. Reject stale confirmations, the last market, a dirty current
   market and a target with pending legacy assignment.

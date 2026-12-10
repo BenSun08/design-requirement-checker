@@ -519,6 +519,15 @@ may be retained for diagnosis only.
    startup or explicit retry. A crash during cleanup leaves the same
    market retired and never cancels the operation or exposes its files.
 
+On POSIX the store flushes the containing directory after removing the
+retired pair. On Windows it requests a same-volume write-through rename
+of each file out of the baseline namespace, then unlinks it from private
+retirement staging. Catalog replacement and initial publication also use
+[the Windows write-through rename API](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw).
+The macOS tests exercised simulated interruptions before and after
+catalog replacement and after removal of each file. Windows runtime
+verification and power-loss behavior on both platforms are **NOT RUN**.
+
 #### Legacy assignment after retirement
 
 A completed receipt is a record of a verified historical copy. Keeping it

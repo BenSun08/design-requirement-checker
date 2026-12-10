@@ -24,6 +24,8 @@ from design_requirement_checker.baseline_store import (
     LegacyInspection as LegacyInspection,
 )
 from design_requirement_checker.baseline_store import MarketCatalog as MarketCatalog
+from design_requirement_checker.baseline_store import MarketCleanupResult as MarketCleanupResult
+from design_requirement_checker.baseline_store import MarketDeletion as MarketDeletion
 from design_requirement_checker.docx_adapter import DocxReadError, read_document
 from design_requirement_checker.domain import (
     CheckItem,
@@ -466,10 +468,7 @@ def initialize_market_catalog() -> MarketCatalog:
 
 def current_market_catalog() -> MarketCatalog:
     with baseline_store.market_transaction() as legacy_path:
-        workspace = baseline_store.load_market_workspace(legacy_path)
-        if not isinstance(workspace, MarketCatalog):
-            raise ValueError("Market catalog has not been initialized")
-        return workspace
+        return baseline_store.require_market_catalog(legacy_path)
 
 
 def add_market(display_name: str) -> MarketCatalog:
@@ -480,3 +479,40 @@ def add_market(display_name: str) -> MarketCatalog:
 def rename_market(market_id: str, display_name: str) -> MarketCatalog:
     with baseline_store.market_transaction() as legacy_path:
         return baseline_store.update_catalog_market(legacy_path, display_name, market_id=market_id)
+
+
+def prepare_market_deletion(
+    market_id: str, *, has_pending_draft: bool = False, current_market_id: str | None = None
+) -> MarketDeletion:
+    with baseline_store.market_transaction() as legacy_path:
+        catalog = baseline_store.require_market_catalog(legacy_path)
+        return baseline_store.prepare_deletion(
+            legacy_path,
+            catalog,
+            market_id,
+            has_pending_draft=has_pending_draft,
+            current_market_id=current_market_id,
+        )
+
+
+def delete_market(
+    confirmation: MarketDeletion,
+    *,
+    has_pending_draft: bool = False,
+    current_market_id: str | None = None,
+) -> MarketCleanupResult:
+    with baseline_store.market_transaction() as legacy_path:
+        catalog = baseline_store.require_market_catalog(legacy_path)
+        return baseline_store.retire_market(
+            legacy_path,
+            catalog,
+            confirmation,
+            has_pending_draft=has_pending_draft,
+            current_market_id=current_market_id,
+        )
+
+
+def retry_market_cleanup() -> MarketCleanupResult:
+    with baseline_store.market_transaction() as legacy_path:
+        catalog = baseline_store.require_market_catalog(legacy_path)
+        return baseline_store.clean_retired_markets(legacy_path, catalog)

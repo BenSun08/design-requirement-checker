@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 from collections.abc import Iterator, Sequence
@@ -498,6 +499,27 @@ class MarketCatalog(MarketWorkspace):
         raise ValueError(f"Market is not active: {market_id}")
 
 
+@dataclass(frozen=True)
+class _FileObservation:
+    identity: tuple[int, int, int, int]
+    digest: str
+
+
+@dataclass(frozen=True)
+class MarketDeletion:
+    target: MarketEntry
+    replacement: MarketEntry | None
+    saved_item_count: int | None
+    selected_market: str
+    baseline_pair: tuple[_FileObservation | None, _FileObservation | None]
+
+
+@dataclass(frozen=True)
+class MarketCleanupResult:
+    catalog: MarketCatalog
+    cleanup_errors: tuple[str, ...] = ()
+
+
 _INITIAL_MARKETS = (MarketEntry(Market.UK, "英国"), MarketEntry(Market.IT, "意大利"))
 
 
@@ -844,6 +866,162 @@ def update_catalog_market(
     updated = replace(catalog, active_markets=active)
     save_market_workspace(legacy_path, updated)
     return updated
+
+
+def require_market_catalog(legacy_path: Path) -> MarketCatalog:
+    catalog = read_market_catalog(legacy_path)
+    if catalog is None:
+        raise ValueError("Market catalog has not been initialized")
+    return catalog
+
+
+def _observe_baseline_file(path: Path) -> _FileObservation | None:
+    try:
+        snapshot = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(snapshot.st_mode):
+        raise ValueError(f"Unexpected baseline file type: {path}")
+    identity = (snapshot.st_dev, snapshot.st_ino, snapshot.st_mtime_ns, snapshot.st_size)
+    return _FileObservation(identity, _digest(path.read_bytes()))
+
+
+def prepare_deletion(
+    legacy_path: Path,
+    catalog: MarketCatalog,
+    market: str,
+    *,
+    has_pending_draft: bool,
+    current_market_id: str | None,
+) -> MarketDeletion:
+    target = catalog.require_market(market)
+    if len(catalog.active_markets) == 1:
+        raise ValueError("Cannot delete the last market")
+    if current_market_id is not None and current_market_id != catalog.selected_market:
+        raise ValueError(
+            "Market selection changed. Review the current selection before confirming."
+        )
+    selected = catalog.selected_market
+    if market == selected and has_pending_draft:
+        raise ValueError("Resolve the current market's draft before deleting it")
+    assignment = catalog.legacy_assignment
+    if (
+        assignment is not None
+        and assignment.status is LegacyAssignmentStatus.PENDING
+        and assignment.destination == market
+    ):
+        raise ValueError("Resolve the pending legacy assignment before deleting this market")
+    path = managed_market_path(legacy_path, catalog, market)
+    pair = (_observe_baseline_file(path), _observe_baseline_file(_backup_path(path)))
+    try:
+        items, _, _ = load_baseline(path)
+        saved_item_count: int | None = len(items)
+    except (OSError, ValueError):
+        saved_item_count = None
+    replacement = (
+        next(entry for entry in catalog.active_markets if entry.market_id != market)
+        if market == selected
+        else None
+    )
+    return MarketDeletion(target, replacement, saved_item_count, selected, pair)
+
+
+def _cleanup_staging_path(path: Path) -> Path:
+    return path.parent.parent / "catalog" / ".retired-files" / path.parent.name / path.name
+
+
+def _remove_retired_file(path: Path) -> None:
+    if sys.platform != "win32":
+        path.unlink(missing_ok=True)
+        return
+    # Use a write-through rename to remove the committed baseline name on
+    # Windows. A retry can finish removing the private staged file.
+    staging = _cleanup_staging_path(path)
+    if any(_redirected(entry) for entry in (staging.parent.parent, staging.parent, staging)):
+        raise ValueError(f"Redirected retirement staging path: {staging}")
+    if _occupied(path):
+        if _occupied(staging):
+            raise ValueError(f"Occupied retirement staging path: {staging}")
+        staging.parent.mkdir(parents=True, exist_ok=True)
+        _rename_durably(path, staging, replace_existing=False)
+    staging.unlink(missing_ok=True)
+
+
+def _clean_retired_pair(legacy_path: Path, market: str) -> None:
+    primary = market_baseline_path(legacy_path, market)
+    backup = _backup_path(primary)
+    if any(_redirected(path) for path in (primary.parent, primary, backup)):
+        raise ValueError(f"Redirected retired market path: {primary}")
+    # Validate both paths before removing either file.
+    for path in (primary, backup):
+        try:
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise ValueError(f"Unexpected retired baseline file type: {path}")
+        except FileNotFoundError:
+            continue
+    _remove_retired_file(primary)
+    _remove_retired_file(backup)
+    if primary.parent.is_dir():
+        _sync_directory(primary.parent)
+
+
+def clean_retired_markets(legacy_path: Path, catalog: MarketCatalog) -> MarketCleanupResult:
+    retired = list(catalog.retired_markets)
+    errors: list[str] = []
+    for index, entry in enumerate(retired):
+        if entry.cleanup_state == "complete":
+            continue
+        try:
+            _clean_retired_pair(legacy_path, entry.market_id)
+        except (OSError, ValueError) as exc:
+            errors.append(f"{entry.market_id}: {exc}")
+        else:
+            retired[index] = replace(entry, cleanup_state="complete")
+    updated = replace(catalog, retired_markets=tuple(retired))
+    if updated != catalog:
+        try:
+            save_market_workspace(legacy_path, updated)
+        except (OSError, ValueError) as exc:
+            errors.append(str(exc))
+            # Retirement has already committed. Reconcile the cleanup update
+            # on the next read, even if the write failed after replacement.
+            return MarketCleanupResult(catalog, tuple(errors))
+    return MarketCleanupResult(updated, tuple(errors))
+
+
+def retire_market(
+    legacy_path: Path,
+    catalog: MarketCatalog,
+    confirmation: MarketDeletion,
+    *,
+    has_pending_draft: bool,
+    current_market_id: str | None,
+) -> MarketCleanupResult:
+    market = confirmation.target.market_id
+    latest = prepare_deletion(
+        legacy_path,
+        catalog,
+        market,
+        has_pending_draft=has_pending_draft,
+        current_market_id=current_market_id,
+    )
+    if latest != confirmation:
+        raise ValueError("Market or checklist changed. A fresh confirmation is required.")
+    selected = (
+        confirmation.replacement.market_id
+        if confirmation.replacement is not None
+        else catalog.selected_market
+    )
+    retired = replace(
+        catalog,
+        selected_market=selected,
+        active_markets=tuple(
+            entry for entry in catalog.active_markets if entry.market_id != market
+        ),
+        retired_markets=(*catalog.retired_markets, RetiredMarket(market, "pending")),
+    )
+    save_market_workspace(legacy_path, retired)
+    return clean_retired_markets(legacy_path, retired)
 
 
 def _staged_legacy_path(target: Path) -> Path:
