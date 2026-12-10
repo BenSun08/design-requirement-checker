@@ -426,6 +426,9 @@ the checklist. Both controller families use the same entry point.
   baseline under the market transaction lock. If the saved baseline has
   changed, refuse to overwrite it and retain the draft. To resume editing
   from the latest baseline, record the draft edits before reloading.
+- A readable backup remains available for review when the file pair
+  cannot be confirmed. Refuse to save and retain any draft until the
+  market is reloaded with a confirmed baseline.
 - For a dirty switch, the dropdown continues to show the **source** market.
   The dialog names the destination in its question and the source in its
   explanation. For example, `切换到英国市场前，保存更改吗？` and

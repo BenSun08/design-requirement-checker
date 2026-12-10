@@ -311,6 +311,10 @@ class BaselineLoadResult:
     def ok(self) -> bool:
         return self.error is None
 
+    @property
+    def snapshot_unconfirmed(self) -> bool:
+        return self.source in ("backup", "load-error") and self.damaged_files is None
+
 
 def load_baseline_from(path: Path) -> BaselineLoadResult:
     """Load a baseline snapshot from ``path``.
@@ -389,12 +393,24 @@ def _load_market_snapshot(path: Path) -> BaselineLoadResult:
     # When the primary is valid, a backup rotation alone does not change
     # the loaded baseline. A recovery save also depends on the damaged pair.
     if loaded.source in ("backup", "load-error"):
-        return replace(loaded, damaged_files=baseline_store.observe_baseline_pair(path))
+        try:
+            pair = baseline_store.observe_baseline_pair(path)
+        except (OSError, ValueError):
+            if loaded.source != "backup":
+                raise
+            # The backup is usable for review even when the pair cannot be
+            # confirmed for saving.
+            return loaded
+        return replace(loaded, damaged_files=pair)
     return loaded
 
 
 class MarketBaselineConflict(ValueError):
     """The loaded baseline no longer matches the current market baseline."""
+
+
+class MarketBaselineSnapshotUnconfirmed(ValueError):
+    """The loaded or current baseline could not be confirmed for saving."""
 
 
 def load_market_baseline(market: str) -> BaselineLoadResult:
@@ -422,8 +438,14 @@ def save_market_baseline(
     with baseline_store.market_transaction() as legacy_path:
         workspace = baseline_store.load_market_workspace(legacy_path)
         path = baseline_store.managed_market_path(legacy_path, workspace, market)
-        if expected is not None and _load_market_snapshot(path) != expected:
-            raise MarketBaselineConflict(market)
+        if expected is not None:
+            if expected.snapshot_unconfirmed:
+                raise MarketBaselineSnapshotUnconfirmed(market)
+            current = _load_market_snapshot(path)
+            if current.snapshot_unconfirmed:
+                raise MarketBaselineSnapshotUnconfirmed(market)
+            if current != expected:
+                raise MarketBaselineConflict(market)
         if (
             workspace.legacy_assignment is not None
             and workspace.legacy_assignment.destination == market

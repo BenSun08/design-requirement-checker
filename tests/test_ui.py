@@ -3670,3 +3670,74 @@ def test_f12_stale_market_draft_cannot_overwrite_another_window(
     assert second._has_pending_draft()
     assert app.load_market_baseline(market).items == newer
     assert (primary.read_bytes(), backup.read_bytes()) == before
+
+
+@pytest.mark.parametrize("obstacle", ["unreadable", "directory"])
+def test_f11_unconfirmed_backup_is_viewable_but_cannot_be_saved(f11_window, monkeypatch, obstacle):
+    from pathlib import Path
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import baseline_store as store
+
+    window, it_id = f11_window
+    primary = store.market_baseline_path(store.default_path(), "IT")
+    backup = primary.with_suffix(".json.bak")
+    primary.rename(backup)
+    original = backup.read_bytes()
+    if obstacle == "directory":
+        primary.mkdir()
+    else:
+        primary.write_bytes(original)
+
+    open_path = Path.open
+
+    def deny_primary(path, *args, **kwargs):
+        if path == primary:
+            raise PermissionError("controlled primary read failure")
+        return open_path(path, *args, **kwargs)
+
+    messages = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: messages.append(args[-1]))
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: None)
+
+    with monkeypatch.context() as patch:
+        if obstacle == "unreadable":
+            patch.setattr(Path, "open", deny_primary)
+        window._market_selector.setCurrentIndex(window._market_selector.findData("IT"))
+        window._nav_tabs.setCurrentIndex(1)
+        page = window._management_page
+        assert window._baseline_load_state == "backup"
+        assert window._baseline_id == it_id
+        assert page.current_items() == (_item("it"),)
+        assert "无法确认" in window._baseline_banner.text()
+        _market_action(page, "禁用").click()
+        draft = page.current_items()
+        _market_action(page, "保存基准").click()
+        assert "无法确认" in messages[-1] and "草稿" in messages[-1]
+        assert window._has_pending_draft()
+        assert page.current_items() == draft
+        assert backup.read_bytes() == original
+
+    # Even when the primary becomes observable, the draft was created
+    # without a verifiable snapshot and still requires a reload.
+    if obstacle == "unreadable":
+        _market_action(page, "保存基准").click()
+        assert len(messages) == 2
+        assert primary.read_bytes() == original
+    else:
+        assert primary.is_dir()
+    assert backup.read_bytes() == original
+    assert page.current_items() == draft
+
+    if obstacle == "directory":
+        primary.rmdir()
+    monkeypatch.setattr(window, "_confirm_market_switch", lambda _: "discard")
+    window._market_selector.setCurrentIndex(window._market_selector.findData("UK"))
+    window._market_selector.setCurrentIndex(window._market_selector.findData("IT"))
+    _market_action(page, "禁用").click()
+    _market_action(page, "保存基准").click()
+    assert not window._has_pending_draft()
+    items, _, source = store.load_baseline(primary)
+    assert source.value == "primary"
+    assert not items[0].enabled

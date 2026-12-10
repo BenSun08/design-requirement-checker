@@ -1319,9 +1319,10 @@ class MainWindow(QMainWindow):
         self._baseline_load_state = state
         self.clear_baseline_banner()
         if state == "backup":
-            self.set_baseline_recovered(
-                "已从备份基准恢复 · 主基准文件不可用 · 建议检查文件系统权限"
-            )
+            message = "已从备份基准恢复 · 主基准文件不可用 · 建议检查文件系统权限"
+            if self._market_baseline is not None and self._market_baseline.snapshot_unconfirmed:
+                message += "\n无法确认基准文件状态，重新加载并确认前无法保存。"
+            self.set_baseline_recovered(message)
         elif state == "load-error":
             self.set_baseline_failure(error or "未知错误")
         elif state == "unsupported-schema":
@@ -2239,6 +2240,17 @@ class MainWindow(QMainWindow):
             else:
                 baseline_id = self._baseline_id or uuid.uuid4().hex
                 save_baseline_to(default_path(), new_items, baseline_id)
+        except application.MarketBaselineSnapshotUnconfirmed:
+            from PySide6.QtWidgets import QMessageBox
+
+            QMessageBox.critical(
+                self,
+                "无法确认基准文件状态",
+                "无法确认当前市场的基准文件状态，草稿仍保留在本窗口。\n"
+                "请先记录要保留的编辑，检查主基准文件和权限后重新加载市场。",
+            )
+            self.statusBar().showMessage("无法确认基准文件状态 — 草稿未保存")
+            return False
         except application.MarketBaselineConflict:
             from PySide6.QtWidgets import QMessageBox
 
