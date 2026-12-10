@@ -394,6 +394,14 @@ complete application and storage suites passed 170 tests. The checks
 also exercised retained historical receipts, same-name recreation and
 refusal to follow a redirected retired directory.
 
+Three independent-process tests passed locally on macOS. The contenders
+observed OS lock contention in a shared temporary application directory
+before the parent released the holder to save, retire the market, or exit
+without releasing the lock through Python. The tests verified stale
+confirmation rejection, refusal to save a draft for a retired market, and
+lock acquisition after abrupt exit. Windows execution of these tests has
+not been observed locally.
+
 - [ ] Confirm the target ID, name, checklist pair, item count and replacement
   selection. Reject stale confirmations, the last market, a dirty current
   market and a target with pending legacy assignment.

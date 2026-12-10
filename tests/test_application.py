@@ -1866,3 +1866,178 @@ def test_f11_damaged_market_save_requires_same_files(f11_legacy_root):
     current = app.load_market_baseline("IT")
     assert app.save_market_baseline("IT", (), replace_damaged=True, expected=current)
     assert app.load_market_baseline("IT").source == "primary"
+
+
+def _market_process_worker(connection, legacy, operation, payload, role):
+    import errno
+    import os
+    import sys
+    from contextlib import contextmanager
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    store.default_path = lambda: legacy
+    if role == "holder":
+        transaction = store.market_transaction
+
+        @contextmanager
+        def hold_transaction():
+            with transaction() as path:
+                connection.send("locked")
+                assert connection.poll(15), "Parent did not release the holder"
+                assert connection.recv() == "proceed"
+                if operation == "crash":
+                    os._exit(17)  # Leave the OS to release the lock, without context cleanup.
+                yield path
+
+        store.market_transaction = hold_transaction
+    else:
+        # Prove the independent process reaches the real OS lock while it is
+        # held. Only then announce contention and make the normal blocking call.
+        def probe(acquire):
+            try:
+                acquire()
+            except OSError as exc:
+                assert exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK), exc
+            else:
+                raise AssertionError("A second process acquired the held market lock")
+            connection.send("contended")
+
+        if sys.platform == "win32":
+            import msvcrt
+
+            locking = msvcrt.locking
+
+            def contend_windows(handle, mode, length):
+                assert mode == msvcrt.LK_LOCK
+                probe(lambda: locking(handle, msvcrt.LK_NBLCK, length))
+                locking(handle, mode, length)
+
+            msvcrt.locking = contend_windows
+        else:
+            import fcntl
+
+            flock = fcntl.flock
+
+            def contend_posix(handle, flags):
+                assert flags == fcntl.LOCK_EX
+                probe(lambda: flock(handle, flags | fcntl.LOCK_NB))
+                flock(handle, flags)
+
+            fcntl.flock = contend_posix
+
+    try:
+        if operation == "save":
+            result = app.save_market_baseline("IT", payload)
+        elif operation == "save-draft":
+            items, expected = payload
+            result = app.save_market_baseline("IT", items, expected=expected)
+        elif operation == "delete":
+            result = app.delete_market(payload)
+        else:
+            result = app.current_market_catalog()
+    except ValueError as exc:
+        connection.send(("rejected", str(exc)))
+    else:
+        connection.send(("ok", result))
+    finally:
+        connection.close()
+
+
+@pytest.fixture
+def market_process():
+    import multiprocessing
+    from contextlib import contextmanager
+
+    # Spawn on all platforms to exercise independent interpreters and locks.
+    context = multiprocessing.get_context("spawn")
+
+    @contextmanager
+    def start(legacy, operation, payload=None, *, role):
+        parent, child = context.Pipe()
+        process = context.Process(
+            target=_market_process_worker,
+            args=(child, legacy, operation, payload, role),
+        )
+        try:
+            process.start()
+            child.close()
+            yield process, parent
+        finally:
+            parent.close()
+            child.close()
+            if process.pid is not None:
+                if process.is_alive():
+                    process.kill()
+                process.join(5)
+                assert not process.is_alive()
+                process.close()
+
+    return start
+
+
+def _market_process_receive(connection):
+    assert connection.poll(15), "Timed out waiting for market process"
+    return connection.recv()
+
+
+@pytest.mark.parametrize("race", ["save-first", "retire-first", "holder-exits"])
+def test_f12_market_lock_across_processes(f12_retirement, market_process, race):
+    from dataclasses import replace
+
+    from design_requirement_checker import application as app
+
+    legacy, italy, uk, item = f12_retirement
+    before = _pair_snapshot(italy)
+    unrelated = _pair_snapshot(uk), legacy.read_bytes()
+    catalog = app.current_market_catalog()
+    confirmation = app.prepare_market_deletion("IT")
+    loaded = app.load_market_baseline("IT")
+    edited = (replace(item, notes="saved in another process"),)
+    if race == "save-first":
+        holder_args = "save", edited
+        contender_args = "delete", confirmation
+    elif race == "retire-first":
+        holder_args = "delete", confirmation
+        contender_args = "save-draft", (edited, loaded)
+    else:
+        holder_args = "crash", None
+        contender_args = "read", None
+
+    with market_process(legacy, *holder_args, role="holder") as (holder, holder_pipe):
+        assert _market_process_receive(holder_pipe) == "locked"
+        with market_process(legacy, *contender_args, role="contender") as (contender, pipe):
+            assert _market_process_receive(pipe) == "contended"
+            holder_pipe.send("proceed")
+            if race != "holder-exits":
+                status, result = _market_process_receive(holder_pipe)
+                assert status == "ok", result
+            holder.join(15)
+            assert holder.exitcode == (17 if race == "holder-exits" else 0)
+            status, outcome = _market_process_receive(pipe)
+            contender.join(15)
+            assert contender.exitcode == 0
+
+    if race == "save-first":
+        assert status == "rejected" and "fresh confirmation" in outcome
+        assert app.current_market_catalog() == catalog
+        assert app.load_market_baseline("IT").items == edited
+        primary, backup = _pair_snapshot(italy)
+        assert primary != before[0] and backup == before[0]
+    elif race == "retire-first":
+        assert status == "rejected" and "Market is not active: IT" in outcome
+        assert result.cleanup_errors == ()
+        reopened = app.current_market_catalog()
+        assert reopened.selected_market == "UK"
+        assert [entry.market_id for entry in reopened.active_markets] == ["UK"]
+        assert [(entry.market_id, entry.cleanup_state) for entry in reopened.retired_markets] == [
+            ("IT", "complete")
+        ]
+        assert _pair_snapshot(italy) == (None, None)
+    else:
+        assert status == "ok" and outcome == catalog
+        assert app.current_market_catalog() == catalog
+        assert _pair_snapshot(italy) == before
+
+    assert (_pair_snapshot(uk), legacy.read_bytes()) == unrelated
