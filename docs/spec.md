@@ -551,6 +551,8 @@ its saved checklist.
   using the existing discard option. The confirmation identifies the
   market, the saved item count and, for the current market, its replacement.
   Cancel and Escape return to the market list without applying the action.
+- While the window retains a draft for a retired market, disable market
+  deletion and explain how to discard that draft by switching markets.
 - After confirmed deletion of the current market, select the first remaining
   market in selector order and apply the existing switch semantics. Keep
   the imported document and clear the previous run, results, summary and

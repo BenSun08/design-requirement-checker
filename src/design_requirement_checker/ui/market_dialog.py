@@ -140,9 +140,14 @@ class MarketDialog(QDialog):
         self._market_table.setEnabled(not editing)
         hint = ""
         legacy = self._catalog.legacy_assignment
-        if len(self._catalog.active_markets) == 1:
+        current = self._current_market()
+        if self._has_pending_draft() and all(
+            entry.market_id != current for entry in self._catalog.active_markets
+        ):
+            hint = "请先处理已移除市场的草稿。记录需要保留的内容后，切换市场并放弃更改。"
+        elif len(self._catalog.active_markets) == 1:
             hint = "至少保留一个市场。"
-        elif selected == self._current_market() and self._has_pending_draft():
+        elif selected == current and self._has_pending_draft():
             hint = "请先保存当前市场的检查项，或切换市场并放弃更改。"
         elif (
             legacy is not None

@@ -3460,3 +3460,53 @@ def test_f12_external_retirement_preserves_open_draft(f12_window, monkeypatch, o
     assert window._current_market_id() == "IT"
     assert page.current_items() == (_item("it"),)
     assert window._market_selector.findData("UK") == -1
+
+
+def test_f12_delete_disabled_until_retired_draft_is_resolved(f12_window, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application as app
+
+    window, _ = f12_window
+    catalog = app.add_market("France")
+    france = catalog.active_markets[-1].market_id
+    window.apply_market_catalog(catalog)
+    window._nav_tabs.setCurrentIndex(1)
+    page = window._management_page
+    _market_action(page, "禁用").click()
+    draft = page.current_items()
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: None)
+
+    def retire_and_refresh(dialog):
+        dialog._market_table.selectRow(2)
+        delete = _market_action(dialog, "删除市场")
+        assert delete.isEnabled()
+        app.delete_market(app.prepare_market_deletion("UK"))
+        _market_action(dialog, "编辑市场").click()
+        dialog._market_name_input.setText("France Nord")
+        _market_action(dialog, "保存市场").click()
+        assert dialog._selected_id() == france
+        assert not delete.isEnabled()
+        assert dialog._delete_hint.isVisible()
+        assert "请先处理已移除市场的草稿" in dialog._delete_hint.text()
+        assert page.current_items() == draft
+
+    _with_market_dialog(window, retire_and_refresh)
+    monkeypatch.setattr(window, "_confirm_market_switch", lambda _: "discard")
+    window._market_selector.setCurrentIndex(window._market_selector.findData("IT"))
+    assert window._current_market_id() == "IT"
+    assert not window._has_pending_draft()
+
+    def delete_after_discard(dialog):
+        dialog._market_table.selectRow(1)
+        assert dialog._selected_id() == france
+        delete = _market_action(dialog, "删除市场")
+        assert delete.isEnabled()
+        assert not dialog._delete_hint.isVisible()
+        messages = []
+        _answer_market_delete(QMessageBox.StandardButton.Yes, messages)
+        delete.click()
+        assert "France Nord" in messages[0]
+
+    _with_market_dialog(window, delete_after_discard)
+    assert [entry.market_id for entry in app.current_market_catalog().active_markets] == ["IT"]
