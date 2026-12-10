@@ -354,6 +354,69 @@ path. Use existing worker controls only where deterministic ordering is needed.
   manual evidence separately. Leave Task 6 and Task 7 deferred. Commit
   `test(review): cover cross-market verification through the desktop window`.
 
+## F12 market administration
+
+**Authorized for local implementation.** F11 local acceptance is recorded
+at `e055a9c`. Use the [market administration requirements](spec.md#market-administration-f12)
+and [desktop persistence design](plan.md#f12-desktop-persistence-design).
+Keep the commit boundaries below. Use temporary application data in every
+test. Record each observed RED and GREEN, including the failure behavior,
+before moving to the next implementation slice.
+
+### F12.1 — Adopt the F11 workspace into a versioned market catalog
+
+- [ ] Test fresh and deferred adoption, valid F11 selection, pending and
+  completed receipts, invalid F11 metadata, failures on both sides of
+  catalog publication, and published catalog corruption or missing index.
+  Preserve the original F11 metadata and baseline pair bytes.
+- [ ] Validate version, selector order, active and retired membership, IDs,
+  names and receipt provenance before using a catalog. Managed reads,
+  saves, selection and assignment consult the catalog under the store lock.
+- [ ] Test add and rename through the application. Append a third market,
+  reject blank and duplicate names, keep the current selection, and retain
+  baseline data and identities across rename and restart. A new market
+  starts empty and may be selected for a deferred legacy assignment.
+- [ ] Run the F12 application and storage selection and its F11 regressions.
+  Commit `feat(storage): adopt the versioned market catalog`.
+
+### F12.2 — Retire markets and resume file cleanup
+
+- [ ] Confirm the target ID, name, checklist pair, item count and replacement
+  selection. Reject stale confirmations, the last market, a dirty current
+  market and a target with pending legacy assignment.
+- [ ] Commit retirement and replacement selection together before removing
+  either file. Test pre-commit failure and interruption after retirement,
+  after primary removal and after backup removal. Retry idempotently from
+  startup. Refuse redirected paths and preserve all unrelated data.
+- [ ] Test a concurrent save against a stale confirmation, writes to retired
+  IDs, cleanup failure feedback, historical receipt after retirement, and
+  same-name creation with a new ID and empty checklist.
+- [ ] Run the storage and application suites. Commit
+  `feat(storage): retire markets before checklist cleanup`.
+
+### F12.3 — Expose market management in the desktop workspace
+
+- [ ] Drive visible Qt controls on both tabs. Check displayed counts,
+  current selection, name feedback, add, rename with a retained draft,
+  cancellation and guarded deletion. Verify visible and persisted behavior
+  before and after failures, including cleanup pending after committed deletion.
+- [ ] Adopt the catalog on production startup, show explicit load failures,
+  and preserve existing F11 data for recovery. Reuse the F11 switch rules
+  when current-market deletion selects a replacement. Keep the current
+  document and run intact when another market is deleted or renamed.
+- [ ] Run the startup and Qt suites. Commit
+  `feat(ui): manage the local market list`.
+
+### F12.4 — Accept the desktop market administration workflow
+
+- [ ] Reopen through the production entry point after CRUD, interrupted
+  cleanup and retirement of a completed legacy target. Include native Qt
+  acceptance where available and rerun the cross-market DOCX test.
+- [ ] Run the F12 focused suites, all F11 cases and the complete definition
+  of done. Report local, native Qt, manual, CI, packaging, deployment,
+  simulated interruption, process exit and power-loss evidence separately.
+  Commit `test(markets): accept desktop catalog and retirement workflows`.
+
 ## V0.2 backlog (CANDIDATE — unscheduled, not committed)
 
 Feature definitions and constraints: [spec.md §14](spec.md). Phasing:
