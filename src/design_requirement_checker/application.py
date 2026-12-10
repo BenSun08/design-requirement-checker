@@ -11,13 +11,16 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from uuid import uuid4
 
+from design_requirement_checker import baseline_store
 from design_requirement_checker.docx_adapter import DocxReadError, read_document
 from design_requirement_checker.domain import (
     CheckItem,
     CheckResult,
     Coverage,
     Document,
+    Market,
 )
 from design_requirement_checker.matching import VerificationCancelled, normalize
 from design_requirement_checker.matching import verify as run_matching
@@ -364,3 +367,20 @@ def save_baseline_to(
 
     save_baseline(Path(path), items, baseline_id)
     return validation
+
+
+def load_market_baseline(market: Market) -> BaselineLoadResult:
+    try:
+        with baseline_store.market_transaction() as legacy_path:
+            return load_baseline_from(baseline_store.market_baseline_path(legacy_path, market))
+    except OSError as exc:
+        return BaselineLoadResult(None, None, "load-error", str(exc))
+
+
+def save_market_baseline(market: Market, items: Sequence[CheckItem]) -> str:
+    with baseline_store.market_transaction() as legacy_path:
+        path = baseline_store.market_baseline_path(legacy_path, market)
+        _, existing_id, _ = baseline_store.load_baseline(path)
+        baseline_id = existing_id or str(uuid4())
+        save_baseline_to(path, items, baseline_id)
+        return baseline_id

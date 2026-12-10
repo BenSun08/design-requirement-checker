@@ -21,6 +21,11 @@ RULE_REVISION = "multiple-occurrences-v7"
 SUPPORTED_SCOPE: tuple[str, ...] = ("body-paragraphs", "table-cell-paragraphs")
 
 
+class Market(Enum):
+    UK = "UK"
+    IT = "IT"
+
+
 class BlockType(Enum):
     PARAGRAPH = "paragraph"
     TABLE_CELL_PARAGRAPH = "table-cell-paragraph"

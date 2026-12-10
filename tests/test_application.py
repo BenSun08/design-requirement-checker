@@ -1045,3 +1045,65 @@ class TestBaselineLifecycle:
         save_baseline_to(path, items, "bid-5")
         result = load_baseline_from(path)
         assert result.items[0].item_id == "keep-me"
+
+
+def test_f11_market_round_trip(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from design_requirement_checker import application, baseline_store, domain
+    from design_requirement_checker.domain import CheckItemAlias
+
+    legacy = tmp_path / "baseline.json"
+    monkeypatch.setattr(baseline_store, "default_path", lambda: legacy)
+    uk, it = domain.Market.UK, domain.Market.IT
+    uk_item = CheckItem(
+        item_id="uk-item",
+        code="GN-1",
+        name="UK timing",
+        detection_phrase="timing",
+        expected_description="2s",
+        aliases=(CheckItemAlias(alias_id="uk-alias", text="UK timing"),),
+    )
+    it_item = replace(
+        uk_item,
+        item_id="it-item",
+        name="Italy timing",
+        expected_description="3s",
+        aliases=(CheckItemAlias(alias_id="it-alias", text="Italy timing"),),
+    )
+    for market in (uk, it):
+        loaded = application.load_market_baseline(market)
+        assert (loaded.source, loaded.baseline_id, loaded.items) == ("no-baseline", "", ())
+
+    def fail_first_save(*args, **kwargs):
+        raise OSError("controlled write failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(baseline_store, "_phase_replace", fail_first_save)
+        with pytest.raises(OSError, match="controlled write failure"):
+            application.save_market_baseline(uk, (uk_item,))
+    assert application.load_market_baseline(uk).source == "no-baseline"
+
+    uk_id = application.save_market_baseline(uk, (uk_item,))
+    it_id = application.save_market_baseline(it, (it_item,))
+    assert uk_id and it_id and uk_id != it_id
+    uk_path = tmp_path / "markets" / "UK" / "baseline.json"
+    it_path = tmp_path / "markets" / "IT" / "baseline.json"
+    uk_bytes = uk_path.read_bytes()
+    assert application.load_market_baseline(uk).items == (uk_item,)
+    assert application.load_market_baseline(it).items == (it_item,)
+    updated = replace(it_item, expected_description="4s")
+    assert application.save_market_baseline(it, (updated,)) == it_id
+    assert application.load_market_baseline(it).items == (updated,)
+    it_path.write_bytes(b"damaged")
+    recovered = application.load_market_baseline(it)
+    assert (recovered.source, recovered.baseline_id, recovered.items) == (
+        "backup",
+        it_id,
+        (it_item,),
+    )
+    assert application.save_market_baseline(it, (updated,)) == it_id
+    assert application.load_market_baseline(uk).baseline_id == uk_id
+    assert uk_path.read_bytes() == uk_bytes
+    assert not uk_path.with_suffix(".json.bak").exists()
+    assert not legacy.exists()

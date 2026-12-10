@@ -13,13 +13,20 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from design_requirement_checker.domain import CheckItem, CheckItemAlias
+from design_requirement_checker.domain import CheckItem, CheckItemAlias, Market
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 # ---------------------------------------------------------------------------
 # Schema identity
@@ -403,3 +410,24 @@ def default_path() -> Path:
     except Exception:
         pass
     return Path.home() / ".design-requirement-checker" / "baseline.json"
+
+
+@contextmanager
+def market_transaction() -> Iterator[Path]:
+    """Serialize managed access across processes sharing the application root."""
+    legacy_path = default_path()
+    markets = legacy_path.parent / "markets"
+    markets.mkdir(parents=True, exist_ok=True)
+    # The lock file stays in place so all callers lock the same file. Closing
+    # the handle releases the lock, including when the process is interrupted.
+    with (markets / ".lock").open("a+b") as lock:
+        lock.seek(0)
+        if sys.platform == "win32":
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        yield legacy_path
+
+
+def market_baseline_path(legacy_path: Path, market: Market) -> Path:
+    return legacy_path.parent / "markets" / market.value / "baseline.json"
