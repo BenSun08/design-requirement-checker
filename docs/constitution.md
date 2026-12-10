@@ -10,7 +10,9 @@ convenience.
 
 A local desktop tool that checks engineering `.docx` documents against a
 maintained checklist baseline and presents explainable, deterministic results
-for human engineering review.
+for human engineering review. In the approved next-version design, engineers
+select the market whose checklist applies to a design requirements document.
+Drive-module and master/slave domain-controller documents share this workflow.
 
 ## 2. Source-of-truth hierarchy
 
@@ -244,9 +246,24 @@ Any input change that changes result meaning (new document, baseline change,
 item edit/enable/disable/delete, new run) must invalidate existing results; a
 stale background completion must not restore them.
 
+For market-scoped verification, the workspace has one current market across
+document review and checklist management. A run belongs to the selected
+market, the saved enabled-item snapshot, the document snapshot and the rule
+revision. A market switch preserves the imported document, invalidates the
+previous run and requires an explicit new run. Finishing a worker after a
+switch, even a switch away and back, cannot make its results current.
+Market selection determines the checklist supplied to the matching engine.
+The evidence, coverage and classification rules in §§5–7 apply in every market.
+
+Where market administration is available, the workspace must always have
+at least one selectable market. Deletion requires explicit confirmation
+that identifies the market and the saved checklist affected. The current
+market cannot be deleted with an unresolved draft. A committed deletion
+of the current market follows the market switch invariants above.
+
 ## 9. Persistence principles
 
-One local baseline, UTF-8 JSON, `schemaVersion = 1`, stable `item_id` /
+The implemented single-baseline release uses UTF-8 JSON, `schemaVersion = 1`, stable `item_id` /
 `alias_id` / baseline identity (identity is never derived from
 code/name/detection phrase). Stored at
 `QStandardPaths.AppDataLocation / baseline.json` with `baseline.json.bak`
@@ -267,7 +284,8 @@ Invariant: never move the existing primary away before the new primary is
 successfully installed.
 
 Recovery: primary valid → load it; primary missing/invalid + backup valid →
-expose backup with `source="backup"`; both invalid/missing → explicit failure;
+expose backup with `source="backup"`; both files absent → `no-baseline`;
+files present but no usable copy → explicit failure;
 unsupported schema → explicit failure (distinct from corruption, on load
 **and** save). Never silently overwrite corrupt primary data during load.
 
@@ -276,6 +294,45 @@ JSON. Disabled items are persisted but excluded from verification; empty
 `expected_description` is allowed; duplicate code is rejected; duplicate name
 and overlapping detection phrases are flagged; delete requires explicit
 confirmation.
+
+In the approved next version, each market owns its saved baseline and any
+pending edits to it. A save, discard or recovery for one market must preserve
+the others. A switch with pending edits requires an explicit decision. A
+save-and-switch takes effect only after the source market's save succeeds.
+Failure preserves the source market, its last saved baseline and the draft.
+
+Market identity is stable and independent of its display name. Renaming
+preserves baseline, item and alias identities, checklist ownership and any
+pending edits. Creating a market starts with no checklist items. A market
+administration operation applies only after its durable change succeeds.
+Failure before commit preserves the previous selection, market list, saved
+baselines and current draft. Deletion must durably retire the named market
+and commit any replacement selection before removing its baseline files.
+Retryable cleanup cannot undo retirement. Retired IDs are never reused.
+Other markets and the original legacy primary and backup are protected.
+
+**F11 upgrade contract (owner decision, 2026-12-02; desktop implementation
+pending).** Under the existing per-user application data root, each market
+owns `markets/UK/baseline.json` or `markets/IT/baseline.json` and its
+adjacent `baseline.json.bak`. Each baseline keeps the UTF-8 v1 payload.
+The market directory supplies the scope. Normal saves and recovery operate
+on that market's pair only.
+
+The root-level legacy pair stays at its original paths with its original
+bytes. The user may explicitly assign a recoverable legacy snapshot to
+one market or defer assignment. Assignment copies the validated source
+into a destination with neither primary nor backup. Preserve the baseline,
+item and alias IDs and all item fields. An existing destination, even a
+saved empty checklist or a backup alone, is protected. Migration must be
+restartable without overwriting files, duplicating assignment or reporting
+success before the destination has been verified. The startup market
+preference grants no authority to assign data.
+
+Once committed, a legacy assignment receipt remains evidence of that
+assignment even if the assigned market is later deleted. Retirement does
+not erase, retarget or reopen a completed assignment. Resolve a pending
+assignment to a market before retiring it. Catalog recovery must preserve
+committed retirement and assignment decisions.
 
 ## 10. Validation and evidence discipline
 
@@ -300,6 +357,14 @@ The MVP excludes: LLM/AI classification, fuzzy/semantic matching, vector
 databases, RAG, confidence scores, cloud sync, shared servers, microservices,
 plugins, Word automation, editing customer DOCX, automatic updaters,
 multi-baseline/template frameworks and baseline history/versioning.
+
+The next-version design permits one local checklist baseline per supported
+market. The approved delivery scope covers the
+[F11 market selection workflow](spec.md#market-specific-checklists-for-design-requirements-f11).
+[F12 market administration](spec.md#market-administration-f12) defines a
+separate, unscheduled capability within the one-baseline-per-market model.
+Customer, order and controller templates, baseline history and shared
+storage remain outside this model.
 
 Future capabilities must first be recorded in `spec.md` (Future Features),
 then scheduled in `plan.md` and `tasks.md`, **before** implementation. Agents
