@@ -166,6 +166,14 @@ replay and desktop acceptance are **NOT RUN**. F11.1 is the next planned task.
 `baseline_store.py` and `application.py` in that package. Test in
 `tests/test_baseline_store.py` and `tests/test_application.py`.
 
+**Local automated evidence.** The first market round-trip test failed on
+the missing market loader, then passed. The migration slice collected 20
+new cases, all failing on the missing inspection entry point. The same
+F11 selection then passed all 21 cases. Running both complete suites
+passed 146 tests. The interruption cases inject an exception at the
+publication boundary and reopen durable state. Real process termination,
+power loss and desktop startup acceptance are **NOT RUN** at this slice.
+
 - [ ] In `test_f11_market_round_trip`, load two never-saved markets
   (`no-baseline`, empty item tuples). Save via the application entry point
   without passing IDs. Assert both returned IDs are nonempty and distinct.

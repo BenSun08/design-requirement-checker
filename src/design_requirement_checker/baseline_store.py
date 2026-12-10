@@ -10,13 +10,16 @@ with a safe fallback for non-Qt contexts) and no imports from ``tests/``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -431,3 +434,249 @@ def market_transaction() -> Iterator[Path]:
 
 def market_baseline_path(legacy_path: Path, market: Market) -> Path:
     return legacy_path.parent / "markets" / market.value / "baseline.json"
+
+
+@dataclass(frozen=True)
+class LegacyInspection:
+    source: str
+    baseline_id: str | None = None
+    item_count: int | None = None
+    digest: str | None = None
+    error: str | None = None
+
+
+class LegacyAssignmentStatus(Enum):
+    NONE = "none"
+    PENDING = "pending"
+    COMPLETED = "completed"
+    CONFLICT = "conflict"
+    ERROR = "error"
+
+
+@dataclass(frozen=True)
+class LegacyAssignmentResult:
+    status: LegacyAssignmentStatus
+    destination: Market | None = None
+    candidate: LegacyInspection | None = None
+    detail: str | None = None
+
+
+@dataclass(frozen=True)
+class MarketWorkspace:
+    selected: Market = Market.UK
+    assignment: LegacyAssignmentResult | None = None
+
+
+def _backup_path(path: Path) -> Path:
+    return path.with_suffix(path.suffix + ".bak")
+
+
+def _occupied(path: Path) -> bool:
+    return os.path.lexists(path)
+
+
+def read_legacy_candidate(legacy_path: Path) -> tuple[LegacyInspection, bytes | None]:
+    for path, source in ((legacy_path, "primary"), (_backup_path(legacy_path), "backup")):
+        try:
+            raw = path.read_bytes()
+            baseline_id, items = deserialize_baseline(json.loads(raw.decode("utf-8")))
+        except UnsupportedBaselineSchemaError as exc:
+            return LegacyInspection("unsupported-schema", error=str(exc)), None
+        except (OSError, ValueError):
+            continue
+        return LegacyInspection(source, baseline_id, len(items), _digest(raw)), raw
+    if not any(_occupied(path) for path in (legacy_path, _backup_path(legacy_path))):
+        return LegacyInspection("no-baseline"), None
+    return LegacyInspection("load-error", error=f"No usable legacy baseline at {legacy_path}"), None
+
+
+def _digest(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _workspace_path(legacy_path: Path) -> Path:
+    return legacy_path.parent / "markets" / "workspace.json"
+
+
+def load_market_workspace(legacy_path: Path) -> MarketWorkspace:
+    path = _workspace_path(legacy_path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if _occupied(path):
+            raise
+        return MarketWorkspace()
+    if not isinstance(data, dict) or type(data.get("schemaVersion")) is not int:
+        raise ValueError("Invalid market workspace metadata")
+    if data["schemaVersion"] != 1:
+        raise ValueError("Unsupported market workspace schema")
+    selected = Market(data.get("selectedMarketId"))
+    record = data["legacyAssignment"] if "legacyAssignment" in data else False
+    if record is None:
+        return MarketWorkspace(selected)
+    if not isinstance(record, dict):
+        raise ValueError("Invalid legacy assignment record")
+    status = LegacyAssignmentStatus(record.get("status"))
+    source = record.get("source")
+    baseline_id = record.get("baselineId")
+    item_count = record.get("itemCount")
+    digest = record.get("sha256")
+    if (
+        status not in (LegacyAssignmentStatus.PENDING, LegacyAssignmentStatus.COMPLETED)
+        or source not in ("primary", "backup")
+        or not isinstance(baseline_id, str)
+        or not baseline_id.strip()
+        or type(item_count) is not int
+        or item_count < 0
+        or not isinstance(digest, str)
+        or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+    ):
+        raise ValueError("Invalid legacy assignment provenance")
+    assignment = LegacyAssignmentResult(
+        status,
+        Market(record.get("marketId")),
+        LegacyInspection(source, baseline_id, item_count, digest),
+    )
+    return MarketWorkspace(selected, assignment)
+
+
+def _sync_directory(path: Path) -> None:
+    if sys.platform != "win32":
+        descriptor = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+
+def _atomic_write_bytes(path: Path, content: bytes) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".write-", delete=False) as handle:
+        temp_path = Path(handle.name)
+        try:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        except BaseException:
+            handle.close()
+            temp_path.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(temp_path, path)
+        _sync_directory(path.parent)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+def save_market_workspace(legacy_path: Path, workspace: MarketWorkspace) -> None:
+    assignment = workspace.assignment
+    record = None
+    if assignment is not None:
+        assert assignment.candidate is not None and assignment.destination is not None
+        record = {
+            "status": assignment.status.value,
+            "marketId": assignment.destination.value,
+            "source": assignment.candidate.source,
+            "baselineId": assignment.candidate.baseline_id,
+            "itemCount": assignment.candidate.item_count,
+            "sha256": assignment.candidate.digest,
+        }
+    payload = {
+        "schemaVersion": 1,
+        "selectedMarketId": workspace.selected.value,
+        "legacyAssignment": record,
+    }
+    _atomic_write_bytes(_workspace_path(legacy_path), json.dumps(payload).encode("utf-8"))
+
+
+def _staged_legacy_path(target: Path) -> Path:
+    return target.with_name(".legacy-copy")
+
+
+def _publish_legacy_copy(target: Path, raw: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    _sync_directory(target.parent.parent)
+    stage = _staged_legacy_path(target)
+    # Keep an inode witness until completion. A coincidentally identical
+    # pre-existing file cannot satisfy recovery after durable intent.
+    _atomic_write_bytes(stage, raw)
+    os.link(stage, target)
+    _sync_directory(target.parent)
+
+
+def _verified_legacy_copy(target: Path, candidate: LegacyInspection) -> bool:
+    stage = _staged_legacy_path(target)
+    if target.is_symlink() or stage.is_symlink() or _occupied(_backup_path(target)):
+        return False
+    if not stage.is_file() or not target.is_file() or not target.samefile(stage):
+        return False
+    raw = target.read_bytes()
+    if _digest(raw) != candidate.digest:
+        return False
+    baseline_id, items = deserialize_baseline(json.loads(raw.decode("utf-8")))
+    return baseline_id == candidate.baseline_id and len(items) == candidate.item_count
+
+
+def recover_legacy_copy(legacy_path: Path, workspace: MarketWorkspace) -> LegacyAssignmentResult:
+    intent = workspace.assignment
+    if intent is None:
+        return LegacyAssignmentResult(LegacyAssignmentStatus.NONE)
+    if intent.status is LegacyAssignmentStatus.COMPLETED:
+        return intent
+    assert intent.destination is not None and intent.candidate is not None
+    target = market_baseline_path(legacy_path, intent.destination)
+    if not any(_occupied(path) for path in (target, _backup_path(target))):
+        return intent
+    if not _verified_legacy_copy(target, intent.candidate):
+        return replace(
+            intent, status=LegacyAssignmentStatus.CONFLICT, detail=f"Occupied destination: {target}"
+        )
+    _sync_directory(target.parent)
+    complete = replace(intent, status=LegacyAssignmentStatus.COMPLETED)
+    save_market_workspace(legacy_path, MarketWorkspace(intent.destination, complete))
+    try:
+        _staged_legacy_path(target).unlink(missing_ok=True)
+    except OSError:
+        # The receipt is authoritative. An orphan witness cannot reopen it.
+        pass
+    return complete
+
+
+def assign_legacy_copy(
+    legacy_path: Path, candidate: LegacyInspection, destination: Market
+) -> LegacyAssignmentResult:
+    intent = LegacyAssignmentResult(LegacyAssignmentStatus.PENDING, destination, candidate)
+    phase = "read workspace"
+    try:
+        workspace = load_market_workspace(legacy_path)
+        phase = "reconcile pending assignment"
+        existing = recover_legacy_copy(legacy_path, workspace)
+        if existing.status in (LegacyAssignmentStatus.COMPLETED, LegacyAssignmentStatus.CONFLICT):
+            return replace(
+                existing,
+                status=LegacyAssignmentStatus.CONFLICT,
+                detail=existing.detail or "Legacy baseline already assigned",
+            )
+        phase = "validate source"
+        current, raw = read_legacy_candidate(legacy_path)
+        if current != candidate or raw is None:
+            return replace(
+                intent,
+                status=LegacyAssignmentStatus.CONFLICT,
+                detail=current.error or "Legacy source changed. Review it again before confirming.",
+            )
+        target = market_baseline_path(legacy_path, destination)
+        if any(_occupied(path) for path in (target, _backup_path(target))):
+            return replace(
+                intent,
+                status=LegacyAssignmentStatus.CONFLICT,
+                detail=f"Occupied destination: {target}",
+            )
+        phase = "record intent"
+        workspace = replace(workspace, assignment=intent)
+        save_market_workspace(legacy_path, workspace)
+        phase = "install copy"
+        _publish_legacy_copy(target, raw)
+        phase = "verify and commit assignment"
+        return recover_legacy_copy(legacy_path, workspace)
+    except (OSError, ValueError) as exc:
+        return replace(intent, status=LegacyAssignmentStatus.ERROR, detail=f"{phase}: {exc}")

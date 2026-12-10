@@ -397,6 +397,14 @@ replacement fails after backup rotation, the primary remains valid but the
 backup may already contain that same primary. Recovery in either market
 must always use its own pair.
 
+The F11 store coordinates managed access with an OS lock in `markets/`.
+It records selection and assignment together in `markets/workspace.json`.
+Legacy publication uses a no-replace hard link to a flushed staged copy.
+While the intent is pending, the link and digest together identify the
+installed copy. The staged copy can be removed after completion. Local
+tests on macOS exercised interruption before and after publication.
+Windows filesystem durability and recovery after power loss are **NOT RUN**.
+
 #### Responsibilities and planned interfaces
 
 Paths below are relative to `src/design_requirement_checker/`. Proposed

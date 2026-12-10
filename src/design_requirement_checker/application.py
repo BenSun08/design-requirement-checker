@@ -14,6 +14,11 @@ from pathlib import Path
 from uuid import uuid4
 
 from design_requirement_checker import baseline_store
+from design_requirement_checker.baseline_store import (
+    LegacyAssignmentResult,
+    LegacyAssignmentStatus,
+    LegacyInspection,
+)
 from design_requirement_checker.docx_adapter import DocxReadError, read_document
 from design_requirement_checker.domain import (
     CheckItem,
@@ -379,8 +384,55 @@ def load_market_baseline(market: Market) -> BaselineLoadResult:
 
 def save_market_baseline(market: Market, items: Sequence[CheckItem]) -> str:
     with baseline_store.market_transaction() as legacy_path:
+        workspace = baseline_store.load_market_workspace(legacy_path)
+        if workspace.assignment is not None and workspace.assignment.destination is market:
+            result = baseline_store.recover_legacy_copy(legacy_path, workspace)
+            if result.status is LegacyAssignmentStatus.CONFLICT:
+                raise ValueError(result.detail)
         path = baseline_store.market_baseline_path(legacy_path, market)
         _, existing_id, _ = baseline_store.load_baseline(path)
         baseline_id = existing_id or str(uuid4())
         save_baseline_to(path, items, baseline_id)
         return baseline_id
+
+
+def selected_market() -> Market:
+    with baseline_store.market_transaction() as legacy_path:
+        return baseline_store.load_market_workspace(legacy_path).selected
+
+
+def select_market(market: Market) -> None:
+    from dataclasses import replace
+
+    with baseline_store.market_transaction() as legacy_path:
+        workspace = baseline_store.load_market_workspace(legacy_path)
+        baseline_store.save_market_workspace(legacy_path, replace(workspace, selected=market))
+
+
+def inspect_legacy_baseline() -> LegacyInspection:
+    try:
+        with baseline_store.market_transaction() as legacy_path:
+            return baseline_store.read_legacy_candidate(legacy_path)[0]
+    except OSError as exc:
+        return LegacyInspection("load-error", error=str(exc))
+
+
+def assign_legacy_baseline(
+    candidate: LegacyInspection, destination: Market
+) -> LegacyAssignmentResult:
+    try:
+        with baseline_store.market_transaction() as legacy_path:
+            return baseline_store.assign_legacy_copy(legacy_path, candidate, destination)
+    except OSError as exc:
+        return LegacyAssignmentResult(
+            LegacyAssignmentStatus.ERROR, destination, candidate, str(exc)
+        )
+
+
+def recover_legacy_assignment() -> LegacyAssignmentResult:
+    try:
+        with baseline_store.market_transaction() as legacy_path:
+            workspace = baseline_store.load_market_workspace(legacy_path)
+            return baseline_store.recover_legacy_copy(legacy_path, workspace)
+    except (OSError, ValueError) as exc:
+        return LegacyAssignmentResult(LegacyAssignmentStatus.ERROR, detail=str(exc))
