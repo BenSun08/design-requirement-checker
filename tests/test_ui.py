@@ -2856,7 +2856,15 @@ def f11_window(qapp, monkeypatch, tmp_path, worker_window):
     monkeypatch.setattr(baseline_store, "default_path", lambda: tmp_path / "baseline.json")
     uk_id = application.save_market_baseline(Market.UK, (_item("uk"),))
     it_id = application.save_market_baseline(Market.IT, (_item("it"),))
-    return worker_window(check_items=(_item("uk"),), baseline_id=uk_id, market=Market.UK), it_id
+    return (
+        worker_window(
+            check_items=(_item("uk"),),
+            baseline_id=uk_id,
+            market=Market.UK,
+            market_baseline=application.load_market_baseline(Market.UK),
+        ),
+        it_id,
+    )
 
 
 def test_f11_market_workspace(f11_window, monkeypatch):
@@ -2938,7 +2946,8 @@ def test_f11_dirty_switch(f11_window, decision, switched, saved):
         assert not page.current_items()[0].enabled
 
 
-def test_f11_failed_switch_save(f11_window, monkeypatch):
+@pytest.mark.parametrize("failure_phase", [1, 2])
+def test_f11_failed_switch_save(f11_window, monkeypatch, failure_phase):
     from PySide6.QtWidgets import QMessageBox
 
     from design_requirement_checker import application, baseline_store
@@ -2955,8 +2964,12 @@ def test_f11_failed_switch_save(f11_window, monkeypatch):
     )
     monkeypatch.setattr(window, "_confirm_market_switch", lambda market: "save")
 
-    def fail(*args, **kwargs):
-        raise OSError("controlled disk failure")
+    phase_replace = baseline_store._phase_replace
+
+    def fail(*args, phase):
+        if phase == failure_phase:
+            raise OSError("controlled disk failure")
+        phase_replace(*args, phase=phase)
 
     with monkeypatch.context() as patch:
         patch.setattr(baseline_store, "_phase_replace", fail)
@@ -3021,7 +3034,11 @@ def test_f11_two_market_document(qapp, tmp_path, monkeypatch, worker_window):
     application.save_market_baseline(Market.IT, (it,))
     catalog = application.initialize_market_catalog()
     window = worker_window(
-        check_items=(uk, disabled), baseline_id=uk_id, market=Market.UK, catalog=catalog
+        check_items=(uk, disabled),
+        baseline_id=uk_id,
+        market=Market.UK,
+        catalog=catalog,
+        market_baseline=application.load_market_baseline(Market.UK),
     )
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args, **kw: (str(docx), ""))
     window._empty_import_button.click()
@@ -3599,3 +3616,57 @@ def test_f12_catalog_update_reconciles_sync_failure(f12_window, monkeypatch, ope
         else:
             assert sum(entry.display_name == "Updated" for entry in observed.active_markets) == 1
             assert len(observed.active_markets) == (3 if operation == "add" else 2)
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_f12_stale_market_draft_cannot_overwrite_another_window(
+    f12_window, worker_window, monkeypatch, existing
+):
+    from dataclasses import replace
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    first, catalog = f12_window
+    if not existing:
+        catalog = app.add_market("France")
+    market = "UK" if existing else catalog.active_markets[-1].market_id
+    loaded = app.load_market_baseline(market)
+    second = worker_window(
+        check_items=loaded.items or (),
+        baseline_id=loaded.baseline_id or "",
+        market=market,
+        catalog=catalog,
+        market_baseline=loaded,
+    )
+    first.apply_market_catalog(catalog)
+    first._activate_market(market)
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: errors.append(args[-1]))
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: None)
+
+    for window in (first, second):
+        window._nav_tabs.setCurrentIndex(1)
+        page = window._management_page
+        if existing:
+            _market_action(page, "禁用").click()
+        else:
+            page.load_items((_item("new"),))
+
+    first_candidate = (replace(first._management_page.current_items()[0], notes="first save"),)
+    stale = second._management_page.current_items()
+    assert first._save_baseline_snapshot(first_candidate)
+    newer = (replace(first_candidate[0], notes="second save in the same window"),)
+    assert first._save_baseline_snapshot(newer)
+    primary = store.market_baseline_path(store.default_path(), market)
+    backup = primary.with_suffix(".json.bak")
+    before = (primary.read_bytes(), backup.read_bytes())
+
+    assert not second._save_baseline_snapshot(stale)
+    assert "另一实例" in errors[-1] and "草稿" in errors[-1]
+    assert second._management_page.current_items() == stale
+    assert second._has_pending_draft()
+    assert app.load_market_baseline(market).items == newer
+    assert (primary.read_bytes(), backup.read_bytes()) == before

@@ -505,13 +505,16 @@ class _FileObservation:
     digest: str
 
 
+BaselineFilePair = tuple[_FileObservation | None, _FileObservation | None]
+
+
 @dataclass(frozen=True)
 class MarketDeletion:
     target: MarketEntry
     replacement: MarketEntry | None
     saved_item_count: int | None
     selected_market: str
-    baseline_pair: tuple[_FileObservation | None, _FileObservation | None]
+    baseline_pair: BaselineFilePair
 
 
 @dataclass(frozen=True)
@@ -911,6 +914,10 @@ def _observe_baseline_file(path: Path) -> _FileObservation | None:
     return _FileObservation(identity, _digest(path.read_bytes()))
 
 
+def observe_baseline_pair(path: Path) -> BaselineFilePair:
+    return _observe_baseline_file(path), _observe_baseline_file(_backup_path(path))
+
+
 def prepare_deletion(
     legacy_path: Path,
     catalog: MarketCatalog,
@@ -937,7 +944,7 @@ def prepare_deletion(
     ):
         raise ValueError("Resolve the pending legacy assignment before deleting this market")
     path = managed_market_path(legacy_path, catalog, market)
-    pair = (_observe_baseline_file(path), _observe_baseline_file(_backup_path(path)))
+    pair = observe_baseline_pair(path)
     try:
         items, _, _ = load_baseline(path)
         saved_item_count: int | None = len(items)

@@ -44,7 +44,13 @@ def main(argv: list[str] | None = None) -> int:
     # On success source is "primary" / "backup" / "no-baseline"; on failure
     # "load-error" / "unsupported-schema". The window records the condition
     # explicitly and shows the matching banner — no error-string parsing.
-    window = MainWindow(check_items=items, baseline_id=baseline_id, market=market, catalog=catalog)
+    window = MainWindow(
+        check_items=items,
+        baseline_id=baseline_id,
+        market=market,
+        catalog=catalog,
+        market_baseline=load_result,
+    )
     window.apply_baseline_load(load_result.source, error=load_result.error)
     window.show_legacy_assignment(assignment)
     window.show_market_cleanup_pending(cleanup.cleanup_errors)

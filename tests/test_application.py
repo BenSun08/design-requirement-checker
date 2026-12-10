@@ -1846,3 +1846,23 @@ def test_f11_concurrent_first_saves_share_the_market_baseline_identity(
     assert archived.baseline_id == first_id
     assert archived.items == (first,)
     assert _pair_snapshot(uk) == (None, None)
+
+
+def test_f11_damaged_market_save_requires_same_files(f11_legacy_root):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    path = store.market_baseline_path(store.default_path(), "IT")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"damaged")
+    previous = app.load_market_baseline("IT")
+    assert previous.source == "load-error"
+    path.write_bytes(b"different damage")
+    with pytest.raises(app.MarketBaselineConflict):
+        app.save_market_baseline("IT", (), replace_damaged=True, expected=previous)
+    assert path.read_bytes() == b"different damage"
+    assert not path.with_suffix(".json.bak").exists()
+
+    current = app.load_market_baseline("IT")
+    assert app.save_market_baseline("IT", (), replace_damaged=True, expected=current)
+    assert app.load_market_baseline("IT").source == "primary"

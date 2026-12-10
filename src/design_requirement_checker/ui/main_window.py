@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
 
 from design_requirement_checker import application
 from design_requirement_checker.application import (
+    BaselineLoadResult,
     LegacyAssignmentResult,
     LegacyAssignmentStatus,
     LegacyInspection,
@@ -398,6 +399,7 @@ class MainWindow(QMainWindow):
         *,
         market: str | None = None,
         catalog: MarketCatalog | None = None,
+        market_baseline: BaselineLoadResult | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle("设计开发要求核查工具")
@@ -406,6 +408,7 @@ class MainWindow(QMainWindow):
 
         self._check_items: tuple[CheckItem, ...] = tuple(check_items)
         self._baseline_id: str = baseline_id
+        self._market_baseline = market_baseline
         self._market = market
         self._market_names: dict[str, str] = (
             {entry.market_id: entry.display_name for entry in catalog.active_markets}
@@ -1047,6 +1050,7 @@ class MainWindow(QMainWindow):
 
     def _activate_market(self, market: str) -> None:
         loaded = application.load_market_baseline(market)
+        self._market_baseline = loaded
         if self._retired_draft:
             retired = self._current_market_id()
             with QSignalBlocker(self._market_selector):
@@ -2223,14 +2227,29 @@ class MainWindow(QMainWindow):
             import uuid
 
             if self._market is not None:
+                if self._market_baseline is None:
+                    raise ValueError("请先重新加载当前市场的基准。")
                 baseline_id = application.save_market_baseline(
                     self._market,
                     new_items,
                     replace_damaged=self._baseline_load_state == "load-error",
+                    expected=self._market_baseline,
                 )
+                self._market_baseline = BaselineLoadResult(new_items, baseline_id, "primary", None)
             else:
                 baseline_id = self._baseline_id or uuid.uuid4().hex
                 save_baseline_to(default_path(), new_items, baseline_id)
+        except application.MarketBaselineConflict:
+            from PySide6.QtWidgets import QMessageBox
+
+            QMessageBox.critical(
+                self,
+                "基准已变更",
+                "当前市场的已保存基准可能已被另一实例更改。草稿仍保留在本窗口。\n"
+                "请先记录要保留的编辑，再重新打开或切换回此市场以加载最新基准。",
+            )
+            self.statusBar().showMessage("基准已变更 — 草稿未保存")
+            return False
         except UnsupportedBaselineSchemaError:
             from PySide6.QtWidgets import QMessageBox
 

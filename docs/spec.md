@@ -422,6 +422,10 @@ the checklist. Both controller families use the same entry point.
   market, keep any unsaved draft attached to its original ID in memory.
   Mark the selection as retired and refuse saves. Switching away requires
   explicit discard while the draft is dirty.
+- Before saving, compare the loaded baseline with the current market
+  baseline under the market transaction lock. If the saved baseline has
+  changed, refuse to overwrite it and retain the draft. To resume editing
+  from the latest baseline, record the draft edits before reloading.
 - For a dirty switch, the dropdown continues to show the **source** market.
   The dialog names the destination in its question and the source in its
   explanation. For example, `切换到英国市场前，保存更改吗？` and

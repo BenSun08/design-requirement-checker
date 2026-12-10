@@ -305,6 +305,7 @@ class BaselineLoadResult:
     baseline_id: str | None
     source: str  # stable token from BaselineLoadSource
     error: str | None  # None when load succeeded
+    damaged_files: baseline_store.BaselineFilePair | None = None
 
     @property
     def ok(self) -> bool:
@@ -383,6 +384,19 @@ def save_baseline_to(
     return validation
 
 
+def _load_market_snapshot(path: Path) -> BaselineLoadResult:
+    loaded = load_baseline_from(path)
+    # When the primary is valid, a backup rotation alone does not change
+    # the loaded baseline. A recovery save also depends on the damaged pair.
+    if loaded.source in ("backup", "load-error"):
+        return replace(loaded, damaged_files=baseline_store.observe_baseline_pair(path))
+    return loaded
+
+
+class MarketBaselineConflict(ValueError):
+    """The loaded baseline no longer matches the current market baseline."""
+
+
 def load_market_baseline(market: str) -> BaselineLoadResult:
     try:
         with baseline_store.market_transaction() as legacy_path:
@@ -390,7 +404,7 @@ def load_market_baseline(market: str) -> BaselineLoadResult:
                 baseline_store.read_market_catalog(legacy_path) or baseline_store.MarketWorkspace()
             )
             path = baseline_store.managed_market_path(legacy_path, workspace, market)
-            return load_baseline_from(path)
+            return _load_market_snapshot(path)
     except baseline_store.UnsupportedBaselineSchemaError as exc:
         return BaselineLoadResult(None, None, "unsupported-schema", str(exc))
     except (OSError, ValueError) as exc:
@@ -398,10 +412,18 @@ def load_market_baseline(market: str) -> BaselineLoadResult:
 
 
 def save_market_baseline(
-    market: str, items: Sequence[CheckItem], *, replace_damaged: bool = False
+    market: str,
+    items: Sequence[CheckItem],
+    *,
+    replace_damaged: bool = False,
+    expected: BaselineLoadResult | None = None,
 ) -> str:
+    """Save to a market. Pass the loaded snapshot when saving an editor draft."""
     with baseline_store.market_transaction() as legacy_path:
         workspace = baseline_store.load_market_workspace(legacy_path)
+        path = baseline_store.managed_market_path(legacy_path, workspace, market)
+        if expected is not None and _load_market_snapshot(path) != expected:
+            raise MarketBaselineConflict(market)
         if (
             workspace.legacy_assignment is not None
             and workspace.legacy_assignment.destination == market
@@ -409,7 +431,6 @@ def save_market_baseline(
             result = baseline_store.recover_legacy_copy(legacy_path, workspace)
             if result.status is LegacyAssignmentStatus.CONFLICT:
                 raise ValueError(result.detail)
-        path = baseline_store.managed_market_path(legacy_path, workspace, market)
         try:
             _, existing_id, _ = baseline_store.load_baseline(path)
         except baseline_store.UnsupportedBaselineSchemaError:
