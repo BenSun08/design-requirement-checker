@@ -424,3 +424,29 @@ assert "已将旧版基准主文件" in window._legacy_notice.text()
     assert reopened.returncode == 0, reopened.stdout + reopened.stderr
     assert target.read_bytes() == baseline.read_bytes() == original
     assert not target.with_suffix(".json.bak").exists()
+
+
+def test_f12_startup_adopts_catalog_and_reports_invalid_index(tmp_path):
+    result = _run_startup_script(
+        tmp_path,
+        """
+assert window._market_selector.currentText() == "英国"
+assert window._manage_markets_button.isVisible()
+assert window._manage_markets_button.isEnabled()
+""",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    index = tmp_path / "markets" / "catalog" / "index.json"
+    assert index.is_file()
+    index.write_bytes(b"malformed index")
+    blocked = _run_startup_script(
+        tmp_path,
+        """
+assert "市场目录" in window._baseline_banner.text()
+assert not window._market_selector.isEnabled()
+assert not window._manage_markets_button.isEnabled()
+assert not window._nav_tabs.isTabEnabled(1)
+""",
+    )
+    assert blocked.returncode == 0, blocked.stdout + blocked.stderr
+    assert index.read_bytes() == b"malformed index"

@@ -410,6 +410,13 @@ refusal to follow a redirected retired directory.
 
 ### F12.3 — Expose market management in the desktop workspace
 
+**Local automated evidence.** Five focused tests collected and failed on
+the missing management action or catalog integration. With the desktop
+workflow wired, the complete startup, checklist and review suites passed
+222 tests. Native macOS Qt automation also passed market creation, rename
+with a retained draft, deletion cancellation, pre-commit failure and
+post-retirement cleanup failure feedback.
+
 - [ ] Drive visible Qt controls on both tabs. Check displayed counts,
   current selection, name feedback, add, rename with a retained draft,
   cancellation and guarded deletion. Verify visible and persisted behavior

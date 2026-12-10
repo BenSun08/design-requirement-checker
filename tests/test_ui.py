@@ -3112,3 +3112,174 @@ def test_f11_market_round_trip_during_run(qapp, f11_window, monkeypatch, late_fa
     )
     (result,) = window.results
     assert result.check_item == _item("uk")
+
+
+@pytest.fixture
+def f12_window(f11_window):
+    from design_requirement_checker import application
+
+    window, _ = f11_window
+    window.show()
+    return window, application.initialize_market_catalog()
+
+
+def _with_market_dialog(window, drive):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QDialog
+
+    errors = []
+    handled = []
+
+    def interact():
+        dialog = QApplication.activeModalWidget()
+        try:
+            assert isinstance(dialog, QDialog) and dialog.windowTitle() == "市场管理"
+            drive(dialog)
+            handled.append(True)
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            if isinstance(dialog, QDialog):
+                dialog.done(0)
+
+    button = window._manage_markets_button
+    assert button.isEnabled()
+    QTimer.singleShot(0, interact)
+    button.click()
+    if errors:
+        raise errors[0]
+    assert handled == [True]
+
+
+def _market_action(dialog, label):
+    return next(button for button in dialog.findChildren(QPushButton) if button.text() == label)
+
+
+def _answer_market_delete(answer, captured):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    def choose():
+        dialog = QApplication.activeModalWidget()
+        if isinstance(dialog, QMessageBox):
+            captured.append(dialog.text())
+            dialog.button(answer).click()
+
+    QTimer.singleShot(0, choose)
+
+
+def test_f12_manage_add_rename_and_keep_draft(f12_window):
+    from design_requirement_checker import application
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    window._nav_tabs.setCurrentIndex(1)
+    page = window._management_page
+    _market_action(page, "禁用").click()
+    draft = page.current_items()
+
+    def drive(dialog):
+        assert dialog._market_table.item(0, 0).text() == "英国"
+        assert dialog._market_table.item(0, 1).text() == "1"
+        assert dialog._market_table.item(0, 2).text() == "当前"
+        assert not _market_action(dialog, "删除市场").isEnabled()
+        _market_action(dialog, "新增市场").click()
+        dialog._market_name_input.setText("   ")
+        _market_action(dialog, "保存市场").click()
+        assert "请输入" in dialog._market_feedback.text()
+        dialog._market_name_input.setText("  France  ")
+        _market_action(dialog, "保存市场").click()
+        assert window._market_selector.currentText() == "英国"
+        assert window._market_selector.itemText(2) == "France"
+        assert dialog._market_table.item(2, 1).text() == "0"
+        dialog._market_table.selectRow(0)
+        _market_action(dialog, "编辑市场").click()
+        dialog._market_name_input.setText(" france ")
+        _market_action(dialog, "保存市场").click()
+        assert "已存在" in dialog._market_feedback.text()
+        dialog._market_name_input.setText("英国新区")
+        _market_action(dialog, "保存市场").click()
+        assert window._market_selector.currentText() == "英国新区"
+        assert page.current_items() == draft
+        assert not _market_action(dialog, "删除市场").isEnabled()
+
+    _with_market_dialog(window, drive)
+    persisted = application.current_market_catalog()
+    assert persisted.selected_market == "UK"
+    assert persisted.active_markets[0].display_name == "英国新区"
+    assert application.load_market_baseline("UK").items == (_item("uk"),)
+
+
+def test_f12_manage_confirms_delete_and_reports_cleanup_failure(f12_window, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application, baseline_store
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    document = _document(_block("body:p0", "功能"))
+    window.set_document(document)
+    generation = window.start_verification()
+    window.complete_verification(generation, _completed_outcome(document).results)
+    original = window.results
+
+    def deny(*args, **kwargs):
+        raise OSError("controlled filesystem failure")
+
+    def drive(dialog):
+        messages = []
+        _answer_market_delete(QMessageBox.StandardButton.No, messages)
+        _market_action(dialog, "删除市场").click()
+        assert "英国" in messages[0] and "1" in messages[0] and "意大利" in messages[0]
+        assert window.results == original
+        assert window._market_selector.currentText() == "英国"
+
+        with monkeypatch.context() as patch:
+            patch.setattr(baseline_store, "_rename_durably", deny)
+            _answer_market_delete(QMessageBox.StandardButton.Yes, messages)
+            _market_action(dialog, "删除市场").click()
+            assert "删除市场失败" in dialog._market_feedback.text()
+            assert window._market_selector.currentText() == "英国"
+            assert window.results == original
+
+        with monkeypatch.context() as patch:
+            patch.setattr(baseline_store, "_remove_retired_file", deny)
+            _answer_market_delete(QMessageBox.StandardButton.Yes, messages)
+            _market_action(dialog, "删除市场").click()
+            assert "清理待重试" in dialog._market_feedback.text()
+            assert window._market_selector.currentText() == "意大利"
+            assert window._document is document
+            assert window.results == () and window._summary_cards_row.isHidden()
+            assert window._run_button.isEnabled()
+            assert not _market_action(dialog, "删除市场").isEnabled()
+
+    _with_market_dialog(window, drive)
+    assert application.current_market_catalog().retired_markets[0].cleanup_state == "pending"
+
+
+@pytest.mark.parametrize("operation", ["新增市场", "编辑市场"])
+def test_f12_market_name_write_failure_keeps_input(f12_window, monkeypatch, operation):
+    from design_requirement_checker import application, baseline_store
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+
+    def deny(*args, **kwargs):
+        raise OSError("controlled name write failure")
+
+    def drive(dialog):
+        _market_action(dialog, operation).click()
+        dialog._market_name_input.setText("有待保存")
+        with monkeypatch.context() as patch:
+            patch.setattr(baseline_store, "_rename_durably", deny)
+            _market_action(dialog, "保存市场").click()
+        assert "controlled name write failure" in dialog._market_feedback.text()
+        assert dialog._market_name_input.isVisible()
+        assert dialog._market_name_input.text() == "有待保存"
+        assert application.current_market_catalog() == catalog
+        _market_action(dialog, "保存市场").click()
+        assert "有待保存" in (
+            entry.display_name for entry in application.current_market_catalog().active_markets
+        )
+
+    _with_market_dialog(window, drive)
