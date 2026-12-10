@@ -365,6 +365,12 @@ before moving to the next implementation slice.
 
 ### F12.1 — Adopt the F11 workspace into a versioned market catalog
 
+**Local automated evidence.** The initial 13 F12 tests collected and failed
+on missing catalog entry points. The first combined F11/F12 selection
+passed 34 tests. Two additional adoption cases exercise an already
+installed F11 intent and fallback from an unavailable preference. Both
+complete application and storage suites passed 161 tests.
+
 - [ ] Test fresh and deferred adoption, valid F11 selection, pending and
   completed receipts, invalid F11 metadata, failures on both sides of
   catalog publication, and published catalog corruption or missing index.

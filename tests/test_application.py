@@ -1353,3 +1353,197 @@ def test_f11_restart_after_install(f11_legacy_root, monkeypatch, damage):
         app.select_market(Market.UK)
         assert app.recover_legacy_assignment().status.value == "completed"
         assert app.selected_market() is Market.UK
+
+
+@pytest.mark.parametrize("legacy_state", ["absent", "deferred", "pending", "completed"])
+def test_f12_adopts_f11_catalog(f11_legacy_root, monkeypatch, legacy_state):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+    from design_requirement_checker.domain import Market
+
+    legacy, _, italy, uk, raw = f11_legacy_root
+    if legacy_state != "absent":
+        legacy.write_bytes(raw)
+        app.select_market(Market.IT)
+    if legacy_state == "pending":
+
+        def interrupt(*args):
+            raise _SimulatedInterruption
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "_publish_legacy_copy", interrupt)
+            with pytest.raises(_SimulatedInterruption):
+                app.assign_legacy_baseline(app.inspect_legacy_baseline(), Market.UK)
+    if legacy_state == "completed":
+        assert app.assign_legacy_baseline(
+            app.inspect_legacy_baseline(), Market.IT
+        ).status.value == ("completed")
+    workspace = italy.parent.parent / "workspace.json"
+    before = tuple(map(_pair_snapshot, (legacy, italy, uk, workspace)))
+    catalog = app.initialize_market_catalog()
+    assert [(m.market_id, m.display_name) for m in catalog.active_markets] == [
+        ("UK", "英国"),
+        ("IT", "意大利"),
+    ]
+    assert catalog.selected_market == ("UK" if legacy_state == "absent" else "IT")
+    assert catalog.retired_markets == ()
+    assert app.current_market_catalog() == catalog
+    assert tuple(map(_pair_snapshot, (legacy, italy, uk, workspace))) == before
+    receipt = catalog.legacy_assignment
+    if legacy_state in {"pending", "completed"}:
+        assert receipt.status.value == legacy_state
+        assert receipt.destination == ("UK" if legacy_state == "pending" else "IT")
+        assert receipt.candidate.digest == hashlib.sha256(raw).hexdigest()
+        if legacy_state == "completed":
+            assert receipt.destination_name == "意大利"
+    else:
+        assert receipt is None
+
+
+@pytest.mark.parametrize("before_publication", [False, True])
+def test_f12_adoption_interruption(f11_legacy_root, monkeypatch, before_publication):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+    from design_requirement_checker.domain import Market
+
+    _, _, italy, _, _ = f11_legacy_root
+    app.select_market(Market.IT)
+    publish = store._publish_market_catalog
+
+    def interrupt(*args):
+        if not before_publication:
+            publish(*args)
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_publish_market_catalog", interrupt)
+        with pytest.raises(_SimulatedInterruption):
+            app.initialize_market_catalog()
+    index = italy.parent.parent / "catalog" / "index.json"
+    assert index.exists() is not before_publication
+    assert app.initialize_market_catalog().selected_market == "IT"
+    assert index.exists()
+
+
+@pytest.mark.parametrize("damage", ["missing", "invalid", "unsupported", "retired-selected"])
+def test_f12_published_catalog_never_falls_back(f11_legacy_root, damage):
+    import json
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker.domain import Market
+
+    _, _, italy, uk, _ = f11_legacy_root
+    app.save_market_baseline(Market.UK, ())
+    app.select_market(Market.IT)
+    app.initialize_market_catalog()
+    index = italy.parent.parent / "catalog" / "index.json"
+    data = json.loads(index.read_bytes())
+    if damage == "missing":
+        index.unlink()
+    elif damage == "invalid":
+        index.write_text("invalid", encoding="utf-8")
+    else:
+        if damage == "unsupported":
+            data["schemaVersion"] = 2
+        else:
+            data["retiredMarkets"] = [{"marketId": "IT", "cleanupState": "complete"}]
+        index.write_text(json.dumps(data), encoding="utf-8")
+    snapshot = _pair_snapshot(index)
+    uk_before = _pair_snapshot(uk)
+    with pytest.raises((OSError, ValueError), match="catalog"):
+        app.initialize_market_catalog()
+    assert app.load_market_baseline(Market.UK).source in {"load-error", "unsupported-schema"}
+    with pytest.raises((OSError, ValueError), match="catalog"):
+        app.save_market_baseline(Market.UK, ())
+    assert _pair_snapshot(index) == snapshot
+    assert _pair_snapshot(uk) == uk_before
+
+
+@pytest.mark.parametrize("raw", [b"invalid", b'{"schemaVersion":2}'])
+def test_f12_bad_f11_metadata_blocks_adoption(f11_legacy_root, raw):
+    from design_requirement_checker import application as app
+
+    _, _, italy, _, _ = f11_legacy_root
+    workspace = italy.parent.parent / "workspace.json"
+    workspace.parent.mkdir()
+    workspace.write_bytes(raw)
+    with pytest.raises(ValueError):
+        app.initialize_market_catalog()
+    assert not (workspace.parent / "catalog").exists()
+    assert workspace.read_bytes() == raw
+
+
+def test_f12_add_and_rename_keep_identity(f11_legacy_root):
+    from uuid import UUID
+
+    from design_requirement_checker import application as app
+
+    legacy, _, italy, _, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    app.initialize_market_catalog()
+    for invalid in ("  ", " 英国 "):
+        with pytest.raises(ValueError):
+            app.add_market(invalid)
+    created = app.add_market("  France  ")
+    fr = created.active_markets[-1]
+    assert fr.display_name == "France"
+    assert UUID(fr.market_id).version == 4
+    assert created.selected_market == "UK"
+    assert app.load_market_baseline(fr.market_id).source == "no-baseline"
+    assert not (italy.parent.parent / fr.market_id).exists()
+    with pytest.raises(ValueError):
+        app.add_market("fRaNcE")
+    copy = app.assign_legacy_baseline(app.inspect_legacy_baseline(), fr.market_id)
+    assert copy.status.value == "completed"
+    path = italy.parent.parent / fr.market_id / "baseline.json"
+    assert path.read_bytes() == raw
+    renamed = app.rename_market(fr.market_id, "French market")
+    assert renamed.active_markets[-1].market_id == fr.market_id
+    assert renamed.active_markets[-1].display_name == "French market"
+    assert renamed.selected_market == fr.market_id
+    assert renamed.legacy_assignment.destination_name == "France"
+    assert app.current_market_catalog() == app.initialize_market_catalog() == renamed
+    assert app.load_market_baseline(fr.market_id).baseline_id == "legacy-baseline"
+    assert path.read_bytes() == legacy.read_bytes() == raw
+
+
+def test_f12_adoption_recovers_an_installed_f11_intent(f11_legacy_root, monkeypatch):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+    from design_requirement_checker.domain import Market
+
+    legacy, _, italy, _, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    publish = store._publish_legacy_copy
+
+    def interrupt(*args):
+        publish(*args)
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_publish_legacy_copy", interrupt)
+        with pytest.raises(_SimulatedInterruption):
+            app.assign_legacy_baseline(app.inspect_legacy_baseline(), Market.IT)
+    intent_path = italy.parent.parent / "workspace.json"
+    intent = intent_path.read_bytes()
+    adopted = app.initialize_market_catalog()
+    assert adopted.selected_market == "UK"
+    assert adopted.legacy_assignment.status.value == "pending"
+    assert app.recover_legacy_assignment().status.value == "completed"
+    recovered = app.current_market_catalog()
+    assert recovered.selected_market == "IT"
+    assert recovered.legacy_assignment.destination_name == "意大利"
+    assert _pair_snapshot(italy) == (raw, None)
+    assert intent_path.read_bytes() == intent
+
+
+def test_f12_adoption_falls_back_from_unavailable_f11_preference(f11_legacy_root):
+    from design_requirement_checker import application as app
+
+    _, _, italy, _, _ = f11_legacy_root
+    workspace = italy.parent.parent / "workspace.json"
+    workspace.parent.mkdir()
+    original = b'{"schemaVersion":1,"selectedMarketId":"unavailable","legacyAssignment":null}'
+    workspace.write_bytes(original)
+    assert app.initialize_market_catalog().selected_market == "UK"
+    assert workspace.read_bytes() == original

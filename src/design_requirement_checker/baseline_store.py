@@ -23,6 +23,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any
+from uuid import UUID, uuid4
 
 from design_requirement_checker.domain import CheckItem, CheckItemAlias, Market
 
@@ -420,10 +421,15 @@ def market_transaction() -> Iterator[Path]:
     """Serialize managed access across processes sharing the application root."""
     legacy_path = default_path()
     markets = legacy_path.parent / "markets"
+    if _redirected(markets):
+        raise ValueError(f"Redirected markets directory: {markets}")
     markets.mkdir(parents=True, exist_ok=True)
     # The lock file stays in place so all callers lock the same file. Closing
     # the handle releases the lock, including when the process is interrupted.
-    with (markets / ".lock").open("a+b") as lock:
+    lock_path = markets / ".lock"
+    if _redirected(lock_path):
+        raise ValueError(f"Redirected market lock: {lock_path}")
+    with lock_path.open("a+b") as lock:
         lock.seek(0)
         if sys.platform == "win32":
             msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
@@ -432,8 +438,8 @@ def market_transaction() -> Iterator[Path]:
         yield legacy_path
 
 
-def market_baseline_path(legacy_path: Path, market: Market) -> Path:
-    return legacy_path.parent / "markets" / market.value / "baseline.json"
+def market_baseline_path(legacy_path: Path, market: str) -> Path:
+    return legacy_path.parent / "markets" / _market_id(market) / "baseline.json"
 
 
 @dataclass(frozen=True)
@@ -456,15 +462,57 @@ class LegacyAssignmentStatus(Enum):
 @dataclass(frozen=True)
 class LegacyAssignmentResult:
     status: LegacyAssignmentStatus
-    destination: Market | None = None
+    destination: str | None = None
     candidate: LegacyInspection | None = None
     detail: str | None = None
+    destination_name: str | None = None
 
 
 @dataclass(frozen=True)
 class MarketWorkspace:
-    selected: Market = Market.UK
-    assignment: LegacyAssignmentResult | None = None
+    selected_market: str = Market.UK
+    legacy_assignment: LegacyAssignmentResult | None = None
+
+
+@dataclass(frozen=True)
+class MarketEntry:
+    market_id: str
+    display_name: str
+
+
+@dataclass(frozen=True)
+class RetiredMarket:
+    market_id: str
+    cleanup_state: str
+
+
+@dataclass(frozen=True)
+class MarketCatalog(MarketWorkspace):
+    active_markets: tuple[MarketEntry, ...] = ()
+    retired_markets: tuple[RetiredMarket, ...] = ()
+
+    def require_market(self, market_id: str) -> MarketEntry:
+        for market in self.active_markets:
+            if market.market_id == market_id:
+                return market
+        raise ValueError(f"Market is not active: {market_id}")
+
+
+_INITIAL_MARKETS = (MarketEntry(Market.UK, "英国"), MarketEntry(Market.IT, "意大利"))
+
+
+def _market_id(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("Invalid market ID")
+    if value in (Market.UK, Market.IT):
+        return Market(value)
+    try:
+        parsed = UUID(value)
+    except ValueError:
+        raise ValueError("Invalid market ID") from None
+    if parsed.version != 4 or str(parsed) != value:
+        raise ValueError("Invalid market ID")
+    return value
 
 
 def _backup_path(path: Path) -> Path:
@@ -498,7 +546,7 @@ def _workspace_path(legacy_path: Path) -> Path:
     return legacy_path.parent / "markets" / "workspace.json"
 
 
-def load_market_workspace(legacy_path: Path) -> MarketWorkspace:
+def _load_f11_workspace(legacy_path: Path, *, fallback_selection: bool = False) -> MarketWorkspace:
     path = _workspace_path(legacy_path)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -510,10 +558,19 @@ def load_market_workspace(legacy_path: Path) -> MarketWorkspace:
         raise ValueError("Invalid market workspace metadata")
     if data["schemaVersion"] != 1:
         raise ValueError("Unsupported market workspace schema")
-    selected = Market(data.get("selectedMarketId"))
-    record = data["legacyAssignment"] if "legacyAssignment" in data else False
+    try:
+        selected = Market(_market_id(data.get("selectedMarketId")))
+    except ValueError:
+        if not fallback_selection:
+            raise
+        selected = Market.UK
+    assignment = _read_assignment(data.get("legacyAssignment", False), catalog=False)
+    return MarketWorkspace(selected, assignment)
+
+
+def _read_assignment(record: object, *, catalog: bool) -> LegacyAssignmentResult | None:
     if record is None:
-        return MarketWorkspace(selected)
+        return None
     if not isinstance(record, dict):
         raise ValueError("Invalid legacy assignment record")
     status = LegacyAssignmentStatus(record.get("status"))
@@ -532,12 +589,21 @@ def load_market_workspace(legacy_path: Path) -> MarketWorkspace:
         or re.fullmatch(r"[0-9a-f]{64}", digest) is None
     ):
         raise ValueError("Invalid legacy assignment provenance")
-    assignment = LegacyAssignmentResult(
+    destination = _market_id(record.get("marketId"))
+    if not catalog:
+        destination = Market(destination)
+    name = record.get("displayName")
+    if catalog and status is LegacyAssignmentStatus.COMPLETED:
+        if not isinstance(name, str) or not name or name.strip() != name:
+            raise ValueError("Missing historical market name")
+    elif name is not None:
+        raise ValueError("Unexpected historical market name")
+    return LegacyAssignmentResult(
         status,
-        Market(record.get("marketId")),
+        destination,
         LegacyInspection(source, baseline_id, item_count, digest),
+        destination_name=name,
     )
-    return MarketWorkspace(selected, assignment)
 
 
 def _sync_directory(path: Path) -> None:
@@ -547,6 +613,24 @@ def _sync_directory(path: Path) -> None:
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
+
+
+def _rename_durably(source: Path, destination: Path, *, replace_existing: bool) -> None:
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        move = ctypes.WinDLL("kernel32", use_last_error=True).MoveFileExW
+        move.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
+        move.restype = wintypes.BOOL
+        flags = 0x8 | int(replace_existing)  # MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING
+        if not move(str(source), str(destination), flags):
+            raise ctypes.WinError(ctypes.get_last_error())
+    elif replace_existing:
+        os.replace(source, destination)
+    else:
+        os.rename(source, destination)
+    _sync_directory(destination.parent)
 
 
 def _atomic_write_bytes(path: Path, content: bytes) -> None:
@@ -561,31 +645,205 @@ def _atomic_write_bytes(path: Path, content: bytes) -> None:
             temp_path.unlink(missing_ok=True)
             raise
     try:
-        os.replace(temp_path, path)
-        _sync_directory(path.parent)
+        _rename_durably(temp_path, path, replace_existing=True)
     finally:
         temp_path.unlink(missing_ok=True)
 
 
-def save_market_workspace(legacy_path: Path, workspace: MarketWorkspace) -> None:
-    assignment = workspace.assignment
+def _workspace_payload(workspace: MarketWorkspace) -> dict[str, Any]:
+    assignment = workspace.legacy_assignment
     record = None
     if assignment is not None:
         assert assignment.candidate is not None and assignment.destination is not None
         record = {
             "status": assignment.status.value,
-            "marketId": assignment.destination.value,
+            "marketId": assignment.destination,
             "source": assignment.candidate.source,
             "baselineId": assignment.candidate.baseline_id,
             "itemCount": assignment.candidate.item_count,
             "sha256": assignment.candidate.digest,
         }
+        if assignment.destination_name is not None:
+            record["displayName"] = assignment.destination_name
     payload = {
         "schemaVersion": 1,
-        "selectedMarketId": workspace.selected.value,
+        "selectedMarketId": workspace.selected_market,
         "legacyAssignment": record,
     }
-    _atomic_write_bytes(_workspace_path(legacy_path), json.dumps(payload).encode("utf-8"))
+    if isinstance(workspace, MarketCatalog):
+        payload["activeMarkets"] = [
+            {"marketId": entry.market_id, "displayName": entry.display_name}
+            for entry in workspace.active_markets
+        ]
+        payload["retiredMarkets"] = [
+            {"marketId": entry.market_id, "cleanupState": entry.cleanup_state}
+            for entry in workspace.retired_markets
+        ]
+    return payload
+
+
+def _catalog_dir(legacy_path: Path) -> Path:
+    return _workspace_path(legacy_path).parent / "catalog"
+
+
+def _redirected(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def _read_catalog(directory: Path) -> MarketCatalog:
+    index = directory / "index.json"
+    try:
+        if _redirected(directory) or _redirected(index):
+            raise ValueError("redirected catalog path")
+        data = json.loads(index.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or type(data.get("schemaVersion")) is not int:
+            raise ValueError("invalid schema")
+        if data["schemaVersion"] != 1:
+            raise UnsupportedBaselineSchemaError("unsupported catalog schema")
+        catalog = _decode_catalog(data)
+        # Reconcile the visible namespace before using a catalog after a
+        # prior publication or directory sync was interrupted.
+        _sync_directory(directory)
+        _sync_directory(directory.parent)
+        return catalog
+    except UnsupportedBaselineSchemaError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Cannot read market catalog at {index}: {exc}") from exc
+
+
+def _decode_catalog(data: dict[str, Any]) -> MarketCatalog:
+    selected = _market_id(data.get("selectedMarketId"))
+    active_data, retired_data = data.get("activeMarkets"), data.get("retiredMarkets")
+    if not isinstance(active_data, list) or not isinstance(retired_data, list):
+        raise ValueError("invalid market membership")
+    active: list[MarketEntry] = []
+    retired: list[RetiredMarket] = []
+    ids: set[str] = set()
+    names: set[str] = set()
+    for entry in active_data:
+        if not isinstance(entry, dict):
+            raise ValueError("invalid active market")
+        market_id, name = _market_id(entry.get("marketId")), entry.get("displayName")
+        if (
+            market_id in ids
+            or not isinstance(name, str)
+            or not name
+            or name.strip() != name
+            or name.casefold() in names
+        ):
+            raise ValueError("invalid or duplicate active market")
+        ids.add(market_id)
+        names.add(name.casefold())
+        active.append(MarketEntry(market_id, name))
+    if selected not in ids:
+        raise ValueError("selection does not identify an active market")
+    active_ids = ids.copy()
+    for entry in retired_data:
+        if not isinstance(entry, dict):
+            raise ValueError("invalid retired market")
+        market_id = _market_id(entry.get("marketId"))
+        state = entry.get("cleanupState")
+        if market_id in ids or state not in ("pending", "complete"):
+            raise ValueError("invalid or duplicate retired market")
+        ids.add(market_id)
+        retired.append(RetiredMarket(market_id, state))
+    assignment = _read_assignment(data.get("legacyAssignment", False), catalog=True)
+    if assignment is not None:
+        allowed = active_ids if assignment.status is LegacyAssignmentStatus.PENDING else ids
+        if assignment.destination not in allowed:
+            raise ValueError("invalid legacy assignment destination")
+    return MarketCatalog(selected, assignment, tuple(active), tuple(retired))
+
+
+def load_market_workspace(legacy_path: Path) -> MarketWorkspace:
+    return read_market_catalog(legacy_path) or _load_f11_workspace(legacy_path)
+
+
+def read_market_catalog(legacy_path: Path) -> MarketCatalog | None:
+    catalog = _catalog_dir(legacy_path)
+    return _read_catalog(catalog) if _occupied(catalog) else None
+
+
+def save_market_workspace(legacy_path: Path, workspace: MarketWorkspace) -> None:
+    path = (
+        _catalog_dir(legacy_path) / "index.json"
+        if isinstance(workspace, MarketCatalog)
+        else _workspace_path(legacy_path)
+    )
+    _atomic_write_bytes(
+        path, json.dumps(_workspace_payload(workspace), ensure_ascii=False).encode("utf-8")
+    )
+
+
+def _publish_market_catalog(staged: Path, destination: Path) -> None:
+    _rename_durably(staged, destination, replace_existing=False)
+
+
+def adopt_market_catalog(legacy_path: Path) -> MarketCatalog:
+    directory = _catalog_dir(legacy_path)
+    if _occupied(directory):
+        return _read_catalog(directory)
+    workspace = _load_f11_workspace(legacy_path, fallback_selection=True)
+    assignment = workspace.legacy_assignment
+    if assignment is not None and assignment.status is LegacyAssignmentStatus.COMPLETED:
+        name = next(
+            entry.display_name
+            for entry in _INITIAL_MARKETS
+            if entry.market_id == assignment.destination
+        )
+        assignment = replace(assignment, destination_name=name)
+    catalog = MarketCatalog(workspace.selected_market, assignment, _INITIAL_MARKETS)
+    stage = Path(tempfile.mkdtemp(dir=directory.parent, prefix=".catalog-"))
+    try:
+        payload = json.dumps(_workspace_payload(catalog), ensure_ascii=False).encode("utf-8")
+        _atomic_write_bytes(stage / "index.json", payload)
+        _publish_market_catalog(stage, directory)
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
+    return catalog
+
+
+def managed_market_path(legacy_path: Path, workspace: MarketWorkspace, market: str) -> Path:
+    if isinstance(workspace, MarketCatalog):
+        workspace.require_market(market)
+    else:
+        Market(market)
+    path = market_baseline_path(legacy_path, market)
+    if any(_redirected(entry) for entry in (path.parent, path, _backup_path(path))):
+        raise ValueError(f"Redirected market baseline path: {path}")
+    return path
+
+
+def update_catalog_market(
+    legacy_path: Path, display_name: str, *, market_id: str | None = None
+) -> MarketCatalog:
+    catalog = adopt_market_catalog(legacy_path)
+    name = display_name.strip()
+    if not name:
+        raise ValueError("请输入市场名称。")
+    if any(
+        entry.market_id != market_id and entry.display_name.casefold() == name.casefold()
+        for entry in catalog.active_markets
+    ):
+        raise ValueError("该市场名称已存在。")
+    if market_id is None:
+        existing = {entry.market_id for entry in catalog.active_markets}
+        existing.update(entry.market_id for entry in catalog.retired_markets)
+        market_id = str(uuid4())
+        if market_id in existing or _occupied(market_baseline_path(legacy_path, market_id).parent):
+            raise ValueError("Generated market ID is already occupied")
+        active = (*catalog.active_markets, MarketEntry(market_id, name))
+    else:
+        catalog.require_market(market_id)
+        active = tuple(
+            MarketEntry(market_id, name) if entry.market_id == market_id else entry
+            for entry in catalog.active_markets
+        )
+    updated = replace(catalog, active_markets=active)
+    save_market_workspace(legacy_path, updated)
+    return updated
 
 
 def _staged_legacy_path(target: Path) -> Path:
@@ -617,13 +875,13 @@ def _verified_legacy_copy(target: Path, candidate: LegacyInspection) -> bool:
 
 
 def recover_legacy_copy(legacy_path: Path, workspace: MarketWorkspace) -> LegacyAssignmentResult:
-    intent = workspace.assignment
+    intent = workspace.legacy_assignment
     if intent is None:
         return LegacyAssignmentResult(LegacyAssignmentStatus.NONE)
     if intent.status is LegacyAssignmentStatus.COMPLETED:
         return intent
     assert intent.destination is not None and intent.candidate is not None
-    target = market_baseline_path(legacy_path, intent.destination)
+    target = managed_market_path(legacy_path, workspace, intent.destination)
     if not any(_occupied(path) for path in (target, _backup_path(target))):
         return intent
     if not _verified_legacy_copy(target, intent.candidate):
@@ -631,8 +889,14 @@ def recover_legacy_copy(legacy_path: Path, workspace: MarketWorkspace) -> Legacy
             intent, status=LegacyAssignmentStatus.CONFLICT, detail=f"Occupied destination: {target}"
         )
     _sync_directory(target.parent)
-    complete = replace(intent, status=LegacyAssignmentStatus.COMPLETED)
-    save_market_workspace(legacy_path, MarketWorkspace(intent.destination, complete))
+    name = (
+        workspace.require_market(intent.destination).display_name
+        if isinstance(workspace, MarketCatalog)
+        else None
+    )
+    complete = replace(intent, status=LegacyAssignmentStatus.COMPLETED, destination_name=name)
+    updated = replace(workspace, selected_market=intent.destination, legacy_assignment=complete)
+    save_market_workspace(legacy_path, updated)
     try:
         _staged_legacy_path(target).unlink(missing_ok=True)
     except OSError:
@@ -642,7 +906,7 @@ def recover_legacy_copy(legacy_path: Path, workspace: MarketWorkspace) -> Legacy
 
 
 def assign_legacy_copy(
-    legacy_path: Path, candidate: LegacyInspection, destination: Market
+    legacy_path: Path, candidate: LegacyInspection, destination: str
 ) -> LegacyAssignmentResult:
     intent = LegacyAssignmentResult(LegacyAssignmentStatus.PENDING, destination, candidate)
     phase = "read workspace"
@@ -664,7 +928,7 @@ def assign_legacy_copy(
                 status=LegacyAssignmentStatus.CONFLICT,
                 detail=current.error or "Legacy source changed. Review it again before confirming.",
             )
-        target = market_baseline_path(legacy_path, destination)
+        target = managed_market_path(legacy_path, workspace, destination)
         if any(_occupied(path) for path in (target, _backup_path(target))):
             return replace(
                 intent,
@@ -672,7 +936,7 @@ def assign_legacy_copy(
                 detail=f"Occupied destination: {target}",
             )
         phase = "record intent"
-        workspace = replace(workspace, assignment=intent)
+        workspace = replace(workspace, legacy_assignment=intent)
         save_market_workspace(legacy_path, workspace)
         phase = "install copy"
         _publish_legacy_copy(target, raw)

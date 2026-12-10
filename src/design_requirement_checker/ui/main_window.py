@@ -1038,7 +1038,7 @@ class MainWindow(QMainWindow):
             source = "备份" if result.candidate.source == "backup" else "主文件"
             message = (
                 f"已将旧版基准{source}的 {result.candidate.item_count} 项检查项"
-                f"归属到{_MARKET_LABELS[result.destination]}市场。"
+                f"归属到{_MARKET_LABELS[Market(result.destination)]}市场。"
             )
         elif result.status in (LegacyAssignmentStatus.CONFLICT, LegacyAssignmentStatus.ERROR):
             message = f"旧版基准归属需要处理：{result.detail}"

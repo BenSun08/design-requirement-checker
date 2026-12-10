@@ -7,7 +7,7 @@ zero-based Unicode code-point indices with half-open ``[start, end)`` ranges.
 """
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import Literal
 
 Part = Literal["body", "table-cell"]
@@ -21,7 +21,7 @@ RULE_REVISION = "multiple-occurrences-v7"
 SUPPORTED_SCOPE: tuple[str, ...] = ("body-paragraphs", "table-cell-paragraphs")
 
 
-class Market(Enum):
+class Market(StrEnum):
     UK = "UK"
     IT = "IT"
 

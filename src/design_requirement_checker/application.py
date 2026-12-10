@@ -8,7 +8,7 @@ review workspace are coordinated here as well (docs/plan.md, docs/spec.md).
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 from uuid import uuid4
@@ -23,13 +23,13 @@ from design_requirement_checker.baseline_store import (
 from design_requirement_checker.baseline_store import (
     LegacyInspection as LegacyInspection,
 )
+from design_requirement_checker.baseline_store import MarketCatalog as MarketCatalog
 from design_requirement_checker.docx_adapter import DocxReadError, read_document
 from design_requirement_checker.domain import (
     CheckItem,
     CheckResult,
     Coverage,
     Document,
-    Market,
 )
 from design_requirement_checker.matching import VerificationCancelled, normalize
 from design_requirement_checker.matching import verify as run_matching
@@ -378,24 +378,33 @@ def save_baseline_to(
     return validation
 
 
-def load_market_baseline(market: Market) -> BaselineLoadResult:
+def load_market_baseline(market: str) -> BaselineLoadResult:
     try:
         with baseline_store.market_transaction() as legacy_path:
-            return load_baseline_from(baseline_store.market_baseline_path(legacy_path, market))
-    except OSError as exc:
+            workspace = (
+                baseline_store.read_market_catalog(legacy_path) or baseline_store.MarketWorkspace()
+            )
+            path = baseline_store.managed_market_path(legacy_path, workspace, market)
+            return load_baseline_from(path)
+    except baseline_store.UnsupportedBaselineSchemaError as exc:
+        return BaselineLoadResult(None, None, "unsupported-schema", str(exc))
+    except (OSError, ValueError) as exc:
         return BaselineLoadResult(None, None, "load-error", str(exc))
 
 
 def save_market_baseline(
-    market: Market, items: Sequence[CheckItem], *, replace_damaged: bool = False
+    market: str, items: Sequence[CheckItem], *, replace_damaged: bool = False
 ) -> str:
     with baseline_store.market_transaction() as legacy_path:
         workspace = baseline_store.load_market_workspace(legacy_path)
-        if workspace.assignment is not None and workspace.assignment.destination is market:
+        if (
+            workspace.legacy_assignment is not None
+            and workspace.legacy_assignment.destination == market
+        ):
             result = baseline_store.recover_legacy_copy(legacy_path, workspace)
             if result.status is LegacyAssignmentStatus.CONFLICT:
                 raise ValueError(result.detail)
-        path = baseline_store.market_baseline_path(legacy_path, market)
+        path = baseline_store.managed_market_path(legacy_path, workspace, market)
         try:
             _, existing_id, _ = baseline_store.load_baseline(path)
         except baseline_store.UnsupportedBaselineSchemaError:
@@ -409,34 +418,33 @@ def save_market_baseline(
         return baseline_id
 
 
-def selected_market() -> Market:
+def selected_market() -> str:
     with baseline_store.market_transaction() as legacy_path:
-        return baseline_store.load_market_workspace(legacy_path).selected
+        return baseline_store.load_market_workspace(legacy_path).selected_market
 
 
-def select_market(market: Market) -> None:
-    from dataclasses import replace
-
+def select_market(market: str) -> None:
     with baseline_store.market_transaction() as legacy_path:
         workspace = baseline_store.load_market_workspace(legacy_path)
-        baseline_store.save_market_workspace(legacy_path, replace(workspace, selected=market))
+        baseline_store.managed_market_path(legacy_path, workspace, market)
+        baseline_store.save_market_workspace(
+            legacy_path, replace(workspace, selected_market=market)
+        )
 
 
 def inspect_legacy_baseline() -> LegacyInspection:
     try:
         with baseline_store.market_transaction() as legacy_path:
             return baseline_store.read_legacy_candidate(legacy_path)[0]
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return LegacyInspection("load-error", error=str(exc))
 
 
-def assign_legacy_baseline(
-    candidate: LegacyInspection, destination: Market
-) -> LegacyAssignmentResult:
+def assign_legacy_baseline(candidate: LegacyInspection, destination: str) -> LegacyAssignmentResult:
     try:
         with baseline_store.market_transaction() as legacy_path:
             return baseline_store.assign_legacy_copy(legacy_path, candidate, destination)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return LegacyAssignmentResult(
             LegacyAssignmentStatus.ERROR, destination, candidate, str(exc)
         )
@@ -449,3 +457,26 @@ def recover_legacy_assignment() -> LegacyAssignmentResult:
             return baseline_store.recover_legacy_copy(legacy_path, workspace)
     except (OSError, ValueError) as exc:
         return LegacyAssignmentResult(LegacyAssignmentStatus.ERROR, detail=str(exc))
+
+
+def initialize_market_catalog() -> MarketCatalog:
+    with baseline_store.market_transaction() as legacy_path:
+        return baseline_store.adopt_market_catalog(legacy_path)
+
+
+def current_market_catalog() -> MarketCatalog:
+    with baseline_store.market_transaction() as legacy_path:
+        workspace = baseline_store.load_market_workspace(legacy_path)
+        if not isinstance(workspace, MarketCatalog):
+            raise ValueError("Market catalog has not been initialized")
+        return workspace
+
+
+def add_market(display_name: str) -> MarketCatalog:
+    with baseline_store.market_transaction() as legacy_path:
+        return baseline_store.update_catalog_market(legacy_path, display_name)
+
+
+def rename_market(market_id: str, display_name: str) -> MarketCatalog:
+    with baseline_store.market_transaction() as legacy_path:
+        return baseline_store.update_catalog_market(legacy_path, display_name, market_id=market_id)

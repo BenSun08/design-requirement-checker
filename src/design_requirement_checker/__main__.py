@@ -23,7 +23,7 @@ def main(argv: list[str] | None = None) -> int:
 
     assignment = application.recover_legacy_assignment()
     try:
-        market = application.selected_market()
+        market = Market(application.selected_market())
     except (OSError, ValueError) as exc:
         market = Market.UK
         assignment = application.LegacyAssignmentResult(
