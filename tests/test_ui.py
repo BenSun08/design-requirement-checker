@@ -4286,7 +4286,8 @@ def test_market_manager_retries_only_completed_legacy_copy(
 ):
     from pathlib import Path
 
-    from design_requirement_checker import application as app, baseline_store as store
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
 
     legacy = tmp_path / "baseline.json"
     monkeypatch.setattr(store, "default_path", lambda: legacy)
