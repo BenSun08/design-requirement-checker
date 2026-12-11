@@ -592,9 +592,12 @@ Power-loss verification is **NOT RUN**.
 
 The v0.1 internal demo closeout had no tag. The existing v1.0.0 GitHub
 Release and source tag are historical release records. This remediation
-branch is a local review candidate. The Git tag identifies source for a
+branch is the first local v2.0.0 release candidate. Market-scoped storage,
+explicit legacy assignment and single-baseline rollback define the v2
+upgrade boundary. The Git tag identifies source for a
 release, and `pyproject.toml` supplies the Python distribution version
-(currently `0.1.0`). Baseline schema version 1 and catalog schema version 1
+(`2.0.0rc1` for this candidate). The previous `0.1.0` metadata dated to the
+internal demo. Baseline schema version 1 and catalog schema version 1
 are independent persistence contracts. The v1 release reads only the root
 baseline primary and backup. v2 normal market saves never write back to
 those files.

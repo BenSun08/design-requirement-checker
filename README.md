@@ -11,7 +11,7 @@ The v0.1 internal demo milestone closed on 2026-09-23. The
 [v1.0.0 First Stable Release](https://github.com/BenSun08/design-requirement-checker/releases/tag/v1.0.0)
 preserves the single-baseline desktop release. Current source implements
 market-scoped checklists and market administration. This branch is the
-local remediation candidate for review.
+local v2.0.0 release candidate for review (Python package `2.0.0rc1`).
 
 Historical accuracy measurement (Task 6) and clean-machine, standard-user,
 offline Windows deployment (Task 7) remain deferred. See the
@@ -71,7 +71,7 @@ downgrade. The v1 application reads only that root pair. Edits in a v2
 market stay in its market pair.
 
 The Git tag identifies source for a release. The Python package version
-in `pyproject.toml` currently reports `0.1.0`. The baseline JSON and market
+in `pyproject.toml` identifies this candidate as `2.0.0rc1`. The baseline JSON and market
 catalog each use their own `schemaVersion = 1`. These four identifiers
 serve independent purposes.
 
