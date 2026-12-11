@@ -1030,10 +1030,11 @@ class MainWindow(QMainWindow):
             choice = self._confirm_market_switch(destination)
             if choice == "stay":
                 return
-            if choice == "save" and not self._save_baseline_snapshot(
-                self._management_page.current_items()
-            ):
-                return
+            if choice == "save":
+                if not self._save_baseline_snapshot(self._management_page.current_items()):
+                    return
+                # The editor stays in the source market if selecting the destination fails.
+                self._management_source = self._check_items
         try:
             application.select_market(destination)
         except application.MarketCatalogCommitUnknown as exc:

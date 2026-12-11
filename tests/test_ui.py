@@ -3618,6 +3618,82 @@ def test_f12_catalog_update_reconciles_sync_failure(f12_window, monkeypatch, ope
             assert len(observed.active_markets) == (3 if operation == "add" else 2)
 
 
+@pytest.mark.parametrize("outcome", ["uncommitted", "unknown"])
+def test_f12_save_and_switch_keeps_later_draft_when_selection_fails(
+    f12_window, monkeypatch, outcome
+):
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    window.set_document(_document(_block("body:p0", "功能")))
+    window._nav_tabs.setCurrentIndex(1)
+    page = window._management_page
+    saved = (_item("uk"), _item("extra", "扩展内容"))
+    page.load_items(saved)
+    assert window._has_pending_draft()
+
+    critical, information = [], []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: critical.append(args[-1]))
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: information.append(args[-1]))
+    monkeypatch.setattr(window, "_confirm_market_switch", lambda _: "save")
+
+    index = store.default_path().parent / "markets" / "catalog" / "index.json"
+    original = index.read_bytes()
+
+    def fail_replace(*args, **kwargs):
+        raise OSError("selection replacement refused")
+
+    sync = store._sync_directory
+
+    def fail_after_replace(path):
+        if path == index.parent and index.read_bytes() != original:
+            raise OSError("selection sync unavailable")
+        sync(path)
+
+    with monkeypatch.context() as patch:
+        if outcome == "uncommitted":
+            patch.setattr(store, "_rename_durably", fail_replace)
+        else:
+            patch.setattr(store, "_sync_directory", fail_after_replace)
+        window._market_selector.setCurrentIndex(window._market_selector.findData("IT"))
+
+    assert window._market_selector.currentData() == window._current_market_id() == "UK"
+    assert app.load_market_baseline("UK").items == saved
+    assert app.load_market_baseline("IT").items == (_item("it"),)
+    assert app.selected_market() == ("UK" if outcome == "uncommitted" else "IT")
+    assert len(critical) == 1
+    assert ("无法保存" if outcome == "uncommitted" else "无法确认") in critical[0]
+    assert not information
+    assert not window._has_pending_draft()
+    assert window._run_button.isEnabled()
+
+    _market_action(page, "禁用").click()
+    later_draft = page.current_items()
+    assert later_draft != saved
+    assert window._has_pending_draft()
+    assert not window._run_button.isEnabled()
+    window._nav_tabs.setCurrentIndex(0)
+    window._nav_tabs.setCurrentIndex(1)
+    assert page.current_items() == later_draft
+
+    prompted = []
+
+    def stay(destination):
+        prompted.append(destination)
+        return "stay"
+
+    monkeypatch.setattr(window, "_confirm_market_switch", stay)
+    window._market_selector.setCurrentIndex(window._market_selector.findData("IT"))
+    assert prompted == ["IT"]
+    assert window._market_selector.currentData() == "UK"
+    assert page.current_items() == later_draft
+    assert app.load_market_baseline("UK").items == saved
+
+
 @pytest.mark.parametrize("existing", [True, False])
 def test_f12_stale_market_draft_cannot_overwrite_another_window(
     f12_window, worker_window, monkeypatch, existing
