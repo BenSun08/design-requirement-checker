@@ -28,12 +28,17 @@ jobs:
       - name: Run tests
         run: python -m pytest -q
 
-      - name: Run quality checks
-        run: |
-          python -m ruff check .
-          python -m ruff format --check .
-          python -m mypy src
-          python -m pip check
+      - name: Lint with Ruff
+        run: python -m ruff check .
+
+      - name: Check Ruff formatting
+        run: python -m ruff format --check .
+
+      - name: Type-check production code
+        run: python -m mypy src
+
+      - name: Verify installed dependency consistency
+        run: python -m pip check
 
       - name: Build portable onedir application
         run: python -m PyInstaller --clean --noconfirm packaging/windows/design-requirement-checker.spec
