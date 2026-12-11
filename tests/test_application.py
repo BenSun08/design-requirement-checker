@@ -2375,7 +2375,7 @@ def test_review_cancel_after_table_association_skips_classification(tmp_path, mo
     assert not classified
 
 
-@pytest.mark.parametrize("obstacle", ["unlink-denied", "unrecognized-bytes"])
+@pytest.mark.parametrize("obstacle", ["unlink-denied", "unrecognized-bytes", "redirected"])
 def test_ordinary_save_preserves_pending_legacy_intent_until_stage_cleanup(
     f11_legacy_root, monkeypatch, obstacle
 ):
@@ -2411,21 +2411,36 @@ def test_ordinary_save_preserves_pending_legacy_intent_until_stage_cleanup(
 
     item = CheckItem("it-1", "I1", "Italy", "已保存条款")
     with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", refuse_unlink)
+        with pytest.raises(OSError, match="witness still in use"):
+            app.save_market_baseline("IT", (item,))
+    with monkeypatch.context() as patch:
+        expected_stage = raw
         if obstacle == "unlink-denied":
             patch.setattr(Path, "unlink", refuse_unlink)
-            expected_stage = raw
-        else:
+        elif obstacle == "unrecognized-bytes":
             expected_stage = b"unrelated bytes"
             stage.write_bytes(expected_stage)
+        else:
+            stage.unlink()
+            try:
+                stage.symlink_to(legacy)  # same digest, different owner
+            except OSError:
+                pytest.skip("creating a file symlink requires privileges on this host")
         with pytest.raises(OSError, match="IT"):
             app.save_market_baseline("IT", (item,))
         assert app.initialize_market_catalog().legacy_assignment == intent
         assert app.recover_legacy_assignment() == intent
-        assert app.assign_legacy_baseline(candidate, "UK").status.value == "error"
+        for destination in ("IT", "UK"):
+            assert app.assign_legacy_baseline(candidate, destination).status.value == "error"
+            assert app.current_market_catalog().legacy_assignment == intent
+        assert stage.is_symlink() is (obstacle == "redirected")
         assert stage.read_bytes() == expected_stage
         assert _pair_snapshot(italy) == _pair_snapshot(uk) == (None, None)
 
-    if obstacle == "unrecognized-bytes":
+    if obstacle == "redirected":
+        stage.unlink()
+    if obstacle != "unlink-denied":
         stage.write_bytes(raw)  # restore the candidate the durable intent identifies
     app.save_market_baseline("IT", (item,))
     assert app.load_market_baseline("IT").items == (item,)
@@ -2436,3 +2451,18 @@ def test_ordinary_save_preserves_pending_legacy_intent_until_stage_cleanup(
     assert retired.cleanup_errors == () and _pair_snapshot(italy) == (None, None)
     assert app.recover_legacy_assignment() == receipt
     assert _pair_snapshot(legacy) == original
+
+
+def test_fresh_assignment_preserves_unowned_legacy_stage(f11_legacy_root):
+    from design_requirement_checker import application as app
+
+    legacy, _, italy, _, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    catalog = app.initialize_market_catalog()
+    stage = italy.with_name(".legacy-copy")
+    stage.parent.mkdir()
+    stage.write_bytes(raw)  # digest alone does not give a fresh intent ownership
+    result = app.assign_legacy_baseline(app.inspect_legacy_baseline(), "IT")
+    assert result.status.value == "conflict" and str(stage) in result.detail
+    assert stage.read_bytes() == raw and not italy.exists()
+    assert app.current_market_catalog() == catalog
