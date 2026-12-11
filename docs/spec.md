@@ -152,6 +152,13 @@ the configured phrase or alias span used for description and parameter
 comparison when the identity is unambiguous. A name and a phrase from
 different check items claiming the same span are ambiguous.
 
+An owner-approved policy applies when sentence- or clause-leading `禁止`
+immediately precedes a positive identity hit. Keep the raw source and forward
+requirement span, and flag the item for manual review. For example, the
+positive baseline `开启高压输出` requires review against `禁止开启高压输出`.
+`禁止断电；开启高压输出`, `解除禁止后开启高压输出` and an expected
+description beginning with `禁止` are outside this rule.
+
 A matched body heading starting with `GN<number>:` scopes a function section
 up to the next such heading or the document end. A unique top-level table
 with a unique `功能描述` header in its first row identifies the description

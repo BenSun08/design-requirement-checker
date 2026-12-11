@@ -2121,14 +2121,41 @@ def test_review_inline_gap_preserves_offsets_and_prevents_cross_gap_comparison(
     ]
 
 
-def test_review_leading_prohibition_current_forward_span(tmp_path) -> None:
-    document = import_document(fixtures.build_review_prohibition(tmp_path / "negation.docx"))
+@pytest.mark.parametrize(
+    ("text", "expected", "requires_review"),
+    [
+        ("禁止开启高压输出", "开启高压输出", True),
+        ("紧急状态； 禁止开启高压输出", "开启高压输出", True),
+        ("禁止断电；开启高压输出", "开启高压输出", False),
+        ("解除禁止后开启高压输出", "开启高压输出", False),
+        ("解除禁止开启高压输出", "开启高压输出", False),
+        ("禁止 开启高压输出", "开启高压输出", False),
+        ("禁止开启高压输出", "禁止开启高压输出", False),
+    ],
+)
+def test_review_leading_prohibition_policy(tmp_path, text, expected, requires_review) -> None:
+    from dataclasses import replace
+
+    document = import_document(fixtures.build_review_prohibition(tmp_path / "negation.docx", text))
     assert isinstance(document, Document)
-    (result,) = verify_document(document, (_high_voltage_item(),)).results
-    assert result.status is CheckStatus.CONFIGURED
-    assert result.comparison_state is ComparisonState.SAME
+    item = replace(
+        _high_voltage_item(),
+        detection_phrase="禁止开启" if expected.startswith("禁止") else "开启",
+        expected_description=expected,
+    )
+    (result,) = verify_document(document, (item,)).results
+    if requires_review:
+        assert result.status is None
+        assert result.review_reasons == ("leading-prohibition",)
+        assert result.comparison_state is ComparisonState.NOT_COMPARED
+    else:
+        assert result.status is CheckStatus.CONFIGURED
+        assert result.comparison_state is ComparisonState.SAME
+    start = text.index(item.detection_phrase)
     assert any(
-        e.raw_text == "禁止开启高压输出" and e.requirement_span == (2, 8) for e in result.evidence
+        e.raw_text == text and e.requirement_span == (start, len(text))
+        for e in result.evidence
+        if e.match_type is MatchType.EXACT
     )
 
 

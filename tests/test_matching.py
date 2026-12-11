@@ -690,7 +690,7 @@ class TestTruthTable:
         result = verify_one(item, *blocks)
         assert result.resolution is expected_resolution
         assert result.status is expected_status
-        assert result.rule_revision == "source-evidence-v8"
+        assert result.rule_revision == "leading-prohibition-v9"
 
 
 class TestDeterminismAndOrdering:

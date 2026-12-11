@@ -580,9 +580,9 @@ def build_review_header_footer_control(path: Path, variant: str) -> Path:
     return path
 
 
-def build_review_prohibition(path: Path) -> Path:
+def build_review_prohibition(path: Path, text: str = "禁止开启高压输出") -> Path:
     doc = Document()
-    doc.add_paragraph("禁止开启高压输出")
+    doc.add_paragraph(text)
     doc.save(path)
     return path
 

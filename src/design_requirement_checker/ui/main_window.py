@@ -125,6 +125,7 @@ _REASON_LABELS: dict[str, str] = {
     "ambiguous-function-identity": "功能身份歧义",
     "expected-description-only": "仅命中预期要求，需确认功能归属",
     "uncertain-function-table": "无法可靠确定功能描述表格或描述范围",
+    "leading-prohibition": "句首或分句首的禁止直接修饰功能标识，请核对原文",
     "inactive-function-table-heading": "功能标题已划除或格式未知，且缺少独立的有效功能标识",
 }
 

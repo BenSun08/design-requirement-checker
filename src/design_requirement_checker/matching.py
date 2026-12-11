@@ -52,6 +52,8 @@ _SENTENCE_END_CHARS = frozenset(".!?。")
 _GN_HEADING = re.compile(r"^ *GN[0-9]+ *:")
 _TABLE_LOCATOR = "function-table-locator"
 _INACTIVE_HEADING = "inactive-function-table-heading"
+_LEADING_PROHIBITION = "leading-prohibition"
+_PROHIBITION_PREFIX = re.compile(r"(?:^|[，,；;。.!！?？\r\n])[ \t　]*禁止\Z")
 _OVERLAPPING_IDENTITY = "overlapping-identity-hit"
 #: Match-method reporting preference: exact → normalized → alias.
 _TYPE_RANK = {
@@ -434,6 +436,15 @@ def _collect_candidates(
     return list(best.values())
 
 
+def _has_leading_prohibition(block: DocumentBlock, start: int, item: CheckItem) -> bool:
+    if start < 2 or block.text[start - 2 : start] != "禁止":
+        return False
+    if item.expected_description.lstrip().startswith("禁止"):
+        return False
+    match = _PROHIBITION_PREFIX.search(block.text, 0, start)
+    return match is not None and not any(match.start() < gap <= start for gap in block.text_gaps)
+
+
 def _associate_candidates(
     candidates: Sequence[_Candidate],
     norm: NormalizedText,
@@ -503,6 +514,8 @@ def _associate_candidates(
         )
         if description_hit:
             blocker = "unassociated-expected-description"
+        elif _has_leading_prohibition(block, raw_span[0], candidate.item):
+            blocker = _LEADING_PROHIBITION
         elif candidate.match_type is MatchType.FUNCTION_NAME and any(
             other.item.item_id == candidate.item.item_id
             and other.match_type is not MatchType.FUNCTION_NAME
@@ -611,6 +624,7 @@ def _associate_table_descriptions(
     located = [
         replace(occurrence, comparison_blocker=_TABLE_LOCATOR)
         if occurrence.match_type is not MatchType.EXPECTED_DESCRIPTION
+        and occurrence.comparison_blocker != _LEADING_PROHIBITION
         and any(start <= occurrence.block_index < end for start, end, _ in sections)
         else occurrence
         for occurrence in occurrences
@@ -853,6 +867,8 @@ def _classify(
             "result-unresolved",
             tuple(reasons),
         )
+    if any(o.comparison_blocker == _LEADING_PROHIBITION for o, _ in clean):
+        reasons.append(_LEADING_PROHIBITION)
     active = [o for o, _ in clean if o.strike_coverage is StrikeCoverage.NONE]
     struck = [o for o, _ in clean if o.strike_coverage is StrikeCoverage.FULL]
     if any(
