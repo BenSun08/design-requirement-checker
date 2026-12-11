@@ -458,13 +458,11 @@ def save_market_baseline(
                 raise MarketBaselineSnapshotUnconfirmed(market)
             if current != expected:
                 raise MarketBaselineConflict(market)
-        if (
-            workspace.legacy_assignment is not None
-            and workspace.legacy_assignment.destination == market
-        ):
-            result = baseline_store.recover_legacy_copy(legacy_path, workspace)
-            if result.status is LegacyAssignmentStatus.CONFLICT:
-                raise ValueError(result.detail)
+        require_unique_item_ids(items)
+        validation = validate_baseline(items)
+        if validation.errors:
+            raise ValueError("; ".join(error.message for error in validation.errors))
+        baseline_store.reconcile_legacy_before_market_save(legacy_path, workspace, market)
         try:
             _, existing_id, _ = baseline_store.load_baseline(path)
         except baseline_store.UnsupportedBaselineSchemaError:
@@ -474,7 +472,7 @@ def save_market_baseline(
                 raise
             existing_id = ""
         baseline_id = existing_id or str(uuid4())
-        save_baseline_to(path, items, baseline_id)
+        baseline_store.save_baseline(path, items, baseline_id)
         return baseline_id
 
 

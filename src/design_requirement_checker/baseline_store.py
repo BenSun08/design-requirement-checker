@@ -1021,6 +1021,11 @@ def _clean_retired_pair(legacy_path: Path, market: str) -> None:
 def clean_retired_markets(legacy_path: Path, catalog: MarketCatalog) -> MarketCleanupResult:
     retired = list(catalog.retired_markets)
     errors: list[str] = []
+    assignment = catalog.legacy_assignment
+    if assignment is not None and assignment.status is LegacyAssignmentStatus.COMPLETED:
+        error = _cleanup_legacy_stage(legacy_path, assignment)
+        if error is not None:
+            errors.append(error)
     for index, entry in enumerate(retired):
         if entry.cleanup_state == "complete":
             continue
@@ -1125,6 +1130,65 @@ def _verified_legacy_copy(target: Path, candidate: LegacyInspection) -> bool:
     return baseline_id == candidate.baseline_id and len(items) == candidate.item_count
 
 
+def _cleanup_legacy_stage(legacy_path: Path, assignment: LegacyAssignmentResult) -> str | None:
+    assert assignment.destination is not None and assignment.candidate is not None
+    stage = _staged_legacy_path(market_baseline_path(legacy_path, assignment.destination))
+    try:
+        if any(_redirected(path) for path in (stage.parent, stage)):
+            raise ValueError(f"Redirected legacy staging path: {stage}")
+        if not _occupied(stage):
+            return None
+        if not stat.S_ISREG(stage.lstat().st_mode):
+            raise ValueError(f"Unexpected legacy staging file type: {stage}")
+        if _digest(stage.read_bytes()) != assignment.candidate.digest:
+            raise ValueError(f"Cannot confirm legacy staging bytes: {stage}")
+        stage.unlink()
+        _sync_directory(stage.parent)
+    except (OSError, ValueError) as exc:
+        return f"{assignment.destination}: {exc}"
+    return None
+
+
+def _independent_baseline_pair(target: Path, candidate: LegacyInspection) -> bool:
+    """Recognize an ordinary save from before abandoned-intent handling."""
+    stage = _staged_legacy_path(target)
+    if _redirected(stage):
+        return False
+    for path in (target, _backup_path(target)):
+        if not _occupied(path):
+            continue
+        if stage.is_file() and path.samefile(stage):
+            return False
+        loaded = _try_load_file(path)
+        if loaded is None or loaded[0] == candidate.baseline_id:
+            return False
+    return True
+
+
+def _abandon_uninstalled_assignment(legacy_path: Path, workspace: MarketWorkspace) -> None:
+    intent = workspace.legacy_assignment
+    assert intent is not None and intent.status is LegacyAssignmentStatus.PENDING
+    save_market_workspace(legacy_path, replace(workspace, legacy_assignment=None))
+    _cleanup_legacy_stage(legacy_path, intent)
+
+
+def reconcile_legacy_before_market_save(
+    legacy_path: Path, workspace: MarketWorkspace, market: str
+) -> None:
+    intent = workspace.legacy_assignment
+    if (
+        intent is None
+        or intent.status is LegacyAssignmentStatus.COMPLETED
+        or intent.destination != market
+    ):
+        return
+    result = recover_legacy_copy(legacy_path, workspace)
+    if result.status is LegacyAssignmentStatus.CONFLICT:
+        raise ValueError(result.detail)
+    if result.status is LegacyAssignmentStatus.PENDING:
+        _abandon_uninstalled_assignment(legacy_path, workspace)
+
+
 def recover_legacy_copy(legacy_path: Path, workspace: MarketWorkspace) -> LegacyAssignmentResult:
     intent = workspace.legacy_assignment
     if intent is None:
@@ -1136,6 +1200,9 @@ def recover_legacy_copy(legacy_path: Path, workspace: MarketWorkspace) -> Legacy
     if not any(_occupied(path) for path in (target, _backup_path(target))):
         return intent
     if not _verified_legacy_copy(target, intent.candidate):
+        if _independent_baseline_pair(target, intent.candidate):
+            _abandon_uninstalled_assignment(legacy_path, workspace)
+            return LegacyAssignmentResult(LegacyAssignmentStatus.NONE)
         return replace(
             intent, status=LegacyAssignmentStatus.CONFLICT, detail=f"Occupied destination: {target}"
         )
@@ -1148,11 +1215,8 @@ def recover_legacy_copy(legacy_path: Path, workspace: MarketWorkspace) -> Legacy
     complete = replace(intent, status=LegacyAssignmentStatus.COMPLETED, destination_name=name)
     updated = replace(workspace, selected_market=intent.destination, legacy_assignment=complete)
     save_market_workspace(legacy_path, updated)
-    try:
-        _staged_legacy_path(target).unlink(missing_ok=True)
-    except OSError:
-        # The receipt is authoritative. An orphan witness cannot reopen it.
-        pass
+    # The receipt is authoritative even if removing the witness must be retried.
+    _cleanup_legacy_stage(legacy_path, complete)
     return complete
 
 

@@ -335,7 +335,12 @@ Once committed, a legacy assignment receipt remains evidence of that
 assignment even if the assigned market is later deleted. Retirement does
 not erase, retarget or reopen a completed assignment. Resolve a pending
 assignment to a market before retiring it. Catalog recovery must preserve
-committed retirement and assignment decisions.
+committed retirement and assignment decisions. Ordinary saving may clear an
+uninstalled legacy intent under the market lock before occupying an empty
+destination. An occupied pair can clear an older abandoned intent only
+when its validated identities and physical files establish an independent
+save. A staged copy left after completion can be removed on retry, even
+after its destination is retired, without changing the receipt.
 
 ## 10. Validation and evidence discipline
 

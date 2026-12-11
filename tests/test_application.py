@@ -1298,7 +1298,7 @@ def test_f11_restart_before_install(f11_legacy_root, monkeypatch, retry):
     elif retry == "occupied":
         app.save_market_baseline(Market.IT, ())
         before = _pair_snapshot(italy)
-        assert app.recover_legacy_assignment().status.value == "conflict"
+        assert app.recover_legacy_assignment().status.value == "none"
         assert _pair_snapshot(italy) == before
     else:
         assert app.recover_legacy_assignment().status.value == "pending"
@@ -2221,3 +2221,104 @@ def test_review_duplicate_item_identity_fails_verification_without_cross_associa
     outcome = verify_document(document, (a, b))
     assert outcome.state is VerificationState.FAILED
     assert outcome.results == ()
+
+
+@pytest.mark.parametrize("already_saved", [False, True])
+@pytest.mark.parametrize("next_action", ["reassign", "retire"])
+def test_review_interrupted_legacy_intent_does_not_strand_ordinary_save(
+    f11_legacy_root, monkeypatch, already_saved, next_action
+) -> None:
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    legacy, legacy_backup, italy, uk, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    legacy_backup.write_bytes(raw.replace(b"keep", b"prior"))
+    source_before = _pair_snapshot(legacy)
+    app.initialize_market_catalog()
+    candidate = app.inspect_legacy_baseline()
+
+    def interrupt(target, raw):
+        # Crash after durable staging, before the no-replace target install.
+        target.parent.mkdir(parents=True, exist_ok=True)
+        store._staged_legacy_path(target).write_bytes(raw)
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_publish_legacy_copy", interrupt)
+        with pytest.raises(_SimulatedInterruption):
+            app.assign_legacy_baseline(candidate, "IT")
+    assert app.recover_legacy_assignment().status.value == "pending"
+    assert _pair_snapshot(italy) == (None, None)
+
+    first = CheckItem("it-1", "I1", "Italy", "保存的意大利条款")
+    second = CheckItem("it-2", "I2", "Revision", "独立的意大利条款")
+    if already_saved:
+        # Recreate a workspace left by the previous desktop implementation.
+        store.save_baseline(italy, (first,), "ordinary-italy")
+        pair = _pair_snapshot(italy)
+        assert app.recover_legacy_assignment().status.value == "none"
+        assert _pair_snapshot(italy) == pair
+        first_id = "ordinary-italy"
+    else:
+        first_id = app.save_market_baseline("IT", (first,))
+        assert app.recover_legacy_assignment().status.value == "none"
+    reopened = app.load_market_baseline("IT")
+    assert reopened.items == (first,) and reopened.baseline_id == first_id
+    assert app.save_market_baseline("IT", (second,), expected=reopened) == first_id
+    italy_saved = _pair_snapshot(italy)
+
+    if next_action == "reassign":
+        receipt = app.assign_legacy_baseline(candidate, "UK")
+        assert receipt.status.value == "completed"
+        assert app.recover_legacy_assignment() == receipt
+        assert _pair_snapshot(uk) == (raw, None)
+        assert _pair_snapshot(italy) == italy_saved
+    else:
+        confirmation = app.prepare_market_deletion("IT")
+        result = app.delete_market(confirmation)
+        assert result.catalog.selected_market == "UK"
+        assert _pair_snapshot(italy) == (None, None)
+        assert _pair_snapshot(uk) == (None, None)
+    assert _pair_snapshot(legacy) == source_before
+
+
+@pytest.mark.parametrize("retire_before_retry", [False, True])
+def test_review_completed_legacy_witness_cleanup_is_retryable(
+    f11_legacy_root, monkeypatch, retire_before_retry
+) -> None:
+    from pathlib import Path
+
+    from design_requirement_checker import application as app
+
+    legacy, legacy_backup, italy, _, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    legacy_backup.write_bytes(raw.replace(b"keep", b"prior"))
+    source_before = _pair_snapshot(legacy)
+    app.initialize_market_catalog()
+    witness = italy.with_name(".legacy-copy")
+    unlink = Path.unlink
+
+    def deny_witness(path, *args, **kwargs):
+        if path == witness:
+            raise PermissionError("injected witness unlink failure")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", deny_witness)
+        receipt = app.assign_legacy_baseline(app.inspect_legacy_baseline(), "IT")
+        assert receipt.status.value == "completed"
+        assert witness.read_bytes() == raw
+        if retire_before_retry:
+            cleanup = app.delete_market(app.prepare_market_deletion("IT"))
+            assert cleanup.catalog.legacy_assignment == receipt
+            assert not italy.exists()
+
+    assert app.retry_market_cleanup().cleanup_errors == ()
+    assert not witness.exists()
+    assert app.recover_legacy_assignment() == receipt
+    assert _pair_snapshot(legacy) == source_before
+    assert italy.exists() is not retire_before_retry
+    assert (
+        app.assign_legacy_baseline(app.inspect_legacy_baseline(), "UK").status.value == "conflict"
+    )
