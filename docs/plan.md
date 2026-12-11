@@ -290,8 +290,8 @@ comparison.
 Milestone A — v0.1 Internal Demo        DONE (2026-09-23)
 Milestone B — production validation      DEFERRED by owner
               (Task 6 measurement, Task 7 deployment, thresholds)
-Next desktop change — F11                DESIGN APPROVED / IMPLEMENTATION PLANNED
-              market-specific UK and Italy checklists; F11.0 upgrade contract approved
+Next desktop change — F11 and F12        IMPLEMENTED AND ACCEPTED LOCALLY
+              market-specific checklists, catalog adoption and market administration
 V0.2 — usability & review enhancements   CANDIDATE (not scheduled)
               export, enhanced diff, fuzzy candidates, manual confirmation,
               improved preview, drag-and-drop, customer/order templates, versions
@@ -315,7 +315,9 @@ store, python-docx and pytest. Read the [F11 specification](spec.md#market-speci
 [constitution §§8–9](constitution.md#8-ui-and-concurrency-principles) and
 [approved prototype](../prototype/multi-market/index.html).
 [Issue #26](https://github.com/BenSun08/design-requirement-checker/issues/26)
-tracks the feature. Desktop F11 acceptance is **NOT RUN**.
+tracks the feature. F11 passed local desktop acceptance on
+`feat/v2-multi-market`. See [F11.4](tasks.md#f114--accept-the-complete-desktop-workflow)
+for the checks and validation scope.
 
 **Global constraints.** Keep the source DOCX immutable, all data local, and
 the existing stable baseline, item and alias IDs. Preserve atomic replacement,
@@ -397,6 +399,17 @@ replacement fails after backup rotation, the primary remains valid but the
 backup may already contain that same primary. Recovery in either market
 must always use its own pair.
 
+The F11 store coordinates managed access with an OS lock in `markets/`.
+It records selection and assignment together in `markets/workspace.json`.
+Legacy publication uses a no-replace hard link to a flushed staged copy.
+While the intent is pending, the link and digest together identify the
+installed copy. The staged copy can be removed after completion. Local
+tests on macOS exercised interruption before and after publication.
+One subprocess exited immediately after publication before the completion
+record. The next production startup reconciled the assignment without
+replacing the installed file or creating a backup. Windows filesystem
+durability and recovery after power loss are **NOT RUN**.
+
 #### Responsibilities and planned interfaces
 
 Paths below are relative to `src/design_requirement_checker/`. Proposed
@@ -427,8 +440,10 @@ explicit path must continue to work.
 
 ### F12 desktop persistence design
 
-**Status.** Design recorded. Desktop implementation and validation are
-unscheduled. This design applies when F12 adopts the F11 workspace.
+**Status.** F12 adopted the F11 workspace and passed desktop acceptance
+locally on `feat/v2-multi-market`. See
+[F12.4](tasks.md#f124--accept-the-desktop-market-administration-workflow)
+for execution evidence and remaining platform checks.
 
 #### Market catalog
 
@@ -506,6 +521,17 @@ may be retained for diagnosis only.
    startup or explicit retry. A crash during cleanup leaves the same
    market retired and never cancels the operation or exposes its files.
 
+On POSIX the store flushes the containing directory after removing the
+retired pair. On Windows it requests a same-volume write-through rename
+of each file out of the baseline namespace, then unlinks it from private
+retirement staging. Catalog replacement and initial publication also use
+[the Windows write-through rename API](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw).
+The macOS tests exercised simulated interruptions before and after
+catalog replacement and after removal of each file. Production startup
+also reconciled a separate process exit after primary removal and
+completed backup removal. Windows runtime verification and power-loss
+behavior on both platforms are **NOT RUN**.
+
 #### Legacy assignment after retirement
 
 A completed receipt is a record of a verified historical copy. Keeping it
@@ -536,8 +562,9 @@ paths, the cleanup state and the legacy bytes and receipt. Also exercise
 a concurrent save against a stale confirmation, attempts to write a retired
 ID, a corrupt or missing catalog, and recreation of the deleted name.
 Verify that deleting a completed assignment target never reoffers
-assignment. These are planned tests. Crash and power-loss verification
-are **NOT RUN**.
+assignment. The [F12 task record](tasks.md#f12-market-administration)
+reports simulated interruption and abrupt process-exit evidence separately.
+Power-loss verification is **NOT RUN**.
 
 ## 9. Release strategy
 

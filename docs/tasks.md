@@ -123,9 +123,9 @@ not start them without explicit owner authorization.
 
 ## F11 market-specific checklists
 
-**Status.** The prototype and product requirements are approved. These tasks
-include a recorded F11.0 decision; F11.1–4 remain planned and unchecked. Desktop
-implementation, desktop acceptance and release are separate milestones.
+**Status.** F11.1–4 are implemented and accepted locally on
+`feat/v2-multi-market`. The checkboxes below describe the pre-implementation
+acceptance plan. Local execution evidence is recorded in each slice.
 Use the interfaces and review focus in the [F11 implementation plan](plan.md#f11-implementation-plan)
 and the six acceptance scenarios in the [specification](spec.md#testing-decisions).
 
@@ -138,8 +138,8 @@ and the six acceptance scenarios in the [specification](spec.md#testing-decision
 | Empty scope or no document | F11.3 checks both Start guards and the displayed count. |
 | Switch during or after verification | F11.4 checks both a completed run and a late worker after a round trip. |
 
-Each numbered slice ends at its reviewable commit. All pytest commands
-below are **planned**. Select the project Python 3.13 environment first.
+Each numbered slice ends at its reviewable commit. Select the project
+Python 3.13 environment first.
 Use `tmp_path` for every storage root (including legacy files and backups)
 and independent expected values. For each code slice, run the named focused
 command after writing its tests, observe the expected behavior fail, then run
@@ -155,16 +155,24 @@ the destination, and future launches restore the last successful selection.
 See the [upgrade and recovery matrix](plan.md#f110-upgrade-and-recovery-decision)
 and [persistence contract](constitution.md#9-persistence-principles).
 
-Review evidence: 48 existing storage tests passed. Eight isolated synthetic
+F11.0 review evidence: 48 existing storage tests passed. Eight isolated synthetic
 load cases preserved the input bytes. A separate occupied-destination probe
-confirmed ordinary save replaces a valid empty baseline. Migration, crash
-replay and desktop acceptance are **NOT RUN**. F11.1 is the next planned task.
+confirmed ordinary save replaces a valid empty baseline. F11.1 and F11.4
+record the subsequent migration, restart and desktop acceptance checks.
 
 ### F11.1 — Isolate market persistence and implement the approved upgrade
 
 **Depends on F11.0.** Modify `src/design_requirement_checker/domain.py`,
 `baseline_store.py` and `application.py` in that package. Test in
 `tests/test_baseline_store.py` and `tests/test_application.py`.
+
+**Local automated evidence.** The first market round-trip test failed on
+the missing market loader, then passed. The migration slice collected 20
+new cases, all failing on the missing inspection entry point. The same
+F11 selection then passed all 21 cases. Running both complete suites
+passed 146 tests. The interruption cases inject an exception at the
+publication boundary and reopen durable state. Real process termination,
+power loss and desktop startup acceptance are **NOT RUN** at this slice.
 
 - [ ] In `test_f11_market_round_trip`, load two never-saved markets
   (`no-baseline`, empty item tuples). Save via the application entry point
@@ -229,6 +237,12 @@ replay and desktop acceptance are **NOT RUN**. F11.1 is the next planned task.
 
 ### F11.2 — Protect drafts and invalidate obsolete runs
 
+**Local automated evidence.** The focused F11 Qt selection failed in four
+cases. A checklist edit left a prior result visible, and invalidating each
+of three held workers did not request cancellation. After the change, the
+four cases passed, including old success, cancellation and error arriving
+while a newer run remained active. Both complete Qt suites passed 200 tests.
+
 **Depends on F11.1.** Modify `src/design_requirement_checker/ui/checklist_page.py`
 and `ui/main_window.py` in the same package. Reuse the terminal signals in
 `ui/workers.py`. Test in `tests/test_checklist_ui.py` and `tests/test_ui.py`.
@@ -251,6 +265,14 @@ and `ui/main_window.py` in the same package. Reuse the terminal signals in
   `feat(review): protect pending checklist edits and invalidate stale runs`.
 
 ### F11.3 — Connect both tabs to one guarded market selector
+
+**Local automated evidence.** Seven focused startup and Qt cases failed
+on the missing selector or the old window title. With market startup and
+switching wired, the focused selection passed, and the complete startup,
+checklist and review suites passed 213 tests. This includes recovery from
+backup through the production entry point in a separate offscreen process,
+draft choices and Escape, write-failure retry, and entry into a damaged
+market followed by an explicitly confirmed replacement.
 
 **Depends on F11.1–2.** Modify `src/design_requirement_checker/__main__.py`,
 `ui/main_window.py` and `ui/checklist_page.py` in that package. Test from
@@ -290,6 +312,24 @@ normal startup and visible controls in `tests/test_startup.py`,
 
 ### F11.4 — Accept the complete desktop workflow
 
+**Local acceptance.** The F11 selection across application, storage,
+startup and Qt suites passed 37 cases. The full suite passed 727 cases.
+Ruff check, Ruff format check, mypy, pip check and `git diff --check`
+passed. The existing implementation passed the new F11.4 acceptance cases
+on their first run. The same real DOCX produced `CONFIGURED + SAME` in
+the UK and `CONFIGURED + DIFFERENT` in Italy. The test asserted both
+expected descriptions, the actual 2s source text and location, unchanged
+source bytes, and an explicit rerun after clearing the previous result.
+A pending UK worker released after a round trip could publish neither a
+late success nor a late error. Two separate processes exercised abrupt
+exit after legacy publication and normal startup reconciliation.
+
+The two-market DOCX acceptance also passed in a visible native macOS Qt
+Cocoa window under automated control. Human-operated desktop validation,
+F11 branch macOS and Windows CI, Windows packaging and deployment, and
+power-loss recovery are **NOT RUN**. The green PR #27 merge CI applies to
+the main baseline only.
+
 **Depends on F11.3.** Extend `tests/test_ui.py` and `tests/test_startup.py`
 using `tests/fixture_factory.py`. Drive the real window, import and matching
 path. Use existing worker controls only where deterministic ordering is needed.
@@ -313,6 +353,131 @@ path. Use existing worker controls only where deterministic ordering is needed.
   against the approved prototype, and record local, macOS/Windows CI and
   manual evidence separately. Leave Task 6 and Task 7 deferred. Commit
   `test(review): cover cross-market verification through the desktop window`.
+
+## F12 market administration
+
+**Local implementation and acceptance.** F11 local acceptance is recorded
+at `e055a9c`. Use the [market administration requirements](spec.md#market-administration-f12)
+and [desktop persistence design](plan.md#f12-desktop-persistence-design).
+The checklist below preserves the execution plan. Each slice records
+local test results obtained with temporary application data.
+
+### F12.1 — Adopt the F11 workspace into a versioned market catalog
+
+**Local automated evidence.** The initial 13 F12 tests collected and failed
+on missing catalog entry points. The first combined F11/F12 selection
+passed 34 tests. Two additional adoption cases exercise an already
+installed F11 intent and fallback from an unavailable preference. Both
+complete application and storage suites passed 161 tests.
+
+- [ ] Test fresh and deferred adoption, valid F11 selection, pending and
+  completed receipts, invalid F11 metadata, failures on both sides of
+  catalog publication, and published catalog corruption or missing index.
+  Preserve the original F11 metadata and baseline pair bytes.
+- [ ] Validate version, selector order, active and retired membership, IDs,
+  names and receipt provenance before using a catalog. Managed reads,
+  saves, selection and assignment consult the catalog under the store lock.
+- [ ] Test add and rename through the application. Append a third market,
+  reject blank and duplicate names, keep the current selection, and retain
+  baseline data and identities across rename and restart. A new market
+  starts empty and may be selected for a deferred legacy assignment.
+- [ ] Run the F12 application and storage selection and its F11 regressions.
+  Commit `feat(storage): adopt the versioned market catalog`.
+
+### F12.2 — Retire markets and resume file cleanup
+
+**Local automated evidence.** Eight initial retirement tests collected and
+failed on the missing deletion preparation entry point, then passed.
+A ninth case injected an error after catalog replacement and blocked
+writes and cleanup until the next successful synchronization. Both
+complete application and storage suites passed 170 tests. The checks
+also exercised retained historical receipts, same-name recreation and
+refusal to follow a redirected retired directory.
+
+Three independent-process tests passed locally on macOS. The contenders
+observed OS lock contention in a shared temporary application directory
+before the parent released the holder to save, retire the market, or exit
+without releasing the lock through Python. The tests verified stale
+confirmation rejection, refusal to save a draft for a retired market, and
+lock acquisition after abrupt exit. Windows execution of these tests has
+not been observed locally.
+
+Two startup tests also passed on macOS with the Windows staging path and
+a host rename in place of the Windows write-through API. A child process
+exited after moving either baseline file into staging but before unlinking
+it. Startup with a denied unlink kept cleanup pending. A subsequent
+startup removed the staged files and marked cleanup complete, preserving
+the other market's primary and backup bytes. Native Windows execution
+and power-loss durability were not verified.
+
+- [ ] Confirm the target ID, name, checklist pair, item count and replacement
+  selection. Reject stale confirmations, the last market, a dirty current
+  market and a target with pending legacy assignment.
+- [ ] Commit retirement and replacement selection together before removing
+  either file. Test pre-commit failure and interruption after retirement,
+  after primary removal and after backup removal. Retry idempotently from
+  startup. Refuse redirected paths and preserve all unrelated data.
+- [ ] Test a concurrent save against a stale confirmation, writes to retired
+  IDs, cleanup failure feedback, historical receipt after retirement, and
+  same-name creation with a new ID and empty checklist.
+- [ ] Run the storage and application suites. Commit
+  `feat(storage): retire markets before checklist cleanup`.
+
+### F12.3 — Expose market management in the desktop workspace
+
+**Local automated evidence.** Five focused tests collected and failed on
+the missing management action or catalog integration. With the desktop
+workflow wired, the complete startup, checklist and review suites passed
+222 tests. Native macOS Qt automation also passed market creation, rename
+with a retained draft, deletion cancellation, pre-commit failure and
+post-retirement cleanup failure feedback.
+
+- [ ] Drive visible Qt controls on both tabs. Check displayed counts,
+  current selection, name feedback, add, rename with a retained draft,
+  cancellation and guarded deletion. Verify visible and persisted behavior
+  before and after failures, including cleanup pending after committed deletion.
+- [ ] Adopt the catalog on production startup, show explicit load failures,
+  and preserve existing F11 data for recovery. Reuse the F11 switch rules
+  when current-market deletion selects a replacement. Keep the current
+  document and run intact when another market is deleted or renamed.
+- [ ] Run the startup and Qt suites. Commit
+  `feat(ui): manage the local market list`.
+
+### F12.4 — Accept the desktop market administration workflow
+
+**Local acceptance.** The F12 selection passed 36 tests and the F11
+regression selection passed 39. Both used
+`python -m pytest tests/test_baseline_store.py tests/test_application.py tests/test_ui.py tests/test_startup.py tests/test_checklist_ui.py -q`
+with `-k f12` and `-k 'f11 and not f12'`, respectively. The final
+acceptance tests initially exposed two defects. A restored draft still
+showed a pending-save message, and the desktop still displayed a retired
+market after a recoverable catalog commit error. Both regressions passed
+after the fixes.
+
+The full `python -m pytest -q` suite passed 765 tests. Ruff lint, Ruff
+format, mypy, pip check and `git diff --check` also passed.
+
+The offscreen Qt suites covered new and renamed markets on normal startup,
+explicit legacy assignment to an added market, active worker handling for
+current and non-current retirement, and disabling deletion of a pending
+assignment target. A subprocess exited immediately after primary removal.
+The next production startup finished backup removal, retained the retired
+ID and original legacy files, showed the prior assignment, and allowed a
+same-name market with a new ID and empty checklist. Controlled exceptions
+also covered retirement before replacement and after each cleanup phase.
+
+Automated native macOS Qt acceptance passed the adopted-catalog F11 DOCX
+scenario and F12 creation, rename, deletion, and recovery feedback.
+Human-operated GUI validation, development-branch macOS and Windows CI,
+Windows packaging and deployment, and power-loss recovery are **NOT RUN**.
+
+- [ ] Reopen through the production entry point after CRUD, interrupted
+  cleanup and retirement of a completed legacy target. Include native Qt
+  acceptance where available and rerun the cross-market DOCX test.
+- [ ] Run the F12 focused suites, all F11 cases and the complete definition
+  of done. Report local, native Qt, manual, CI, packaging, deployment,
+  simulated interruption, process exit and power-loss evidence separately.
+  Commit `test(markets): accept desktop catalog and retirement workflows`.
 
 ## V0.2 backlog (CANDIDATE — unscheduled, not committed)
 

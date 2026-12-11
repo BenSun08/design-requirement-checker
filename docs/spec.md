@@ -418,6 +418,17 @@ the checklist. Both controller families use the same entry point.
   Clear the previous results, summary and evidence selection. Show the new
   scope and prompt the engineer to rerun. With no imported document, keep
   the import view and update its market and count.
+- If a catalog refresh reveals that another instance retired the current
+  market, keep any unsaved draft attached to its original ID in memory.
+  Mark the selection as retired and refuse saves. Switching away requires
+  explicit discard while the draft is dirty.
+- Before saving, compare the loaded baseline with the current market
+  baseline under the market transaction lock. If the saved baseline has
+  changed, refuse to overwrite it and retain the draft. To resume editing
+  from the latest baseline, record the draft edits before reloading.
+- A readable backup remains available for review when the file pair
+  cannot be confirmed. Refuse to save and retain any draft until the
+  market is reloaded with a confirmed baseline.
 - For a dirty switch, the dropdown continues to show the **source** market.
   The dialog names the destination in its question and the source in its
   explanation. For example, `切换到英国市场前，保存更改吗？` and
@@ -547,6 +558,8 @@ its saved checklist.
   using the existing discard option. The confirmation identifies the
   market, the saved item count and, for the current market, its replacement.
   Cancel and Escape return to the market list without applying the action.
+- While the window retains a draft for a retired market, disable market
+  deletion and explain how to discard that draft by switching markets.
 - After confirmed deletion of the current market, select the first remaining
   market in selector order and apply the existing switch semantics. Keep
   the imported document and clear the previous run, results, summary and
@@ -557,6 +570,12 @@ its saved checklist.
   commit retains the selection, checklist state and dialog input for
   retry. A file cleanup failure after deletion commits leaves the market
   removed and reports cleanup pending for retry.
+- If adding, renaming or switching markets encounters a catalog write
+  error, check the previous and intended states against the catalog
+  within the same transaction. Apply the change if the intended state
+  can be confirmed and synchronized. If the outcome cannot be confirmed,
+  report uncertainty and retain the current view and any pending input
+  or draft.
 - If a legacy assignment is pending for the selected deletion target,
   explain that the assignment must be resolved first. If the assignment
   already completed, retain its historical receipt. When the assigned

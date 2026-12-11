@@ -66,6 +66,7 @@ class ChecklistPage(QWidget):
 
     saved = Signal()
     close_requested = Signal()
+    draft_changed = Signal()
 
     def __init__(
         self,
@@ -86,15 +87,16 @@ class ChecklistPage(QWidget):
         title_row = QHBoxLayout()
         title_column = QVBoxLayout()
         title_column.setSpacing(2)
-        title = QLabel("检查项管理")
-        title_font = title.font()
+        self._title = QLabel("检查项管理")
+        self._title.setTextFormat(Qt.TextFormat.PlainText)
+        title_font = self._title.font()
         title_font.setBold(True)
         title_font.setPointSizeF(style.FONT_TITLE_PT)
-        title.setFont(title_font)
+        self._title.setFont(title_font)
         subtitle = QLabel("维护核查基准。保存后持久化到本地基准文件。")
         subtitle.setWordWrap(True)
         subtitle.setStyleSheet(f"color: {style.MUTED}; font-size: {style.FONT_SECONDARY_PT}pt;")
-        title_column.addWidget(title)
+        title_column.addWidget(self._title)
         title_column.addWidget(subtitle)
         title_row.addLayout(title_column, 1)
         self._add_button = QPushButton("新增检查项")
@@ -159,7 +161,14 @@ class ChecklistPage(QWidget):
         footer = QHBoxLayout()
         self._count_label = QLabel(f"共 {len(self._items)} 项")
         footer.addWidget(self._count_label)
+        self._enabled_label = QLabel()
+        self._enabled_label.hide()
+        self._market_name: str | None = None
+        footer.addWidget(self._enabled_label)
         footer.addStretch()
+        self._legacy_resume = QPushButton("归属旧版基准")
+        self._legacy_resume.hide()
+        footer.addWidget(self._legacy_resume)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Close
         )
@@ -285,14 +294,29 @@ class ChecklistPage(QWidget):
     def _refresh_table(self) -> None:
         self._populate_table()
         self._count_label.setText(f"共 {len(self._items)} 项")
+        self._update_enabled_count()
+
+    def set_market_name(self, name: str) -> None:
+        self._market_name = name
+        self._title.setText(f"{name}市场检查项")
+        self._update_enabled_count()
+
+    def _update_enabled_count(self) -> None:
+        if self._market_name is not None:
+            self._enabled_label.setText(f"已启用 {sum(item.enabled for item in self._items)} 项")
+            self._enabled_label.show()
 
     def _show_feedback(self, message: str) -> None:
         self._feedback_label.setText(message)
         self._feedback_label.show()
 
+    def show_restored_draft(self) -> None:
+        self._show_feedback("已恢复为当前基准，无待保存更改。")
+
     def _show_item_change(self, action: str, item: CheckItem) -> None:
         self._refresh_table()
         self._show_feedback(f"已{action}检查项 “{item.code}”。尚未保存到本地，请点击「保存基准」。")
+        self.draft_changed.emit()
 
     def current_items(self) -> tuple[CheckItem, ...]:
         """Return the current working snapshot (immutable tuple)."""

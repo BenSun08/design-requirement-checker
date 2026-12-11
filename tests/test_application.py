@@ -1045,3 +1045,999 @@ class TestBaselineLifecycle:
         save_baseline_to(path, items, "bid-5")
         result = load_baseline_from(path)
         assert result.items[0].item_id == "keep-me"
+
+
+def test_f11_market_round_trip(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from design_requirement_checker import application, baseline_store, domain
+    from design_requirement_checker.domain import CheckItemAlias
+
+    legacy = tmp_path / "baseline.json"
+    monkeypatch.setattr(baseline_store, "default_path", lambda: legacy)
+    uk, it = domain.Market.UK, domain.Market.IT
+    uk_item = CheckItem(
+        item_id="uk-item",
+        code="GN-1",
+        name="UK timing",
+        detection_phrase="timing",
+        expected_description="2s",
+        aliases=(CheckItemAlias(alias_id="uk-alias", text="UK timing"),),
+    )
+    it_item = replace(
+        uk_item,
+        item_id="it-item",
+        name="Italy timing",
+        expected_description="3s",
+        aliases=(CheckItemAlias(alias_id="it-alias", text="Italy timing"),),
+    )
+    for market in (uk, it):
+        loaded = application.load_market_baseline(market)
+        assert (loaded.source, loaded.baseline_id, loaded.items) == ("no-baseline", "", ())
+
+    def fail_first_save(*args, **kwargs):
+        raise OSError("controlled write failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(baseline_store, "_phase_replace", fail_first_save)
+        with pytest.raises(OSError, match="controlled write failure"):
+            application.save_market_baseline(uk, (uk_item,))
+    assert application.load_market_baseline(uk).source == "no-baseline"
+
+    uk_id = application.save_market_baseline(uk, (uk_item,))
+    it_id = application.save_market_baseline(it, (it_item,))
+    assert uk_id and it_id and uk_id != it_id
+    uk_path = tmp_path / "markets" / "UK" / "baseline.json"
+    it_path = tmp_path / "markets" / "IT" / "baseline.json"
+    uk_bytes = uk_path.read_bytes()
+    assert application.load_market_baseline(uk).items == (uk_item,)
+    assert application.load_market_baseline(it).items == (it_item,)
+    updated = replace(it_item, expected_description="4s")
+    assert application.save_market_baseline(it, (updated,)) == it_id
+    assert application.load_market_baseline(it).items == (updated,)
+    it_path.write_bytes(b"damaged")
+    recovered = application.load_market_baseline(it)
+    assert (recovered.source, recovered.baseline_id, recovered.items) == (
+        "backup",
+        it_id,
+        (it_item,),
+    )
+    assert application.save_market_baseline(it, (updated,)) == it_id
+    assert application.load_market_baseline(uk).baseline_id == uk_id
+    assert uk_path.read_bytes() == uk_bytes
+    assert not uk_path.with_suffix(".json.bak").exists()
+    assert not legacy.exists()
+
+
+@pytest.fixture
+def f11_legacy_root(tmp_path, monkeypatch):
+    from design_requirement_checker import baseline_store
+
+    legacy = tmp_path / "baseline.json"
+    monkeypatch.setattr(baseline_store, "default_path", lambda: legacy)
+    raw = (
+        b'{\r\n "items": [{ "notes": "keep", "aliases": [{"text": "alias", '
+        b'"alias_id": "legacy-alias", "notes": ""}], "expected_description": "2s", '
+        b'"category": "", "enabled": true, "detection_phrase": "timing", '
+        b'"name": "Timing", "code": "GN-1", "item_id": "legacy-item" }],\r\n'
+        b' "baselineId": "legacy-baseline", "schemaVersion": 1\r\n}\r\n'
+    )
+    backup = legacy.with_suffix(".json.bak")
+    italy = tmp_path / "markets" / "IT" / "baseline.json"
+    uk = tmp_path / "markets" / "UK" / "baseline.json"
+    return legacy, backup, italy, uk, raw
+
+
+def _pair_snapshot(primary):
+    return tuple(
+        path.read_bytes() if path.exists() else None
+        for path in (primary, primary.with_suffix(".json.bak"))
+    )
+
+
+@pytest.mark.parametrize(
+    ("legacy_case", "destination_case", "source", "outcome"),
+    [
+        ("absent", "unused", "no-baseline", None),
+        ("primary", "unused", "primary", "completed"),
+        ("backup", "unused", "backup", "completed"),
+        ("damaged-primary", "unused", "backup", "completed"),
+        ("damaged", "unused", "load-error", None),
+        ("unsupported-primary", "unused", "unsupported-schema", None),
+        ("unsupported-backup", "unused", "unsupported-schema", None),
+        ("primary", "defer", "primary", None),
+        ("primary", "empty", "primary", "conflict"),
+        ("primary", "backup-only", "primary", "conflict"),
+        ("primary", "damaged", "primary", "conflict"),
+    ],
+)
+def test_f11_legacy_upgrade(f11_legacy_root, legacy_case, destination_case, source, outcome):
+    from design_requirement_checker import application as app
+    from design_requirement_checker.domain import Market
+
+    legacy, backup, italy, uk, raw = f11_legacy_root
+    unsupported = b'{"schemaVersion": 9, "baselineId": "future", "items": []}'
+    if legacy_case == "primary":
+        legacy.write_bytes(raw)
+        backup.write_bytes(raw.replace(b"legacy-baseline", b"previous-baseline"))
+    elif legacy_case in {"backup", "damaged-primary"}:
+        if legacy_case == "damaged-primary":
+            legacy.write_bytes(b"damaged")
+        backup.write_bytes(raw)
+    elif legacy_case == "damaged":
+        legacy.write_bytes(b"damaged")
+    elif legacy_case == "unsupported-primary":
+        legacy.write_bytes(unsupported)
+        backup.write_bytes(raw)
+    elif legacy_case == "unsupported-backup":
+        backup.write_bytes(unsupported)
+
+    app.save_market_baseline(Market.UK, ())
+    if destination_case == "empty":
+        app.save_market_baseline(Market.IT, ())
+    elif destination_case in {"backup-only", "damaged"}:
+        italy.parent.mkdir()
+        if destination_case == "backup-only":
+            italy.with_suffix(".json.bak").write_bytes(raw)
+        else:
+            italy.write_bytes(b"damaged")
+
+    legacy_before, italy_before, uk_before = map(_pair_snapshot, (legacy, italy, uk))
+    inspection = app.inspect_legacy_baseline()
+    assert inspection.source == source
+    assert app.selected_market() is Market.UK
+    if source in {"primary", "backup"}:
+        assert inspection.item_count == 1
+        assert inspection.baseline_id == "legacy-baseline"
+        assert inspection.digest == hashlib.sha256(raw).hexdigest()
+    elif source != "no-baseline":
+        assert inspection.error
+    if outcome is not None:
+        result = app.assign_legacy_baseline(inspection, Market.IT)
+        assert result.status.value == outcome
+    if outcome == "completed":
+        assert _pair_snapshot(italy) == (raw, None)
+        assert app.selected_market() is Market.IT
+        loaded = app.load_market_baseline(Market.IT)
+        assert loaded.baseline_id == "legacy-baseline"
+        (item,) = loaded.items
+        assert (item.item_id, item.code, item.notes, item.expected_description) == (
+            "legacy-item",
+            "GN-1",
+            "keep",
+            "2s",
+        )
+        assert item.aliases[0].alias_id == "legacy-alias"
+        assert app.recover_legacy_assignment().status.value == "completed"
+    else:
+        assert _pair_snapshot(italy) == italy_before
+        assert app.selected_market() is Market.UK
+        assert app.recover_legacy_assignment().status.value == "none"
+    assert _pair_snapshot(legacy) == legacy_before
+    assert _pair_snapshot(uk) == uk_before
+
+
+def test_f11_ordinary_save_wins_before_install(f11_legacy_root):
+    from design_requirement_checker import application as app
+    from design_requirement_checker.domain import Market
+
+    legacy, _, italy, _, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    candidate = app.inspect_legacy_baseline()
+    app.save_market_baseline(Market.IT, ())
+    app.save_market_baseline(Market.IT, ())
+    committed = _pair_snapshot(italy)
+    assert app.assign_legacy_baseline(candidate, Market.IT).status.value == "conflict"
+    assert _pair_snapshot(italy) == committed
+
+
+def test_f11_one_legacy_two_destinations(f11_legacy_root):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker.domain import Market
+
+    legacy, _, italy, uk, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    ready = Barrier(2, timeout=5)
+
+    def confirm(market):
+        candidate = app.inspect_legacy_baseline()
+        ready.wait()
+        return app.assign_legacy_baseline(candidate, market)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        uk_result, it_result = workers.map(confirm, (Market.UK, Market.IT))
+    assert {uk_result.status.value, it_result.status.value} == {"completed", "conflict"}
+    winner = Market.UK if uk_result.status.value == "completed" else Market.IT
+    won, lost = (uk, italy) if winner is Market.UK else (italy, uk)
+    assert _pair_snapshot(won) == (raw, None)
+    assert _pair_snapshot(lost) == (None, None)
+    assert _pair_snapshot(legacy) == (raw, None)
+    assert app.recover_legacy_assignment().destination is winner
+
+
+class _SimulatedInterruption(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("retry", ["defer", "complete", "changed-source", "occupied"])
+def test_f11_restart_before_install(f11_legacy_root, monkeypatch, retry):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+    from design_requirement_checker.domain import Market
+
+    legacy, _, italy, uk, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    candidate = app.inspect_legacy_baseline()
+
+    def interrupt(*args):
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_publish_legacy_copy", interrupt)
+        with pytest.raises(_SimulatedInterruption):
+            app.assign_legacy_baseline(candidate, Market.IT)
+    assert app.recover_legacy_assignment().status.value == "pending"
+    assert _pair_snapshot(italy) == (None, None)
+    assert app.selected_market() is Market.UK
+    if retry == "complete":
+        assert app.assign_legacy_baseline(candidate, Market.IT).status.value == "completed"
+        assert _pair_snapshot(italy) == (raw, None)
+    elif retry == "changed-source":
+        changed = raw.replace(b"keep", b"revised")
+        legacy.write_bytes(changed)
+        assert app.assign_legacy_baseline(candidate, Market.IT).status.value == "conflict"
+        assert _pair_snapshot(italy) == (None, None)
+        assert (
+            app.assign_legacy_baseline(app.inspect_legacy_baseline(), Market.IT).status.value
+            == "completed"
+        )
+        assert _pair_snapshot(italy) == (changed, None)
+    elif retry == "occupied":
+        app.save_market_baseline(Market.IT, ())
+        before = _pair_snapshot(italy)
+        assert app.recover_legacy_assignment().status.value == "conflict"
+        assert _pair_snapshot(italy) == before
+    else:
+        assert app.recover_legacy_assignment().status.value == "pending"
+        assert _pair_snapshot(italy) == (None, None)
+    assert _pair_snapshot(uk) == (None, None)
+    if retry != "changed-source":
+        assert _pair_snapshot(legacy) == (raw, None)
+
+
+@pytest.mark.parametrize("damage", ["none", "target", "intent"])
+def test_f11_restart_after_install(f11_legacy_root, monkeypatch, damage):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+    from design_requirement_checker.domain import Market
+
+    legacy, _, italy, uk, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    candidate = app.inspect_legacy_baseline()
+    publish = store._publish_legacy_copy
+
+    def interrupt(*args):
+        publish(*args)
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_publish_legacy_copy", interrupt)
+        with pytest.raises(_SimulatedInterruption):
+            app.assign_legacy_baseline(candidate, Market.IT)
+    assert _pair_snapshot(italy) == (raw, None)
+    assert app.selected_market() is Market.UK
+    if damage == "target":
+        italy.write_bytes(raw.replace(b"keep", b"modified"))
+    elif damage == "intent":
+        (italy.parent.parent / "workspace.json").write_bytes(b"damaged")
+    before = _pair_snapshot(italy)
+
+    def fail_publication(*args):
+        pytest.fail("recovery must not publish a second time")
+
+    monkeypatch.setattr(store, "_publish_legacy_copy", fail_publication)
+    recovered = app.recover_legacy_assignment()
+    assert (
+        recovered.status.value
+        == {"none": "completed", "target": "conflict", "intent": "error"}[damage]
+    )
+    assert _pair_snapshot(italy) == before
+    assert _pair_snapshot(legacy) == (raw, None)
+    assert _pair_snapshot(uk) == (None, None)
+    if damage == "none":
+        assert app.selected_market() is Market.IT
+        assert app.save_market_baseline(Market.IT, ()) == "legacy-baseline"
+        app.select_market(Market.UK)
+        assert app.recover_legacy_assignment().status.value == "completed"
+        assert app.selected_market() is Market.UK
+
+
+@pytest.mark.parametrize("legacy_state", ["absent", "deferred", "pending", "completed"])
+def test_f12_adopts_f11_catalog(f11_legacy_root, monkeypatch, legacy_state):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+    from design_requirement_checker.domain import Market
+
+    legacy, _, italy, uk, raw = f11_legacy_root
+    if legacy_state != "absent":
+        legacy.write_bytes(raw)
+        app.select_market(Market.IT)
+    if legacy_state == "pending":
+
+        def interrupt(*args):
+            raise _SimulatedInterruption
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "_publish_legacy_copy", interrupt)
+            with pytest.raises(_SimulatedInterruption):
+                app.assign_legacy_baseline(app.inspect_legacy_baseline(), Market.UK)
+    if legacy_state == "completed":
+        assert app.assign_legacy_baseline(
+            app.inspect_legacy_baseline(), Market.IT
+        ).status.value == ("completed")
+    workspace = italy.parent.parent / "workspace.json"
+    before = tuple(map(_pair_snapshot, (legacy, italy, uk, workspace)))
+    catalog = app.initialize_market_catalog()
+    assert [(m.market_id, m.display_name) for m in catalog.active_markets] == [
+        ("UK", "英国"),
+        ("IT", "意大利"),
+    ]
+    assert catalog.selected_market == ("UK" if legacy_state == "absent" else "IT")
+    assert catalog.retired_markets == ()
+    assert app.current_market_catalog() == catalog
+    assert tuple(map(_pair_snapshot, (legacy, italy, uk, workspace))) == before
+    receipt = catalog.legacy_assignment
+    if legacy_state in {"pending", "completed"}:
+        assert receipt.status.value == legacy_state
+        assert receipt.destination == ("UK" if legacy_state == "pending" else "IT")
+        assert receipt.candidate.digest == hashlib.sha256(raw).hexdigest()
+        if legacy_state == "completed":
+            assert receipt.destination_name == "意大利"
+    else:
+        assert receipt is None
+
+
+@pytest.mark.parametrize("before_publication", [False, True])
+def test_f12_adoption_interruption(f11_legacy_root, monkeypatch, before_publication):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+    from design_requirement_checker.domain import Market
+
+    _, _, italy, _, _ = f11_legacy_root
+    app.select_market(Market.IT)
+    publish = store._publish_market_catalog
+
+    def interrupt(*args):
+        if not before_publication:
+            publish(*args)
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_publish_market_catalog", interrupt)
+        with pytest.raises(_SimulatedInterruption):
+            app.initialize_market_catalog()
+    index = italy.parent.parent / "catalog" / "index.json"
+    assert index.exists() is not before_publication
+    assert app.initialize_market_catalog().selected_market == "IT"
+    assert index.exists()
+
+
+@pytest.mark.parametrize("damage", ["missing", "invalid", "unsupported", "retired-selected"])
+def test_f12_published_catalog_never_falls_back(f11_legacy_root, damage):
+    import json
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker.domain import Market
+
+    _, _, italy, uk, _ = f11_legacy_root
+    app.save_market_baseline(Market.UK, ())
+    app.select_market(Market.IT)
+    app.initialize_market_catalog()
+    index = italy.parent.parent / "catalog" / "index.json"
+    data = json.loads(index.read_bytes())
+    if damage == "missing":
+        index.unlink()
+    elif damage == "invalid":
+        index.write_text("invalid", encoding="utf-8")
+    else:
+        if damage == "unsupported":
+            data["schemaVersion"] = 2
+        else:
+            data["retiredMarkets"] = [{"marketId": "IT", "cleanupState": "complete"}]
+        index.write_text(json.dumps(data), encoding="utf-8")
+    snapshot = _pair_snapshot(index)
+    uk_before = _pair_snapshot(uk)
+    with pytest.raises((OSError, ValueError), match="catalog"):
+        app.initialize_market_catalog()
+    assert app.load_market_baseline(Market.UK).source in {"load-error", "unsupported-schema"}
+    with pytest.raises((OSError, ValueError), match="catalog"):
+        app.save_market_baseline(Market.UK, ())
+    assert _pair_snapshot(index) == snapshot
+    assert _pair_snapshot(uk) == uk_before
+
+
+@pytest.mark.parametrize("raw", [b"invalid", b'{"schemaVersion":2}'])
+def test_f12_bad_f11_metadata_blocks_adoption(f11_legacy_root, raw):
+    from design_requirement_checker import application as app
+
+    _, _, italy, _, _ = f11_legacy_root
+    workspace = italy.parent.parent / "workspace.json"
+    workspace.parent.mkdir()
+    workspace.write_bytes(raw)
+    with pytest.raises(ValueError):
+        app.initialize_market_catalog()
+    assert not (workspace.parent / "catalog").exists()
+    assert workspace.read_bytes() == raw
+
+
+def test_f12_add_and_rename_keep_identity(f11_legacy_root):
+    from uuid import UUID
+
+    from design_requirement_checker import application as app
+
+    legacy, _, italy, _, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    app.initialize_market_catalog()
+    for invalid in ("  ", " 英国 "):
+        with pytest.raises(ValueError):
+            app.add_market(invalid)
+    created = app.add_market("  France  ")
+    fr = created.active_markets[-1]
+    assert fr.display_name == "France"
+    assert UUID(fr.market_id).version == 4
+    assert created.selected_market == "UK"
+    assert app.load_market_baseline(fr.market_id).source == "no-baseline"
+    assert not (italy.parent.parent / fr.market_id).exists()
+    with pytest.raises(ValueError):
+        app.add_market("fRaNcE")
+    copy = app.assign_legacy_baseline(app.inspect_legacy_baseline(), fr.market_id)
+    assert copy.status.value == "completed"
+    path = italy.parent.parent / fr.market_id / "baseline.json"
+    assert path.read_bytes() == raw
+    renamed = app.rename_market(fr.market_id, "French market")
+    assert renamed.active_markets[-1].market_id == fr.market_id
+    assert renamed.active_markets[-1].display_name == "French market"
+    assert renamed.selected_market == fr.market_id
+    assert renamed.legacy_assignment.destination_name == "France"
+    assert app.current_market_catalog() == app.initialize_market_catalog() == renamed
+    assert app.load_market_baseline(fr.market_id).baseline_id == "legacy-baseline"
+    assert path.read_bytes() == legacy.read_bytes() == raw
+
+
+def test_f12_adoption_recovers_an_installed_f11_intent(f11_legacy_root, monkeypatch):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+    from design_requirement_checker.domain import Market
+
+    legacy, _, italy, _, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    publish = store._publish_legacy_copy
+
+    def interrupt(*args):
+        publish(*args)
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_publish_legacy_copy", interrupt)
+        with pytest.raises(_SimulatedInterruption):
+            app.assign_legacy_baseline(app.inspect_legacy_baseline(), Market.IT)
+    intent_path = italy.parent.parent / "workspace.json"
+    intent = intent_path.read_bytes()
+    adopted = app.initialize_market_catalog()
+    assert adopted.selected_market == "UK"
+    assert adopted.legacy_assignment.status.value == "pending"
+    assert app.recover_legacy_assignment().status.value == "completed"
+    recovered = app.current_market_catalog()
+    assert recovered.selected_market == "IT"
+    assert recovered.legacy_assignment.destination_name == "意大利"
+    assert _pair_snapshot(italy) == (raw, None)
+    assert intent_path.read_bytes() == intent
+
+
+def test_f12_adoption_falls_back_from_unavailable_f11_preference(f11_legacy_root):
+    from design_requirement_checker import application as app
+
+    _, _, italy, _, _ = f11_legacy_root
+    workspace = italy.parent.parent / "workspace.json"
+    workspace.parent.mkdir()
+    original = b'{"schemaVersion":1,"selectedMarketId":"unavailable","legacyAssignment":null}'
+    workspace.write_bytes(original)
+    assert app.initialize_market_catalog().selected_market == "UK"
+    assert workspace.read_bytes() == original
+
+
+@pytest.fixture
+def f12_retirement(f11_legacy_root):
+    from design_requirement_checker import application as app
+    from design_requirement_checker.domain import Market
+
+    legacy, _, italy, uk, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    app.initialize_market_catalog()
+    assert app.assign_legacy_baseline(app.inspect_legacy_baseline(), Market.IT).status.value == (
+        "completed"
+    )
+    item = CheckItem("new-it", "GN-2", "New Italy", "Italy")
+    app.save_market_baseline(Market.IT, (item,))
+    app.save_market_baseline(Market.UK, ())
+    return legacy, italy, uk, item
+
+
+@pytest.mark.parametrize("phase", ["before-retirement", "after-retirement", "primary", "backup"])
+def test_f12_restartable_market_retirement(f12_retirement, monkeypatch, phase):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    legacy, italy, uk, _ = f12_retirement
+    original_catalog = app.current_market_catalog()
+    legacy_before, italy_before, uk_before = map(_pair_snapshot, (legacy, italy, uk))
+    confirmation = app.prepare_market_deletion("IT")
+    assert confirmation.target.display_name == "意大利"
+    assert confirmation.replacement.display_name == "英国"
+    assert confirmation.saved_item_count == 1
+    publish = store._rename_durably
+    remove = store._remove_retired_file
+
+    def fail_commit(source, destination, **kwargs):
+        if destination.name == "index.json":
+            raise OSError("before retirement")
+        publish(source, destination, **kwargs)
+
+    def interrupted_remove(path):
+        if phase == "after-retirement":
+            raise _SimulatedInterruption
+        remove(path)
+        if (phase == "primary" and path == italy) or (
+            phase == "backup" and path == italy.with_suffix(".json.bak")
+        ):
+            raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_remove_retired_file", interrupted_remove)
+        if phase == "before-retirement":
+            patch.setattr(store, "_rename_durably", fail_commit)
+            with pytest.raises(OSError, match="before retirement"):
+                app.delete_market(confirmation)
+            assert app.current_market_catalog() == original_catalog
+            assert _pair_snapshot(italy) == italy_before
+            return
+        with pytest.raises(_SimulatedInterruption):
+            app.delete_market(confirmation)
+    after_interruption = app.current_market_catalog()
+    assert after_interruption.selected_market == "UK"
+    assert [market.market_id for market in after_interruption.active_markets] == ["UK"]
+    assert after_interruption.retired_markets[0].cleanup_state == "pending"
+    assert (
+        _pair_snapshot(italy)
+        == {
+            "after-retirement": italy_before,
+            "primary": (None, italy_before[1]),
+            "backup": (None, None),
+        }[phase]
+    )
+    assert not app.load_market_baseline("IT").ok
+    with pytest.raises(ValueError, match="not active"):
+        app.save_market_baseline("IT", ())
+    resumed = app.retry_market_cleanup()
+    assert not resumed.cleanup_errors
+    assert resumed.catalog.retired_markets[0].cleanup_state == "complete"
+    assert app.retry_market_cleanup().catalog == resumed.catalog
+    assert _pair_snapshot(italy) == (None, None)
+    assert _pair_snapshot(legacy) == legacy_before
+    assert _pair_snapshot(uk) == uk_before
+    historical = app.recover_legacy_assignment()
+    assert historical.status.value == "completed"
+    assert historical.destination == "IT"
+    assert historical.destination_name == "意大利"
+    restored_name = app.add_market("意大利").active_markets[-1]
+    assert restored_name.market_id != "IT"
+    assert app.load_market_baseline(restored_name.market_id).source == "no-baseline"
+    assert (
+        app.assign_legacy_baseline(
+            app.inspect_legacy_baseline(), restored_name.market_id
+        ).status.value
+        == "conflict"
+    )
+
+
+def test_f12_retirement_cleanup_error_leaves_market_retired(f12_retirement, monkeypatch):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    _, italy, _, _ = f12_retirement
+    original = _pair_snapshot(italy)
+    confirmation = app.prepare_market_deletion("IT")
+
+    def fail_unlink(path):
+        raise PermissionError("controlled permission failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_remove_retired_file", fail_unlink)
+        deletion = app.delete_market(confirmation)
+        assert (
+            deletion.cleanup_errors
+            and "controlled permission failure" in deletion.cleanup_errors[0]
+        )
+        assert deletion.catalog.selected_market == "UK"
+        assert _pair_snapshot(italy) == original
+    assert not app.retry_market_cleanup().cleanup_errors
+    assert _pair_snapshot(italy) == (None, None)
+
+
+def test_f12_concurrent_save_invalidates_delete_confirmation(f12_retirement, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from threading import Event
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    _, italy, _, item = f12_retirement
+    confirmation = app.prepare_market_deletion("IT")
+    entered, release, attempted = Event(), Event(), Event()
+    phase_replace = store._phase_replace
+
+    def controlled_save(*args, phase):
+        if phase == 2:
+            entered.set()
+            assert release.wait(5)
+        phase_replace(*args, phase=phase)
+
+    def confirm():
+        attempted.set()
+        return app.delete_market(confirmation)
+
+    monkeypatch.setattr(store, "_phase_replace", controlled_save)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        saving = workers.submit(app.save_market_baseline, "IT", (replace(item, notes="edited"),))
+        try:
+            assert entered.wait(5)
+            deleting = workers.submit(confirm)
+            assert attempted.wait(5)
+        finally:
+            release.set()
+        assert saving.result(timeout=5)
+        with pytest.raises(ValueError, match="confirmation"):
+            deleting.result(timeout=5)
+    assert app.current_market_catalog().selected_market == "IT"
+    assert app.load_market_baseline("IT").items[0].notes == "edited"
+    assert all(content is not None for content in _pair_snapshot(italy))
+
+
+def test_f12_retirement_guards_current_draft_last_market_and_pending(f11_legacy_root, monkeypatch):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    legacy, _, _, _, raw = f11_legacy_root
+    app.initialize_market_catalog()
+    legacy.write_bytes(raw)
+    confirmation = app.prepare_market_deletion("UK")
+    with pytest.raises(ValueError, match="draft"):
+        app.delete_market(confirmation, has_pending_draft=True)
+
+    def interrupt(*args):
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_publish_legacy_copy", interrupt)
+        with pytest.raises(_SimulatedInterruption):
+            app.assign_legacy_baseline(app.inspect_legacy_baseline(), "UK")
+    with pytest.raises(ValueError, match="pending legacy"):
+        app.delete_market(confirmation)
+    with pytest.raises(ValueError, match="pending legacy"):
+        app.prepare_market_deletion("UK")
+    app.delete_market(app.prepare_market_deletion("IT"))
+    with pytest.raises(ValueError, match="last market"):
+        app.prepare_market_deletion("UK")
+    assert app.current_market_catalog().selected_market == "UK"
+
+
+def test_f12_cleanup_refuses_redirected_pair(f12_retirement, monkeypatch, tmp_path):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    _, italy, uk, _ = f12_retirement
+    confirmation = app.prepare_market_deletion("IT")
+    original = _pair_snapshot(uk)
+
+    def interrupt(*args):
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_remove_retired_file", interrupt)
+        with pytest.raises(_SimulatedInterruption):
+            app.delete_market(confirmation)
+    italy.parent.rename(tmp_path / "retained")
+    try:
+        italy.parent.symlink_to(uk.parent, target_is_directory=True)
+    except OSError:
+        pytest.skip("creating a directory symlink requires privileges on this host")
+    result = app.retry_market_cleanup()
+    assert result.cleanup_errors and "redirect" in result.cleanup_errors[0].lower()
+    assert result.catalog.retired_markets[0].cleanup_state == "pending"
+    assert _pair_snapshot(uk) == original
+    assert (tmp_path / "retained" / italy.name).is_file()
+
+
+def test_f12_uncertain_retirement_blocks_cleanup_until_synced(f12_retirement, monkeypatch):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    _, italy, _, _ = f12_retirement
+    confirmation = app.prepare_market_deletion("IT")
+    original = _pair_snapshot(italy)
+    rename = store._rename_durably
+    sync = store._sync_directory
+    fail_after_replace = False
+
+    def replace_then_fail(source, destination, *, replace_existing):
+        nonlocal fail_after_replace
+        if destination.name == "index.json":
+            fail_after_replace = True
+        rename(source, destination, replace_existing=replace_existing)
+        if fail_after_replace:
+            raise OSError("catalog sync unavailable")
+
+    def fail_sync(path):
+        if fail_after_replace and path.name == "catalog":
+            raise OSError("catalog sync unavailable")
+        sync(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_rename_durably", replace_then_fail)
+        patch.setattr(store, "_sync_directory", fail_sync)
+        with pytest.raises(OSError, match="catalog sync unavailable"):
+            app.delete_market(confirmation)
+        assert _pair_snapshot(italy) == original
+        with pytest.raises(ValueError, match="catalog sync unavailable"):
+            app.retry_market_cleanup()
+        with pytest.raises(ValueError, match="catalog sync unavailable"):
+            app.save_market_baseline("UK", ())
+        assert _pair_snapshot(italy) == original
+    result = app.retry_market_cleanup()
+    assert not result.cleanup_errors
+    assert result.catalog.selected_market == "UK"
+    assert _pair_snapshot(italy) == (None, None)
+
+
+def test_f11_concurrent_first_saves_share_the_market_baseline_identity(
+    f11_legacy_root, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    _, _, italy, uk, _ = f11_legacy_root
+    first, second = (
+        CheckItem("first", "GN-1", "First edit", "first"),
+        CheckItem("second", "GN-2", "Second edit", "second"),
+    )
+    first_publishing, release_first, second_attempting = Event(), Event(), Event()
+    replace_file = store._phase_replace
+
+    def held_first(*args, phase):
+        if phase == 2 and not first_publishing.is_set():
+            first_publishing.set()
+            assert release_first.wait(5)
+        replace_file(*args, phase=phase)
+
+    def second_save():
+        second_attempting.set()
+        return app.save_market_baseline("IT", (second,))
+
+    monkeypatch.setattr(store, "_phase_replace", held_first)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        saving_first = workers.submit(app.save_market_baseline, "IT", (first,))
+        try:
+            assert first_publishing.wait(5)
+            saving_second = workers.submit(second_save)
+            assert second_attempting.wait(5)
+        finally:
+            release_first.set()
+        first_id = saving_first.result(timeout=5)
+        assert saving_second.result(timeout=5) == first_id
+    assert app.load_market_baseline("IT").items == (second,)
+    archived = app.load_baseline_from(italy.with_suffix(".json.bak"))
+    assert archived.baseline_id == first_id
+    assert archived.items == (first,)
+    assert _pair_snapshot(uk) == (None, None)
+
+
+def test_f11_damaged_market_save_requires_same_files(f11_legacy_root):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    path = store.market_baseline_path(store.default_path(), "IT")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"damaged")
+    previous = app.load_market_baseline("IT")
+    assert previous.source == "load-error"
+    path.write_bytes(b"different damage")
+    with pytest.raises(app.MarketBaselineConflict):
+        app.save_market_baseline("IT", (), replace_damaged=True, expected=previous)
+    assert path.read_bytes() == b"different damage"
+    assert not path.with_suffix(".json.bak").exists()
+
+    current = app.load_market_baseline("IT")
+    assert app.save_market_baseline("IT", (), replace_damaged=True, expected=current)
+    assert app.load_market_baseline("IT").source == "primary"
+
+
+def _market_process_worker(connection, legacy, operation, payload, role):
+    import errno
+    import os
+    import sys
+    from contextlib import contextmanager
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    store.default_path = lambda: legacy
+    if role == "holder":
+        transaction = store.market_transaction
+
+        @contextmanager
+        def hold_transaction():
+            with transaction() as path:
+                connection.send("locked")
+                assert connection.poll(15), "Parent did not release the holder"
+                assert connection.recv() == "proceed"
+                if operation == "crash":
+                    os._exit(17)  # Leave the OS to release the lock, without context cleanup.
+                yield path
+
+        store.market_transaction = hold_transaction
+    else:
+        # Prove the independent process reaches the real OS lock while it is
+        # held. Only then announce contention and make the normal blocking call.
+        def probe(acquire):
+            try:
+                acquire()
+            except OSError as exc:
+                assert exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK), exc
+            else:
+                raise AssertionError("A second process acquired the held market lock")
+            connection.send("contended")
+
+        if sys.platform == "win32":
+            import msvcrt
+
+            locking = msvcrt.locking
+
+            def contend_windows(handle, mode, length):
+                assert mode == msvcrt.LK_LOCK
+                probe(lambda: locking(handle, msvcrt.LK_NBLCK, length))
+                locking(handle, mode, length)
+
+            msvcrt.locking = contend_windows
+        else:
+            import fcntl
+
+            flock = fcntl.flock
+
+            def contend_posix(handle, flags):
+                assert flags == fcntl.LOCK_EX
+                probe(lambda: flock(handle, flags | fcntl.LOCK_NB))
+                flock(handle, flags)
+
+            fcntl.flock = contend_posix
+
+    try:
+        if operation == "save":
+            result = app.save_market_baseline("IT", payload)
+        elif operation == "save-draft":
+            items, expected = payload
+            result = app.save_market_baseline("IT", items, expected=expected)
+        elif operation == "delete":
+            result = app.delete_market(payload)
+        else:
+            result = app.current_market_catalog()
+    except ValueError as exc:
+        connection.send(("rejected", str(exc)))
+    else:
+        connection.send(("ok", result))
+    finally:
+        connection.close()
+
+
+@pytest.fixture
+def market_process():
+    import multiprocessing
+    from contextlib import contextmanager
+
+    # Spawn on all platforms to exercise independent interpreters and locks.
+    context = multiprocessing.get_context("spawn")
+
+    @contextmanager
+    def start(legacy, operation, payload=None, *, role):
+        parent, child = context.Pipe()
+        process = context.Process(
+            target=_market_process_worker,
+            args=(child, legacy, operation, payload, role),
+        )
+        try:
+            process.start()
+            child.close()
+            yield process, parent
+        finally:
+            parent.close()
+            child.close()
+            if process.pid is not None:
+                if process.is_alive():
+                    process.kill()
+                process.join(5)
+                assert not process.is_alive()
+                process.close()
+
+    return start
+
+
+def _market_process_receive(connection):
+    assert connection.poll(15), "Timed out waiting for market process"
+    return connection.recv()
+
+
+@pytest.mark.parametrize("race", ["save-first", "retire-first", "holder-exits"])
+def test_f12_market_lock_across_processes(f12_retirement, market_process, race):
+    from dataclasses import replace
+
+    from design_requirement_checker import application as app
+
+    legacy, italy, uk, item = f12_retirement
+    before = _pair_snapshot(italy)
+    unrelated = _pair_snapshot(uk), legacy.read_bytes()
+    catalog = app.current_market_catalog()
+    confirmation = app.prepare_market_deletion("IT")
+    loaded = app.load_market_baseline("IT")
+    edited = (replace(item, notes="saved in another process"),)
+    if race == "save-first":
+        holder_args = "save", edited
+        contender_args = "delete", confirmation
+    elif race == "retire-first":
+        holder_args = "delete", confirmation
+        contender_args = "save-draft", (edited, loaded)
+    else:
+        holder_args = "crash", None
+        contender_args = "read", None
+
+    with market_process(legacy, *holder_args, role="holder") as (holder, holder_pipe):
+        assert _market_process_receive(holder_pipe) == "locked"
+        with market_process(legacy, *contender_args, role="contender") as (contender, pipe):
+            assert _market_process_receive(pipe) == "contended"
+            holder_pipe.send("proceed")
+            if race != "holder-exits":
+                status, result = _market_process_receive(holder_pipe)
+                assert status == "ok", result
+            holder.join(15)
+            assert holder.exitcode == (17 if race == "holder-exits" else 0)
+            status, outcome = _market_process_receive(pipe)
+            contender.join(15)
+            assert contender.exitcode == 0
+
+    if race == "save-first":
+        assert status == "rejected" and "fresh confirmation" in outcome
+        assert app.current_market_catalog() == catalog
+        assert app.load_market_baseline("IT").items == edited
+        primary, backup = _pair_snapshot(italy)
+        assert primary != before[0] and backup == before[0]
+    elif race == "retire-first":
+        assert status == "rejected" and "Market is not active: IT" in outcome
+        assert result.cleanup_errors == ()
+        reopened = app.current_market_catalog()
+        assert reopened.selected_market == "UK"
+        assert [entry.market_id for entry in reopened.active_markets] == ["UK"]
+        assert [(entry.market_id, entry.cleanup_state) for entry in reopened.retired_markets] == [
+            ("IT", "complete")
+        ]
+        assert _pair_snapshot(italy) == (None, None)
+    else:
+        assert status == "ok" and outcome == catalog
+        assert app.current_market_catalog() == catalog
+        assert _pair_snapshot(italy) == before
+
+    assert (_pair_snapshot(uk), legacy.read_bytes()) == unrelated

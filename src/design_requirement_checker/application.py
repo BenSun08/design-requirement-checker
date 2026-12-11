@@ -8,10 +8,27 @@ review workspace are coordinated here as well (docs/plan.md, docs/spec.md).
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
+from uuid import uuid4
 
+from design_requirement_checker import baseline_store
+from design_requirement_checker.baseline_store import (
+    LegacyAssignmentResult as LegacyAssignmentResult,
+)
+from design_requirement_checker.baseline_store import (
+    LegacyAssignmentStatus as LegacyAssignmentStatus,
+)
+from design_requirement_checker.baseline_store import (
+    LegacyInspection as LegacyInspection,
+)
+from design_requirement_checker.baseline_store import MarketCatalog as MarketCatalog
+from design_requirement_checker.baseline_store import (
+    MarketCatalogCommitUnknown as MarketCatalogCommitUnknown,
+)
+from design_requirement_checker.baseline_store import MarketCleanupResult as MarketCleanupResult
+from design_requirement_checker.baseline_store import MarketDeletion as MarketDeletion
 from design_requirement_checker.docx_adapter import DocxReadError, read_document
 from design_requirement_checker.domain import (
     CheckItem,
@@ -288,10 +305,15 @@ class BaselineLoadResult:
     baseline_id: str | None
     source: str  # stable token from BaselineLoadSource
     error: str | None  # None when load succeeded
+    damaged_files: baseline_store.BaselineFilePair | None = None
 
     @property
     def ok(self) -> bool:
         return self.error is None
+
+    @property
+    def snapshot_unconfirmed(self) -> bool:
+        return self.source in ("backup", "load-error") and self.damaged_files is None
 
 
 def load_baseline_from(path: Path) -> BaselineLoadResult:
@@ -364,3 +386,184 @@ def save_baseline_to(
 
     save_baseline(Path(path), items, baseline_id)
     return validation
+
+
+def _load_market_snapshot(path: Path) -> BaselineLoadResult:
+    loaded = load_baseline_from(path)
+    # When the primary is valid, a backup rotation alone does not change
+    # the loaded baseline. A recovery save also depends on the damaged pair.
+    if loaded.source in ("backup", "load-error"):
+        try:
+            pair = baseline_store.observe_baseline_pair(path)
+        except (OSError, ValueError):
+            if loaded.source != "backup":
+                raise
+            # The backup is usable for review even when the pair cannot be
+            # confirmed for saving.
+            return loaded
+        return replace(loaded, damaged_files=pair)
+    return loaded
+
+
+class MarketBaselineConflict(ValueError):
+    """The loaded baseline no longer matches the current market baseline."""
+
+
+class MarketBaselineSnapshotUnconfirmed(ValueError):
+    """The loaded or current baseline could not be confirmed for saving."""
+
+
+def load_market_baseline(market: str) -> BaselineLoadResult:
+    try:
+        with baseline_store.market_transaction() as legacy_path:
+            workspace = (
+                baseline_store.read_market_catalog(legacy_path) or baseline_store.MarketWorkspace()
+            )
+            path = baseline_store.managed_market_path(legacy_path, workspace, market)
+            return _load_market_snapshot(path)
+    except baseline_store.UnsupportedBaselineSchemaError as exc:
+        return BaselineLoadResult(None, None, "unsupported-schema", str(exc))
+    except (OSError, ValueError) as exc:
+        return BaselineLoadResult(None, None, "load-error", str(exc))
+
+
+def save_market_baseline(
+    market: str,
+    items: Sequence[CheckItem],
+    *,
+    replace_damaged: bool = False,
+    expected: BaselineLoadResult | None = None,
+) -> str:
+    """Save to a market. Pass the loaded snapshot when saving an editor draft."""
+    with baseline_store.market_transaction() as legacy_path:
+        workspace = baseline_store.load_market_workspace(legacy_path)
+        path = baseline_store.managed_market_path(legacy_path, workspace, market)
+        if expected is not None:
+            if expected.snapshot_unconfirmed:
+                raise MarketBaselineSnapshotUnconfirmed(market)
+            current = _load_market_snapshot(path)
+            if current.snapshot_unconfirmed:
+                raise MarketBaselineSnapshotUnconfirmed(market)
+            if current != expected:
+                raise MarketBaselineConflict(market)
+        if (
+            workspace.legacy_assignment is not None
+            and workspace.legacy_assignment.destination == market
+        ):
+            result = baseline_store.recover_legacy_copy(legacy_path, workspace)
+            if result.status is LegacyAssignmentStatus.CONFLICT:
+                raise ValueError(result.detail)
+        try:
+            _, existing_id, _ = baseline_store.load_baseline(path)
+        except baseline_store.UnsupportedBaselineSchemaError:
+            raise
+        except ValueError:
+            if not replace_damaged:
+                raise
+            existing_id = ""
+        baseline_id = existing_id or str(uuid4())
+        save_baseline_to(path, items, baseline_id)
+        return baseline_id
+
+
+def selected_market() -> str:
+    with baseline_store.market_transaction() as legacy_path:
+        return baseline_store.load_market_workspace(legacy_path).selected_market
+
+
+def select_market(market: str) -> None:
+    with baseline_store.market_transaction() as legacy_path:
+        workspace = baseline_store.load_market_workspace(legacy_path)
+        baseline_store.managed_market_path(legacy_path, workspace, market)
+        if isinstance(workspace, MarketCatalog):
+            baseline_store.commit_market_catalog(
+                legacy_path, workspace, replace(workspace, selected_market=market)
+            )
+        else:
+            baseline_store.save_market_workspace(
+                legacy_path, replace(workspace, selected_market=market)
+            )
+
+
+def inspect_legacy_baseline() -> LegacyInspection:
+    try:
+        with baseline_store.market_transaction() as legacy_path:
+            return baseline_store.read_legacy_candidate(legacy_path)[0]
+    except (OSError, ValueError) as exc:
+        return LegacyInspection("load-error", error=str(exc))
+
+
+def assign_legacy_baseline(candidate: LegacyInspection, destination: str) -> LegacyAssignmentResult:
+    try:
+        with baseline_store.market_transaction() as legacy_path:
+            return baseline_store.assign_legacy_copy(legacy_path, candidate, destination)
+    except (OSError, ValueError) as exc:
+        return LegacyAssignmentResult(
+            LegacyAssignmentStatus.ERROR, destination, candidate, str(exc)
+        )
+
+
+def recover_legacy_assignment() -> LegacyAssignmentResult:
+    try:
+        with baseline_store.market_transaction() as legacy_path:
+            workspace = baseline_store.load_market_workspace(legacy_path)
+            return baseline_store.recover_legacy_copy(legacy_path, workspace)
+    except (OSError, ValueError) as exc:
+        return LegacyAssignmentResult(LegacyAssignmentStatus.ERROR, detail=str(exc))
+
+
+def initialize_market_catalog() -> MarketCatalog:
+    with baseline_store.market_transaction() as legacy_path:
+        return baseline_store.adopt_market_catalog(legacy_path)
+
+
+def current_market_catalog() -> MarketCatalog:
+    with baseline_store.market_transaction() as legacy_path:
+        return baseline_store.require_market_catalog(legacy_path)
+
+
+def add_market(display_name: str) -> MarketCatalog:
+    with baseline_store.market_transaction() as legacy_path:
+        return baseline_store.update_catalog_market(legacy_path, display_name)
+
+
+def rename_market(market_id: str, display_name: str) -> MarketCatalog:
+    with baseline_store.market_transaction() as legacy_path:
+        return baseline_store.update_catalog_market(legacy_path, display_name, market_id=market_id)
+
+
+def prepare_market_deletion(
+    market_id: str, *, has_pending_draft: bool = False, current_market_id: str | None = None
+) -> MarketDeletion:
+    with baseline_store.market_transaction() as legacy_path:
+        catalog = baseline_store.require_market_catalog(legacy_path)
+        return baseline_store.prepare_deletion(
+            legacy_path,
+            catalog,
+            market_id,
+            has_pending_draft=has_pending_draft,
+            current_market_id=current_market_id,
+        )
+
+
+def delete_market(
+    confirmation: MarketDeletion,
+    *,
+    has_pending_draft: bool = False,
+    current_market_id: str | None = None,
+) -> MarketCleanupResult:
+    with baseline_store.market_transaction() as legacy_path:
+        catalog = baseline_store.require_market_catalog(legacy_path)
+        return baseline_store.retire_market(
+            legacy_path,
+            catalog,
+            confirmation,
+            has_pending_draft=has_pending_draft,
+            current_market_id=current_market_id,
+        )
+
+
+def retry_market_cleanup() -> MarketCleanupResult:
+    with baseline_store.market_transaction() as legacy_path:
+        catalog = baseline_store.require_market_catalog(legacy_path)
+        return baseline_store.clean_retired_markets(legacy_path, catalog)
