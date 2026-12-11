@@ -95,6 +95,7 @@ class _VerificationScope:
     market: str | None
     document_id: str
     enabled_items: tuple[CheckItem, ...]
+    saved_baseline: BaselineLoadResult | None
     rule_revision: str
 
 
@@ -412,6 +413,7 @@ class MainWindow(QMainWindow):
         self._check_items: tuple[CheckItem, ...] = tuple(check_items)
         self._baseline_id: str = baseline_id
         self._market_baseline = market_baseline
+        self._market_reload_required = False
         self._market = market
         self._market_names: dict[str, str] = (
             {entry.market_id: entry.display_name for entry in catalog.active_markets}
@@ -1055,6 +1057,7 @@ class MainWindow(QMainWindow):
     def _activate_market(self, market: str) -> None:
         loaded = application.load_market_baseline(market)
         self._market_baseline = loaded
+        self._market_reload_required = False
         if self._retired_draft:
             retired = self._current_market_id()
             with QSignalBlocker(self._market_selector):
@@ -1091,6 +1094,7 @@ class MainWindow(QMainWindow):
                 "请先记录需要保留的内容，再切换市场并选择放弃更改。",
             )
             self._retired_draft = True
+            self._invalidate_verification()
         else:
             self._retired_draft = False
         self._market_names = names
@@ -1106,6 +1110,7 @@ class MainWindow(QMainWindow):
             self._restore_market_selector()
             self._management_page.set_market_name(self._market_names[self._current_market_id()])
             self._empty_caption.setText(self._empty_state_caption())
+            self._confirm_verification_baseline()
         assignment = catalog.legacy_assignment
         if assignment is not None and assignment.status is LegacyAssignmentStatus.COMPLETED:
             self.show_legacy_assignment(assignment)
@@ -1976,6 +1981,10 @@ class MainWindow(QMainWindow):
             self._document is not None
             and self._state in (UiState.READY, UiState.COMPLETED, UiState.CANCELLED, UiState.FAILED)
             and not self._has_pending_draft()
+            and not self._retired_draft
+            and not self._market_unavailable
+            and not self._market_reload_required
+            and (self._market is None or self._market_baseline is not None)
             and any(item.enabled for item in self._check_items)
         )
 
@@ -1990,7 +1999,11 @@ class MainWindow(QMainWindow):
             return
         items = [f"{item.code} · {item.name}" for item in self._check_items if item.enabled]
         heading = f"本次核查范围 · {self._market_names[self._market]}市场 · {len(items)} 项"
-        if self._has_pending_draft():
+        if self._retired_draft:
+            items = ["当前市场已移除。请保留所需草稿内容，然后切换到可用市场。"]
+        elif self._market_reload_required:
+            items = ["当前市场的已保存基准发生变化。请重新加载市场后再核查。"]
+        elif self._has_pending_draft():
             items.insert(0, "当前市场有未保存的更改，请保存后再核查。")
         elif not items:
             items.append("当前市场没有启用的检查项。")
@@ -2127,7 +2140,7 @@ class MainWindow(QMainWindow):
     # --- background verification -------------------------------------------
 
     def _on_run_clicked(self) -> None:
-        if not self._can_run():
+        if not self._can_run() or not self._confirm_verification_baseline():
             return
         assert self._document is not None
         generation = self.start_verification()
@@ -2245,6 +2258,7 @@ class MainWindow(QMainWindow):
                     expected=self._market_baseline,
                 )
                 self._market_baseline = BaselineLoadResult(new_items, baseline_id, "primary", None)
+                self._market_reload_required = False
             else:
                 baseline_id = self._baseline_id or uuid.uuid4().hex
                 save_baseline_to(default_path(), new_items, baseline_id)
@@ -2345,6 +2359,23 @@ class MainWindow(QMainWindow):
         self._show_evidence_hits = False
         self._detail_view.clear()
 
+    def _confirm_verification_baseline(self) -> bool:
+        if self._retired_draft or self._market_unavailable or self._market_reload_required:
+            return False
+        if self._market is None:
+            return True
+        saved = self._market_baseline
+        if saved is None:
+            return False
+        if application.load_market_baseline(self._market) == saved:
+            return True
+        self._market_reload_required = True
+        self._invalidate_verification()
+        self._set_doc_state("市场基准已变更 · 需要重新加载")
+        self.statusBar().showMessage("请重新加载当前市场的已保存基准")
+        self._update_actions()
+        return False
+
     def _snapshot_verification_scope(
         self, document: Document, generation: int
     ) -> _VerificationScope:
@@ -2353,6 +2384,7 @@ class MainWindow(QMainWindow):
             self._market,
             document.document_id,
             tuple(item for item in self._check_items if item.enabled),
+            self._market_baseline,
             RULE_REVISION,
         )
 
@@ -2385,6 +2417,8 @@ class MainWindow(QMainWindow):
         if cancel_requested or outcome.state is VerificationState.CANCELLED:
             self.cancel_verification()
         elif outcome.state is VerificationState.COMPLETED:
+            if not self._confirm_verification_baseline():
+                return False
             self.complete_verification(generation, outcome.results)
         else:  # VerificationState.FAILED
             self.fail_verification("verification failed")

@@ -3876,3 +3876,84 @@ def test_review_failed_reimport_clears_old_results_and_query(
     window._filter_buttons["仅异常"].click()
     assert window._result_list.count() == 0
     assert "无法读取所选文件" in window._detail_view.toPlainText()
+
+
+def test_review_restoring_retired_draft_does_not_enable_verification(f12_window, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application as app
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    document = _document(_block("body:p0", "功能"))
+    window.set_document(document)
+    window._nav_tabs.setCurrentIndex(1)
+    page = window._management_page
+    _market_action(page, "禁用").click()
+    assert window._has_pending_draft()
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: None)
+    window.apply_market_catalog(app.delete_market(app.prepare_market_deletion("UK")).catalog)
+    _market_action(page, "启用").click()
+    assert not window._has_pending_draft()
+    assert window._document is document
+    assert window._current_market_id() == "UK"
+    assert not window._run_button.isEnabled()
+    window._on_run_clicked()
+    assert window._thread is None
+
+
+@pytest.mark.parametrize("refresh_first", [True, False])
+def test_review_new_run_rechecks_baseline_changed_by_another_instance(f12_window, refresh_first):
+    from dataclasses import replace
+
+    from design_requirement_checker import application as app
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    document = _document(_block("body:p0", "功能"))
+    window.set_document(document)
+    assert window._run_button.isEnabled()
+    app.save_market_baseline("UK", (replace(window._check_items[0], enabled=False),))
+    if refresh_first:
+        window.apply_market_catalog(app.current_market_catalog())
+        assert not window._run_button.isEnabled()
+    window._on_run_clicked()
+    assert window._thread is None
+    assert not window._run_button.isEnabled()
+    assert "重新加载" in window._scope_label.text()
+    assert window._document is document and window.results == ()
+
+
+def test_review_verification_publication_rechecks_saved_market_snapshot(
+    qapp, f12_window, monkeypatch
+):
+    from dataclasses import replace
+
+    from design_requirement_checker import application as app
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    document = _document(_block("body:p0", "功能"))
+    window.set_document(document)
+    entered = threading.Event()
+    release = threading.Event()
+    real_verify = app.verify_document
+
+    def held_verification(*args, **kwargs):
+        outcome = real_verify(*args, **kwargs)
+        entered.set()
+        assert release.wait(5)
+        return outcome
+
+    monkeypatch.setattr(app, "verify_document", held_verification)
+    window._run_button.click()
+    try:
+        assert entered.wait(5)
+        app.save_market_baseline("UK", (replace(window._check_items[0], enabled=False),))
+    finally:
+        release.set()
+    assert _process_until(qapp, lambda: not window._active_threads)
+    assert window._document is document
+    assert not window._run_button.isEnabled()
+    assert window.results == ()
+    assert "重新加载" in window._scope_label.text()

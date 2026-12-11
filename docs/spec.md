@@ -438,8 +438,13 @@ the checklist. Both controller families use the same entry point.
   the import view and update its market and count.
 - If a catalog refresh reveals that another instance retired the current
   market, keep any unsaved draft attached to its original ID in memory.
-  Mark the selection as retired and refuse saves. Switching away requires
-  explicit discard while the draft is dirty.
+  Mark the selection as retired and block save and verification. Restoring
+  the draft to its original values does not reactivate the retired market.
+  Switching away requires explicit discard while the draft is dirty.
+- Check the saved market snapshot at verification dispatch and before result
+  publication. Catalog refresh also detects a changed snapshot. Invalidate
+  the run, retain the imported document and draft, and require reloading
+  the market before another run.
 - Before saving, compare the loaded baseline with the current market
   baseline under the market transaction lock. If the saved baseline has
   changed, refuse to overwrite it and retain the draft. To resume editing
