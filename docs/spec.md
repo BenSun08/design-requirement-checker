@@ -237,9 +237,11 @@ end of a reconstructed paragraph. Identity and requirement spans cannot
 cross the omission. A forward requirement span truncated by an omission
 before its delimiter cannot establish a description comparison. Table
 coordinates retain excluded revision positions when numbering subsequent
-rows. Header and footer variants containing only
-block content controls are also excluded and reported. Only GN description
-comparison combines paragraphs within a reliably identified cell.
+rows. Tracked run, paragraph and table property changes also produce a
+coverage warning. Extraction reads the current properties and keeps prior
+property snapshots outside the checked scope. Header and footer variants
+containing only block content controls are also excluded and reported. Only GN
+description comparison combines paragraphs within a reliably identified cell.
 
 ## 8. Review workspace UX
 

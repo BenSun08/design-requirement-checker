@@ -285,7 +285,7 @@ def _block_id(
 
 def _detect_paragraph_exclusions(p_el: Any, warnings: list[str]) -> None:
     """Warn about paragraph content that stays outside the supported scope."""
-    if any(p_el.findall(f".//{tag}") for tag in _REVISION_TAGS):
+    if next(p_el.iter(*_REVISION_TAGS, qn("w:rPrChange"), qn("w:pPrChange")), None) is not None:
         warnings.append("tracked-revisions-unsupported")
     if p_el.findall(f".//{qn('w:txbxContent')}"):
         warnings.append("textbox-content-excluded")
@@ -386,6 +386,8 @@ def _collect_table(
     supported scope like body/cell-level content controls and must raise the
     same explicit warning — their text never vanishes silently.
     """
+    if table._tbl.find(f"{qn('w:tblPr')}/{qn('w:tblPrChange')}") is not None:
+        warnings.append("tracked-revisions-unsupported")
     row_index = 0
     for tbl_child in table._tbl:
         if tbl_child.tag == qn("w:sdt"):

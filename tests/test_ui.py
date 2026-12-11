@@ -2236,6 +2236,27 @@ class TestWindowDisplay:
         assert "header-content-not-checked" in window._warnings_label.text()
         window.close()
 
+    @pytest.mark.parametrize("revision", ["rPrChange", "pPrChange", "tblPrChange"])
+    def test_format_revision_is_limited_and_visible(self, qapp, tmp_path, revision) -> None:
+        path = fixtures.build_review_format_revision(tmp_path / "properties.docx", revision)
+        original = path.read_bytes()
+        document = import_document(path)
+        assert isinstance(document, Document)
+        assert document.coverage is Coverage.LIMITED
+        assert document.warnings == ("tracked-revisions-unsupported",)
+        assert document.limited_table_indices == ({0} if revision == "tblPrChange" else set())
+        assert [(b.text, b.block_id) for b in document.blocks] == [
+            ("可见正文", "body:p0"),
+            ("可见表格", "t0r0c0:table-cell:p0"),
+        ]
+        assert all(run.effective_strike is False for block in document.blocks for run in block.runs)
+        window = MainWindow()
+        window.show_import_outcome(document)
+        assert not window._warnings_label.isHidden()
+        assert "tracked-revisions-unsupported" in window._warnings_label.text()
+        window.close()
+        assert path.read_bytes() == original
+
     def test_failure_outcome_shows_explicit_error(self, qapp) -> None:
         window = MainWindow()
         failure = ImportFailure(

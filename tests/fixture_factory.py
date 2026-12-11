@@ -535,6 +535,30 @@ def build_malformed(path: Path) -> Path:
     return path
 
 
+def build_review_format_revision(path: Path, revision: str) -> Path:
+    """Attach a prior property snapshot without changing the current visible text."""
+    doc = Document()
+    paragraph = doc.add_paragraph("可见正文")
+    table = doc.add_table(rows=1, cols=1)
+    table.cell(0, 0).text = "可见表格"
+    if revision == "rPrChange":
+        properties = paragraph.runs[0]._r.get_or_add_rPr()
+        old_properties = "<w:rPr><w:strike/></w:rPr>"
+    elif revision == "pPrChange":
+        properties = paragraph._p.get_or_add_pPr()
+        old_properties = '<w:pPr><w:jc w:val="right"/></w:pPr>'
+    elif revision == "tblPrChange":
+        properties = table._tbl.tblPr
+        old_properties = '<w:tblPr><w:tblW w:w="5000" w:type="pct"/></w:tblPr>'
+    else:
+        raise ValueError(revision)
+    properties.append(
+        _raw(f'<w:{revision} {NSDECL} w:id="1" w:author="Fixture">{old_properties}</w:{revision}>')
+    )
+    doc.save(path)
+    return path
+
+
 def build_review_revision(path: Path, revision: str, placement: str) -> Path:
     """Revision markup has no python-docx authoring API."""
     doc = Document()
