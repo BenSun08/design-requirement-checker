@@ -175,10 +175,13 @@ def compare_case(
 
 def _checker_provenance() -> dict[str, Any]:
     module = Path(application.__file__).resolve()
+    # Inherited Git settings can redirect discovery, the index and the object database.
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
 
     def git(*args: str) -> str:
         return subprocess.run(
             ["git", "-C", str(module.parent), *args],
+            env=env,
             capture_output=True,
             text=True,
             check=True,
@@ -189,9 +192,12 @@ def _checker_provenance() -> dict[str, Any]:
     try:
         # An installed wheel can sit inside another checkout's virtualenv.
         # Only use Git when the package source itself is tracked there.
-        git("ls-files", "--error-unmatch", "--", module.name)
-        commit = git("rev-parse", "HEAD") or "unknown"
-        dirty = bool(git("status", "--porcelain", "--untracked-files=normal"))
+        root = Path(git("rev-parse", "--show-toplevel")).resolve()
+        if module == root / "src/design_requirement_checker/application.py":
+            git("ls-files", "--error-unmatch", "--", module.name)
+            head = git("rev-parse", "--verify", "HEAD")
+            dirty = bool(git("status", "--porcelain", "--untracked-files=normal"))
+            commit = head
     except (OSError, subprocess.SubprocessError):
         pass
     return {

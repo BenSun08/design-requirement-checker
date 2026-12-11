@@ -472,8 +472,13 @@ def test_review_same_id_label_for_other_docx_rejected(corpus):
         run_validation(corpus)
 
 
-def test_review_metadata_uses_loaded_repo_and_actual_input_bytes(corpus, monkeypatch, tmp_path):
-    import subprocess
+@pytest.mark.parametrize(
+    ("override_repository", "installed"), [(False, False), (True, False), (True, True)]
+)
+def test_review_metadata_uses_loaded_repo_and_actual_input_bytes(
+    corpus, tmp_path, override_repository, installed
+):
+    import os
 
     from design_requirement_checker import application
 
@@ -484,6 +489,8 @@ def test_review_metadata_uses_loaded_repo_and_actual_input_bytes(corpus, monkeyp
     elsewhere = tmp_path / "unrelated"
     elsewhere.mkdir()
     subprocess.run(["git", "init", "-q", elsewhere], check=True)
+    (elsewhere / "application.py").write_text("# unrelated module\n", encoding="utf-8")
+    subprocess.run(["git", "-C", elsewhere, "add", "application.py"], check=True)
     subprocess.run(
         [
             "git",
@@ -501,16 +508,39 @@ def test_review_metadata_uses_loaded_repo_and_actual_input_bytes(corpus, monkeyp
         ],
         check=True,
     )
-    monkeypatch.chdir(elsewhere)
+    if installed:
+        import shutil
+
+        # An installed module can sit under another tracked checkout.
+        package = elsewhere / "site-packages" / checker_dir.name
+        shutil.copytree(checker_dir, package, ignore=shutil.ignore_patterns("__pycache__"))
+    else:
+        package = checker_dir
+    env = dict(os.environ, PYTHONPATH=str(package.parent))
+    if override_repository:
+        env.update(GIT_DIR=str(elsewhere / ".git"), GIT_WORK_TREE=str(elsewhere))
     baseline = corpus.parent / "corpus" / "baseline.json"
     backup = baseline.with_suffix(".json.bak")
     baseline.rename(backup)
     baseline.write_bytes(b"{damaged")
-    result = run_validation(corpus)
+    output = tmp_path / "report.json"
+    script = Path(__file__).resolve().parents[1] / "scripts/run_historical_validation.py"
+    subprocess.run(
+        [sys.executable, script, corpus, "--out", output], cwd=elsewhere, env=env, check=True
+    )
+    result = json.loads(output.read_bytes())
     metadata = result["metadata"]
-    assert metadata["gitCommit"] == checker_head
-    assert isinstance(metadata["gitWorktreeDirty"], bool)
-    assert metadata["checkerModule"] == str(Path(application.__file__).resolve())
+    assert metadata["manifestSha256"] == hashlib.sha256(corpus.read_bytes()).hexdigest()
+    assert metadata["gitCommit"] == ("unknown" if installed else checker_head)
+    if installed:
+        assert metadata["gitWorktreeDirty"] is None
+    else:
+        assert isinstance(metadata["gitWorktreeDirty"], bool)
+    assert metadata["checkerModule"] == str(package / "application.py")
+    assert (
+        metadata["checkerSourceSha256"]["application.py"]
+        == hashlib.sha256((package / "application.py").read_bytes()).hexdigest()
+    )
     assert metadata["baselineSource"] == {
         "role": "backup",
         "path": "corpus/baseline.json.bak",
