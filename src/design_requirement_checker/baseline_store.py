@@ -1045,6 +1045,25 @@ def _clean_retired_pair(legacy_path: Path, market: str) -> None:
         _sync_directory(primary.parent)
 
 
+def market_cleanup_pending(legacy_path: Path, catalog: MarketCatalog) -> bool:
+    if any(entry.cleanup_state == "pending" for entry in catalog.retired_markets):
+        return True
+    receipt = catalog.legacy_assignment
+    if receipt is None or receipt.status is not LegacyAssignmentStatus.COMPLETED:
+        return False
+    assert receipt.destination is not None
+    stage = _staged_legacy_path(market_baseline_path(legacy_path, receipt.destination))
+    try:
+        if not _redirected(stage.parent):
+            stage.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        # The explicit retry reports the access failure and keeps the receipt.
+        return True
+    return True
+
+
 def clean_retired_markets(legacy_path: Path, catalog: MarketCatalog) -> MarketCleanupResult:
     retired = list(catalog.retired_markets)
     errors: list[str] = []

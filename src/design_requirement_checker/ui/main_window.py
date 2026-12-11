@@ -1185,7 +1185,7 @@ class MainWindow(QMainWindow):
     @application.market_access_without_wait()
     def _open_market_management(self) -> None:
         try:
-            catalog = application.current_market_catalog()
+            catalog, cleanup_pending = application.inspect_market_cleanup()
         except application.MarketLockBusy:
             QMessageBox.critical(self, "市场存储正被使用", "市场存储正被使用，请稍后重试。")
             return
@@ -1195,13 +1195,21 @@ class MainWindow(QMainWindow):
         self.apply_market_catalog(catalog)
         dialog = MarketDialog(
             catalog,
+            cleanup_pending,
             self._current_market_id,
             lambda: len(self._management_page.current_items()),
             self._has_pending_draft,
             self.apply_market_catalog,
             self,
         )
+        dialog.cleanup_reported.connect(self._on_cleanup_reported)
         dialog.exec()
+
+    def _on_cleanup_reported(self, errors: tuple[str, ...]) -> None:
+        if errors:
+            self.show_market_cleanup_pending(errors)
+        else:
+            self.statusBar().showMessage("已完成市场文件清理。")
 
     def show_legacy_assignment(self, result: LegacyAssignmentResult) -> None:
         self._legacy_available = False
@@ -1290,6 +1298,15 @@ class MainWindow(QMainWindow):
         if result.status is LegacyAssignmentStatus.COMPLETED:
             self._activate_market(destination)
             self.show_legacy_assignment(result)
+            if not self._catalog_enabled:
+                return
+            try:
+                _, pending = application.inspect_market_cleanup()
+            except (OSError, ValueError, application.MarketLockBusy):
+                self.statusBar().showMessage("请在市场管理中核对文件清理状态。")
+            else:
+                if pending:
+                    self.statusBar().showMessage("市场文件清理待重试，请打开市场管理。")
         else:
             QMessageBox.critical(self, "旧版基准归属失败", result.detail or "无法完成归属")
             self.show_legacy_assignment(application.recover_legacy_assignment())

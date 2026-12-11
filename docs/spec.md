@@ -607,7 +607,9 @@ its saved checklist.
   the visible change after the market catalog commits. A failure before
   commit retains the selection, checklist state and dialog input for
   retry. A file cleanup failure after deletion commits leaves the market
-  removed and reports cleanup pending for retry.
+  removed and reports cleanup pending for retry. Market management also
+  shows a retry action when a completed legacy assignment's staging copy
+  remains, including after its retired destination's file pair is gone.
 - If adding, renaming or switching markets encounters a catalog write
   error, check the previous and intended states against the catalog
   within the same transaction. Apply the change if the intended state

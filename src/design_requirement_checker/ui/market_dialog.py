@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -24,9 +24,12 @@ from design_requirement_checker.ui import style
 
 
 class MarketDialog(QDialog):
+    cleanup_reported = Signal(tuple)
+
     def __init__(
         self,
         catalog: MarketCatalog,
+        cleanup_pending: bool,
         current_market: Callable[[], str],
         current_count: Callable[[], int],
         has_pending_draft: Callable[[], bool],
@@ -37,6 +40,7 @@ class MarketDialog(QDialog):
         self.setWindowTitle("市场管理")
         self.resize(580, 400)
         self._catalog = catalog
+        self._cleanup_pending = cleanup_pending
         self._current_market = current_market
         self._current_count = current_count
         self._has_pending_draft = has_pending_draft
@@ -100,8 +104,8 @@ class MarketDialog(QDialog):
         actions.addWidget(close)
         layout.addLayout(actions)
         self._refresh_catalog(current_market())
-        if any(entry.cleanup_state == "pending" for entry in catalog.retired_markets):
-            self._market_feedback.setText("已退役市场的文件清理待重试。")
+        if cleanup_pending:
+            self._market_feedback.setText("市场文件清理待重试。")
 
     def _selected_id(self) -> str | None:
         item = self._market_table.item(self._market_table.currentRow(), 0)
@@ -163,9 +167,7 @@ class MarketDialog(QDialog):
         self._delete.setEnabled(selected is not None and not hint and not editing)
         self._delete_hint.setText(hint)
         self._delete_hint.setVisible(bool(hint))
-        self._retry.setVisible(
-            any(entry.cleanup_state == "pending" for entry in self._catalog.retired_markets)
-        )
+        self._retry.setVisible(self._cleanup_pending)
         self._retry.setEnabled(not editing)
 
     def _edit_name(self, market_id: str | None) -> None:
@@ -265,6 +267,8 @@ class MarketDialog(QDialog):
             self._market_feedback.setText(f"删除市场失败：{exc}")
             return
         message = f"已删除「{confirmation.target.display_name}」。"
+        self._cleanup_pending = bool(result.cleanup_errors)
+        self.cleanup_reported.emit(result.cleanup_errors)
         if result.cleanup_errors:
             message += " 文件清理待重试：" + "；".join(result.cleanup_errors)
         self._publish(result.catalog, result.catalog.selected_market, message)
@@ -279,9 +283,11 @@ class MarketDialog(QDialog):
         except (OSError, ValueError) as exc:
             self._market_feedback.setText(f"清理失败：{exc}")
             return
+        self._cleanup_pending = bool(result.cleanup_errors)
+        self.cleanup_reported.emit(result.cleanup_errors)
         message = (
             "文件清理待重试：" + "；".join(result.cleanup_errors)
             if result.cleanup_errors
-            else "已完成退役市场的文件清理。"
+            else "已完成市场文件清理。"
         )
         self._publish(result.catalog, self._selected_id(), message)

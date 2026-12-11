@@ -4242,3 +4242,69 @@ def test_only_market_reload_keeps_document_draft_decision_and_rejects_late_run(
     (result,) = window.results
     assert result.check_item == saved[0] and result.status is CheckStatus.CONFIGURED
     assert window._document is document
+
+
+@pytest.mark.parametrize("retire", [False, True])
+def test_market_manager_retries_only_completed_legacy_copy(
+    qapp, worker_window, tmp_path, monkeypatch, retire
+):
+    from pathlib import Path
+
+    from design_requirement_checker import application as app, baseline_store as store
+
+    legacy = tmp_path / "baseline.json"
+    monkeypatch.setattr(store, "default_path", lambda: legacy)
+    backup = legacy.with_suffix(".json.bak")
+    store.save_baseline(legacy, (_item("current"),), "root-id")
+    store.save_baseline(backup, (_item("previous"),), "backup-id")
+    originals = (legacy.read_bytes(), backup.read_bytes())
+    catalog = app.initialize_market_catalog()
+    window = worker_window(
+        market="UK", catalog=catalog, market_baseline=app.load_market_baseline("UK")
+    )
+    window.show()
+    primary = tmp_path / "markets" / "IT" / "baseline.json"
+    stage = primary.with_name(".legacy-copy")
+    unlink = Path.unlink
+
+    def deny_stage(path, *args, **kwargs):
+        if path == stage:
+            raise PermissionError("stage still in use")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", deny_stage)
+        receipt = app.assign_legacy_baseline(app.inspect_legacy_baseline(), "IT")
+        assert receipt.status.value == "completed" and stage.read_bytes() == originals[0]
+        if retire:
+            app.save_market_baseline("IT", (_item("later"),))
+            cleanup = app.delete_market(app.prepare_market_deletion("IT"))
+            assert cleanup.catalog.retired_markets[0].cleanup_state == "complete"
+            assert not primary.exists() and not primary.with_suffix(".json.bak").exists()
+        index = tmp_path / "markets" / "catalog" / "index.json"
+        original_catalog = index.read_bytes()
+
+        def retry_denied(dialog):
+            retry = _market_action(dialog, "重试清理")
+            assert retry.isVisible() and retry.isEnabled()
+            assert "清理待重试" in dialog._market_feedback.text()
+            retry.click()
+            assert "stage still in use" in dialog._market_feedback.text()
+            assert retry.isVisible() and stage.exists()
+
+        _with_market_dialog(window, retry_denied)
+
+    def retry_allowed(dialog):
+        retry = _market_action(dialog, "重试清理")
+        assert retry.isVisible()
+        retry.click()
+        assert retry.isHidden() and "已完成" in dialog._market_feedback.text()
+        assert not stage.exists()
+
+    _with_market_dialog(window, retry_allowed)
+    assert "已完成" in window.statusBar().currentMessage()
+    assert index.read_bytes() == original_catalog
+    assert app.recover_legacy_assignment() == receipt
+    assert (legacy.read_bytes(), backup.read_bytes()) == originals
+    if not retire:
+        assert primary.read_bytes() == originals[0]

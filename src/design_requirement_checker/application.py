@@ -582,6 +582,13 @@ def delete_market(
         )
 
 
+def inspect_market_cleanup() -> tuple[MarketCatalog, bool]:
+    """Read catalog and outstanding cleanup together for the desktop controls."""
+    with baseline_store.market_transaction() as legacy_path:
+        catalog = baseline_store.require_market_catalog(legacy_path)
+        return catalog, baseline_store.market_cleanup_pending(legacy_path, catalog)
+
+
 def retry_market_cleanup() -> MarketCleanupResult:
     with baseline_store.market_transaction() as legacy_path:
         catalog = baseline_store.require_market_catalog(legacy_path)
