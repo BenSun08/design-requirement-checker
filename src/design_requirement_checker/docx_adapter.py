@@ -15,8 +15,8 @@ Conservative policies enforced here (docs/constitution.md §5–§6):
 - unresolvable formatting (invalid values, orphan references, broken chains,
   double strike pending a product decision) stays unknown with a reason and
   is never silently converted to False;
-- runs inside hyperlinks are extracted in document order via
-  ``Paragraph.iter_inner_content()`` (``paragraph.runs`` omits them);
+- runs inside hyperlinks are extracted in document order alongside explicit
+  boundaries for excluded inline content;
 - tracked revisions, excluded structures and hidden merged-cell continuation
   content produce explicit LIMITED warnings instead of silent loss;
 - merged-cell masters are extracted exactly once at their master grid

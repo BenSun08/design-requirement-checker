@@ -2322,3 +2322,31 @@ def test_review_completed_legacy_witness_cleanup_is_retryable(
     assert (
         app.assign_legacy_baseline(app.inspect_legacy_baseline(), "UK").status.value == "conflict"
     )
+
+
+def test_review_cancel_after_table_association_skips_classification(tmp_path, monkeypatch):
+    from threading import Event
+
+    from design_requirement_checker import matching
+
+    document = import_document(fixtures.build_review_prohibition(tmp_path / "cancel-assoc.docx"))
+    assert isinstance(document, Document)
+    cancelled = Event()
+    original = matching._associate_table_descriptions
+    classified = []
+    classify = matching._classify
+
+    def cancel_after_association(*args):
+        matches = original(*args)
+        cancelled.set()
+        return matches
+
+    def observe_classification(*args):
+        classified.append(True)
+        return classify(*args)
+
+    monkeypatch.setattr(matching, "_associate_table_descriptions", cancel_after_association)
+    monkeypatch.setattr(matching, "_classify", observe_classification)
+    outcome = verify_document(document, (_high_voltage_item(),), cancelled.is_set)
+    assert outcome.state is VerificationState.CANCELLED
+    assert not classified

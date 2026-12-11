@@ -726,7 +726,7 @@ class TestCancellation:
         items = tuple(make_item(f"item-{index}", PHRASE, "") for index in range(2))
         results = verify(make_document(*blocks), items, cancel_check=never_cancel)
         assert len(results) == 2
-        assert calls["n"] == 6 + 3 + 2 + 1
+        assert calls["n"] == 6 + 3 + 2 + 2 + 1
 
     def test_cancellation_stops_without_results(self) -> None:
         calls = {"n": 0}

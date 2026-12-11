@@ -998,6 +998,7 @@ def verify(
             item, by_item[item.item_id], document, sections.get(item.item_id, ())
         )
         occurrences.sort(key=lambda o: (o.block_index, o.raw_match_span))
+        checkpoint()
         results.append(_classify(item, occurrences, document, uncertain_table))
     checkpoint()
     return tuple(results)

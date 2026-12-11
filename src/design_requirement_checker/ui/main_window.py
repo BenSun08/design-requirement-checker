@@ -266,22 +266,29 @@ def _format_block_with_highlight(
     for run in block.runs:
         for ch in run.text:
             chars.append((ch, run.effective_strike))
-    segments: list[tuple[str, bool | None, bool]] = []
+    segments: list[tuple[str, bool | None, bool] | None] = []
+    gaps = set(block.text_gaps)
     cur_text = ""
     cur_strike: bool | None = False
     cur_hl = False
     for i, (ch, strike) in enumerate(chars):
         hl = bool(highlight_span and highlight_span[0] <= i < highlight_span[1])
-        if cur_text and (strike != cur_strike or hl != cur_hl):
+        if cur_text and (strike != cur_strike or hl != cur_hl or i in gaps):
             segments.append((cur_text, cur_strike, cur_hl))
             cur_text = ""
+        if i in gaps:
+            segments.append(None)
         cur_text += ch
         cur_strike = strike
         cur_hl = hl
     if cur_text:
         segments.append((cur_text, cur_strike, cur_hl))
     rendered = ""
-    for text, strike, hl in segments:
+    for segment in segments:
+        if segment is None:
+            rendered += "〔有内容未检查〕"
+            continue
+        text, strike, hl = segment
         piece = html.escape(text)
         if strike is True:
             piece = f"<s>{piece}</s>"
@@ -324,6 +331,12 @@ def _description_diff_html(expected: str, actual: str) -> str:
     return "".join(pieces)
 
 
+def _format_preview_block(block: DocumentBlock) -> str:
+    if block.text_gaps:
+        return _format_block_with_highlight(block, None)
+    return "".join(_format_run_html(run) for run in block.runs) or "（空段落）"
+
+
 def format_blocks_html(document: Document) -> str:
     """Render document blocks as Qt rich text with strike formatting.
 
@@ -344,7 +357,7 @@ def format_blocks_html(document: Document) -> str:
     while index < len(blocks):
         block = blocks[index]
         if block.location.cell is None:
-            runs_html = "".join(_format_run_html(run) for run in block.runs) or "（空段落）"
+            runs_html = _format_preview_block(block)
             parts.append(f"<p><b>{html.escape(format_location(block.location))}</b></p>")
             parts.append(f'<p style="white-space: pre-wrap">{runs_html}</p>')
             index += 1
@@ -360,7 +373,7 @@ def format_blocks_html(document: Document) -> str:
             group_end += 1
         parts.append(f"<p><b>{html.escape(_cell_path_text(block.location))}</b></p>")
         for cell_block in blocks[index:group_end]:
-            runs_html = "".join(_format_run_html(run) for run in cell_block.runs) or "（空段落）"
+            runs_html = _format_preview_block(cell_block)
             parts.append(
                 f'<p style="white-space: pre-wrap; background-color: {style.TABLE_CELL_TINT}">'
                 f"<b>段{cell_block.location.paragraph_index + 1}：</b>{runs_html}</p>"
