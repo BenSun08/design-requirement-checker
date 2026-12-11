@@ -1163,9 +1163,13 @@ def _cleanup_legacy_stage(legacy_path: Path, assignment: LegacyAssignmentResult)
     try:
         if any(_redirected(path) for path in (stage.parent, stage)):
             raise ValueError(f"Redirected legacy staging path: {stage}")
-        if not _occupied(stage):
+        try:
+            mode = stage.lstat().st_mode
+        except FileNotFoundError:
+            if stage.parent.is_dir():
+                _sync_directory(stage.parent)
             return None
-        if not stat.S_ISREG(stage.lstat().st_mode):
+        if not stat.S_ISREG(mode):
             raise ValueError(f"Unexpected legacy staging file type: {stage}")
         if _digest(stage.read_bytes()) != assignment.candidate.digest:
             raise ValueError(f"Cannot confirm legacy staging bytes: {stage}")
@@ -1195,8 +1199,11 @@ def _independent_baseline_pair(target: Path, candidate: LegacyInspection) -> boo
 def _abandon_uninstalled_assignment(legacy_path: Path, workspace: MarketWorkspace) -> None:
     intent = workspace.legacy_assignment
     assert intent is not None and intent.status is LegacyAssignmentStatus.PENDING
+    # The intent identifies the only private copy we can safely remove on retry.
+    error = _cleanup_legacy_stage(legacy_path, intent)
+    if error is not None:
+        raise OSError(error)
     save_market_workspace(legacy_path, replace(workspace, legacy_assignment=None))
-    _cleanup_legacy_stage(legacy_path, intent)
 
 
 def reconcile_legacy_before_market_save(
@@ -1276,6 +1283,16 @@ def assign_legacy_copy(
                 intent,
                 status=LegacyAssignmentStatus.CONFLICT,
                 detail=f"Occupied destination: {target}",
+            )
+        if existing.status is LegacyAssignmentStatus.PENDING:
+            phase = "clean previous staging copy"
+            _abandon_uninstalled_assignment(legacy_path, workspace)
+        stage = _staged_legacy_path(target)
+        if _occupied(stage):
+            return replace(
+                intent,
+                status=LegacyAssignmentStatus.CONFLICT,
+                detail=f"Occupied staging path: {stage}",
             )
         phase = "record intent"
         workspace = replace(workspace, legacy_assignment=intent)

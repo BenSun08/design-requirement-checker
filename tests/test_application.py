@@ -2373,3 +2373,66 @@ def test_review_cancel_after_table_association_skips_classification(tmp_path, mo
     outcome = verify_document(document, (_high_voltage_item(),), cancelled.is_set)
     assert outcome.state is VerificationState.CANCELLED
     assert not classified
+
+
+@pytest.mark.parametrize("obstacle", ["unlink-denied", "unrecognized-bytes"])
+def test_ordinary_save_preserves_pending_legacy_intent_until_stage_cleanup(
+    f11_legacy_root, monkeypatch, obstacle
+):
+    from pathlib import Path
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    legacy, backup, italy, uk, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    backup.write_bytes(raw.replace(b"keep", b"prior"))
+    original = _pair_snapshot(legacy)
+    app.initialize_market_catalog()
+    candidate = app.inspect_legacy_baseline()
+    stage = italy.with_name(".legacy-copy")
+
+    def interrupt_install(*args, **kwargs):
+        assert stage.read_bytes() == raw and not italy.exists()
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.os, "link", interrupt_install)
+        with pytest.raises(_SimulatedInterruption):
+            app.assign_legacy_baseline(candidate, "IT")
+    intent = app.current_market_catalog().legacy_assignment
+    assert intent.status.value == "pending" and intent.candidate == candidate
+    unlink = Path.unlink
+
+    def refuse_unlink(path, *args, **kwargs):
+        if path == stage:
+            raise PermissionError("witness still in use")
+        return unlink(path, *args, **kwargs)
+
+    item = CheckItem("it-1", "I1", "Italy", "已保存条款")
+    with monkeypatch.context() as patch:
+        if obstacle == "unlink-denied":
+            patch.setattr(Path, "unlink", refuse_unlink)
+            expected_stage = raw
+        else:
+            expected_stage = b"unrelated bytes"
+            stage.write_bytes(expected_stage)
+        with pytest.raises(OSError, match="IT"):
+            app.save_market_baseline("IT", (item,))
+        assert app.initialize_market_catalog().legacy_assignment == intent
+        assert app.recover_legacy_assignment() == intent
+        assert app.assign_legacy_baseline(candidate, "UK").status.value == "error"
+        assert stage.read_bytes() == expected_stage
+        assert _pair_snapshot(italy) == _pair_snapshot(uk) == (None, None)
+
+    if obstacle == "unrecognized-bytes":
+        stage.write_bytes(raw)  # restore the candidate the durable intent identifies
+    app.save_market_baseline("IT", (item,))
+    assert app.load_market_baseline("IT").items == (item,)
+    assert not stage.exists() and app.current_market_catalog().legacy_assignment is None
+    receipt = app.assign_legacy_baseline(candidate, "UK")
+    assert receipt.status.value == "completed" and _pair_snapshot(uk) == (raw, None)
+    retired = app.delete_market(app.prepare_market_deletion("IT"))
+    assert retired.cleanup_errors == () and _pair_snapshot(italy) == (None, None)
+    assert app.recover_legacy_assignment() == receipt
+    assert _pair_snapshot(legacy) == original
