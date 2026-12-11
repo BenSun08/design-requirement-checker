@@ -2130,3 +2130,55 @@ def test_review_leading_prohibition_current_forward_span(tmp_path) -> None:
     assert any(
         e.raw_text == "禁止开启高压输出" and e.requirement_span == (2, 8) for e in result.evidence
     )
+
+
+@pytest.mark.parametrize("heading_struck", [True, None])
+def test_review_inactive_heading_cannot_supply_only_identity(tmp_path, heading_struck) -> None:
+    expected = "延时30min后允许输出"
+    path = fixtures.build_gn_description_runs(
+        tmp_path / "gn.docx",
+        ((expected, False),),
+        heading_struck=heading_struck,
+        row_name="无标识",
+    )
+    result = TestGNTableVerification._verify(path, expected)
+    assert result.status is None
+    assert result.resolution is Resolution.UNRESOLVED
+    assert result.comparison_state is ComparisonState.NOT_COMPARED
+    assert any(e.raw_text == "GN36：票机延时退电功能" for e in result.evidence)
+    assert any(e.raw_text == expected for e in result.evidence)
+
+
+@pytest.mark.parametrize("stage", ["_collect_candidates", "_classify"])
+def test_review_cancellation_after_candidate_checkpoint(tmp_path, monkeypatch, stage) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from design_requirement_checker import matching
+
+    document = import_document(fixtures.build_review_prohibition(tmp_path / "cancel.docx"))
+    assert isinstance(document, Document)
+    entered = Event()
+    release = Event()
+    cancelled = Event()
+    original = getattr(matching, stage)
+
+    def hold_stage(*args):
+        returned = original(*args)
+        entered.set()
+        assert release.wait(5)
+        return returned
+
+    monkeypatch.setattr(matching, stage, hold_stage)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(
+            verify_document, document, (_high_voltage_item(),), cancelled.is_set
+        )
+        try:
+            assert entered.wait(5)
+            cancelled.set()
+        finally:
+            release.set()
+        outcome = future.result(timeout=5)
+    assert outcome.state is VerificationState.CANCELLED
+    assert outcome.results == ()

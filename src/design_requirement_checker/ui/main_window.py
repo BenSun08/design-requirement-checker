@@ -124,6 +124,7 @@ _REASON_LABELS: dict[str, str] = {
     "ambiguous-function-identity": "功能身份歧义",
     "expected-description-only": "仅命中预期要求，需确认功能归属",
     "uncertain-function-table": "无法可靠确定功能描述表格或描述范围",
+    "inactive-function-table-heading": "功能标题已划除或格式未知，且缺少独立的有效功能标识",
 }
 
 # UI-only mapping for comparison_reason tokens. Domain tokens are left
@@ -2368,9 +2369,14 @@ class MainWindow(QMainWindow):
             return False
         if self._document is None or outcome.document_id != self._document.document_id:
             return False
+        cancel_requested = (
+            self._verification_scope is not None
+            and self._cancel_event is not None
+            and self._cancel_event.is_set()
+        )
         self._verification_scope = None
         self._progress.setVisible(False)
-        if outcome.state is VerificationState.CANCELLED:
+        if cancel_requested or outcome.state is VerificationState.CANCELLED:
             self.cancel_verification()
         elif outcome.state is VerificationState.COMPLETED:
             self.complete_verification(generation, outcome.results)

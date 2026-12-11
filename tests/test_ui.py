@@ -3817,3 +3817,20 @@ def test_f11_unconfirmed_backup_is_viewable_but_cannot_be_saved(f11_window, monk
     items, _, source = store.load_baseline(primary)
     assert source.value == "primary"
     assert not items[0].enabled
+
+
+def test_review_cancel_rejects_already_queued_completion(qapp) -> None:
+    document = _document(_block("body:p0", "功能"))
+    window = MainWindow(check_items=(_item(),))
+    try:
+        window.set_document(document)
+        generation = window.start_verification()
+        window._verification_scope = window._snapshot_verification_scope(document, generation)
+        window._cancel_event = threading.Event()
+        completed = _completed_outcome(document)
+        window._cancel_button.click()
+        assert window._on_verification_finished(completed, generation)
+        assert window.state is UiState.CANCELLED
+        assert window.results == ()
+    finally:
+        window.close()

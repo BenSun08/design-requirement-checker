@@ -208,7 +208,8 @@ document locations. The evidence for each location remains inspectable.
 No fuzzy matching and no semantic matching in v0.1.
 
 Cancellation is cooperative: the checkpoint belongs immediately before each
-`(CheckItem, DocumentBlock)` candidate-search unit. A cancelled run must never
+`(CheckItem, DocumentBlock)` candidate-search unit, before association and
+classification, and before publishing the result. A cancelled run must never
 return a misleading partial completed result set.
 
 ## 8. UI and concurrency principles

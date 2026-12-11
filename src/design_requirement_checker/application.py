@@ -96,8 +96,9 @@ def verify_document(
 ) -> VerificationOutcome:
     """Verify the enabled check items against a document snapshot.
 
-    Disabled items produce no results. Cancellation is checked once per
-    (item, block) pair inside the matching engine; a cancelled run returns an
+    Disabled items produce no results. The matching engine checks cancellation
+    before each (item, block) search, before association and classification,
+    and before returning results; a cancelled run returns an
     explicit CANCELLED outcome with no results rather than a partial or
     all-MISSING completed report.
     """

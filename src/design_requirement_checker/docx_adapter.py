@@ -135,10 +135,6 @@ def _parse_on_off_element(rpr: Any, tag: str) -> bool | None | _InvalidStrike:
     return _INVALID_STRIKE
 
 
-def _strike_from_rpr(rpr: Any) -> bool | None | _InvalidStrike:
-    return _parse_on_off_element(rpr, qn("w:strike"))
-
-
 class _StyleResolver:
     """Style-table lookups for effective-strike chain resolution."""
 
@@ -149,7 +145,7 @@ class _StyleResolver:
         }
         doc_defaults = styles_element.find(qn("w:docDefaults"))
         rpr_default = doc_defaults.find(qn("w:rPrDefault")) if doc_defaults is not None else None
-        self.doc_defaults_strike: bool | None | _InvalidStrike = _strike_from_rpr(
+        self.doc_default_run_properties = (
             rpr_default.find(qn("w:rPr")) if rpr_default is not None else None
         )
         # The default paragraph style is the one marked w:default="1" — its
@@ -166,7 +162,7 @@ class _StyleResolver:
             default_styles[0].get(qn("w:styleId")) if len(default_styles) == 1 else None
         )
 
-    def chain_strike(self, style_id: str) -> tuple[bool | None, str]:
+    def chain_property(self, style_id: str, tag: str) -> tuple[bool | None | _InvalidStrike, str]:
         """Walk a basedOn chain; returns (value, "") or (None, unknown_reason)."""
         visited: set[str] = set()
         current: Any = self.style_map.get(style_id)
@@ -177,9 +173,7 @@ class _StyleResolver:
             if sid is None or sid in visited:
                 return (None, "style-chain-cycle")
             visited.add(sid)
-            value = _strike_from_rpr(current.find(qn("w:rPr")))
-            if isinstance(value, _InvalidStrike):
-                return (None, "invalid-strike-value")
+            value = _parse_on_off_element(current.find(qn("w:rPr")), tag)
             if value is not None:
                 return (value, "")
             based_on = current.find(qn("w:basedOn"))
@@ -191,77 +185,57 @@ class _StyleResolver:
         return (None, "")
 
 
-def _read_direct_strike(run: Run) -> tuple[bool | None, str]:
-    """Read the run-level strike from its rPr element; no library exceptions.
-
-    ``run.font.strike`` raises ``InvalidXmlError`` for values outside the
-    ST_OnOff vocabulary; the element-level read classifies the same cases as
-    an unknown value with a reason instead of catching broad exceptions.
-    """
-    value = _strike_from_rpr(run._r.find(qn("w:rPr")))
-    if isinstance(value, _InvalidStrike):
-        return (None, "invalid-strike-value")
-    return (value, "")
-
-
-def _read_double_strike(run: Run) -> bool | None:
-    """Element-level ``w:dstrike`` read; invalid values count as absent."""
-    value = _parse_on_off_element(run._r.find(qn("w:rPr")), qn("w:dstrike"))
-    if isinstance(value, _InvalidStrike):
-        return None
-    return value
+def _resolve_run_property(
+    run_properties: Any, paragraph_style_id: str | None, resolver: _StyleResolver, tag: str
+) -> tuple[bool | None | _InvalidStrike, str, str]:
+    direct = _parse_on_off_element(run_properties, tag)
+    if direct is not None:
+        return direct, "direct", ""
+    character = run_properties.find(qn("w:rStyle")) if run_properties is not None else None
+    style_layers = []
+    if character is not None:
+        style_layers.append((character.get(qn("w:val")), "character-style"))
+    if paragraph_style_id is not None:
+        style_layers.append((paragraph_style_id, "paragraph-style"))
+    default_style = resolver.default_paragraph_style_id
+    if default_style is not None and paragraph_style_id != default_style:
+        style_layers.append((default_style, "paragraph-style"))
+    for style_id, origin in style_layers:
+        value, reason = resolver.chain_property(style_id, tag)
+        if value is not None or reason:
+            return value, origin, reason
+    defaults = _parse_on_off_element(resolver.doc_default_run_properties, tag)
+    return defaults, "doc-defaults" if defaults is not None else "default-off", ""
 
 
 def _resolve_strike(
-    run: Run, paragraph_style_id: str | None, resolver: _StyleResolver, double: bool | None
-) -> tuple[bool | None, str, str]:
-    """Return (effective_strike, origin, unknown_reason)."""
-    direct, direct_reason = _read_direct_strike(run)
-    if direct_reason:
-        return (None, "direct", direct_reason)
-    value: bool | None = None
-    origin = "default-off"
-    if direct is not None:
-        value, origin = direct, "direct"
-    else:
-        rpr = run._r.find(qn("w:rPr"))
-        rstyle = rpr.find(qn("w:rStyle")) if rpr is not None else None
-        if rstyle is not None:
-            char_value, char_reason = resolver.chain_strike(rstyle.get(qn("w:val")))
-            if char_reason:
-                return (None, "character-style", char_reason)
-            if char_value is not None:
-                value, origin = char_value, "character-style"
-        if value is None and paragraph_style_id is not None:
-            para_value, para_reason = resolver.chain_strike(paragraph_style_id)
-            if para_reason:
-                return (None, "paragraph-style", para_reason)
-            if para_value is not None:
-                value, origin = para_value, "paragraph-style"
-        if value is None:
-            doc_default = resolver.doc_defaults_strike
-            if isinstance(doc_default, _InvalidStrike):
-                return (None, "doc-defaults", "invalid-strike-value")
-            if doc_default is not None:
-                value, origin = doc_default, "doc-defaults"
-    if value is None:
-        # The chain resolved without defining strike: OOXML defaults it to off.
-        value = False
-    # Double strike is reliably detectable, but whether it counts as deletion
-    # formatting is an open product question. Conservative: unknown unless
-    # single strike is explicitly True.
-    if double is True and value is not True:
-        return (None, origin, "double-strike")
-    return (value, origin, "")
+    run: Run, paragraph_style_id: str | None, resolver: _StyleResolver
+) -> tuple[bool | None, str, str, bool | None]:
+    """Return effective strike, origin, uncertainty reason and double-strike state."""
+    properties = run._r.find(qn("w:rPr"))
+    single, origin, reason = _resolve_run_property(
+        properties, paragraph_style_id, resolver, qn("w:strike")
+    )
+    double, double_origin, double_reason = _resolve_run_property(
+        properties, paragraph_style_id, resolver, qn("w:dstrike")
+    )
+    if isinstance(single, _InvalidStrike):
+        reason = "invalid-strike-value"
+    if reason:
+        return None, origin, reason, double if isinstance(double, bool) else None
+    if isinstance(double, _InvalidStrike):
+        return None, double_origin, "invalid-double-strike-value", None
+    if double_reason:
+        return None, double_origin, double_reason, None
+    if double is True and single is not True:
+        return None, double_origin, "double-strike", double
+    return single is True, origin, "", double
 
 
-def _paragraph_style_id(paragraph: Paragraph, resolver: _StyleResolver) -> str | None:
-    ppr = paragraph._p.find(qn("w:pPr"))
-    pstyle = ppr.find(qn("w:pStyle")) if ppr is not None else None
-    if pstyle is not None:
-        style_id: str | None = pstyle.get(qn("w:val"))
-        return style_id
-    return resolver.default_paragraph_style_id
+def _paragraph_style_id(paragraph: Paragraph) -> str | None:
+    properties = paragraph._p.find(qn("w:pPr"))
+    style = properties.find(qn("w:pStyle")) if properties is not None else None
+    return style.get(qn("w:val"), "") if style is not None else None
 
 
 def _iter_paragraph_content(element: Any, paragraph: Paragraph) -> Iterator[Run | None]:
@@ -339,7 +313,7 @@ def _collect_paragraph(
 ) -> None:
     p_el: Any = paragraph._p
     _detect_paragraph_exclusions(p_el, warnings)
-    style_id = _paragraph_style_id(paragraph, resolver)
+    style_id = _paragraph_style_id(paragraph)
     runs: list[TextRun] = []
     offset = 0
     gaps: set[int] = set()
@@ -350,8 +324,7 @@ def _collect_paragraph(
         text: str = run.text
         if not text:
             continue  # e.g. w:fldChar / w:instrText carrier runs carry no text
-        double = _read_double_strike(run)
-        strike, origin, reason = _resolve_strike(run, style_id, resolver, double)
+        strike, origin, reason, double = _resolve_strike(run, style_id, resolver)
         runs.append(
             TextRun(
                 text=text,

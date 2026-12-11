@@ -50,6 +50,7 @@ _BOUNDARY_CHARS = frozenset(";.!? ,、。")
 _SENTENCE_END_CHARS = frozenset(".!?。")
 _GN_HEADING = re.compile(r"^ *GN[0-9]+ *:")
 _TABLE_LOCATOR = "function-table-locator"
+_INACTIVE_HEADING = "inactive-function-table-heading"
 _OVERLAPPING_IDENTITY = "overlapping-identity-hit"
 #: Match-method reporting preference: exact → normalized → alias.
 _TYPE_RANK = {
@@ -629,6 +630,14 @@ def _associate_table_descriptions(
             and _strike_coverage(heading, occurrence.raw_match_span) is StrikeCoverage.NONE
             for occurrence in occurrences
         )
+        independent_identity = any(
+            start < occurrence.block_index < end
+            and occurrence.match_type is not MatchType.EXPECTED_DESCRIPTION
+            and not occurrence.ambiguous
+            and _strike_coverage(document.blocks[occurrence.block_index], occurrence.raw_match_span)
+            is StrikeCoverage.NONE
+            for occurrence in occurrences
+        )
         for index, *following in cells:
             block = document.blocks[index]
             additional = tuple(document.blocks[i] for i in following)
@@ -649,8 +658,11 @@ def _associate_table_descriptions(
             blocker = ""
             if uncertain_section:
                 blocker = "uncertain-function-table"
-            elif coverage is StrikeCoverage.PARTIAL and not heading_active:
-                blocker = "inactive-function-table-heading"
+            elif not heading_active and (
+                coverage is StrikeCoverage.PARTIAL
+                or (coverage is StrikeCoverage.NONE and not independent_identity)
+            ):
+                blocker = _INACTIVE_HEADING
             located.append(
                 _Occurrence(
                     block_index=index,
@@ -871,6 +883,8 @@ def _classify(
             reminders = (*reminders, "struck-with-active-description")
         else:
             reasons.append("active-and-struck-coexist")
+    if not reasons and active and all(o.comparison_blocker == _INACTIVE_HEADING for o in active):
+        reasons.append(_INACTIVE_HEADING)
     if any(e.conflicting_parameters for e in evidence):
         reminders = (*reminders, "conflicting-key-parameters")
     if reasons:
@@ -924,13 +938,17 @@ def verify(
 ) -> tuple[CheckResult, ...]:
     """Run the deterministic rules over the document for the given items.
 
-    A cancellation checkpoint is evaluated once per (item, block) pair
-    immediately before that item's candidate search; a True flag raises
-    VerificationCancelled so no partial result list can masquerade as a
-    completed run. Cross-item ambiguity and requirement-span association run
-    after all items' candidates for a block are collected. Results follow input
+    Check cancellation immediately before each (item, block) candidate search,
+    before association and classification, and before returning the result.
+    Cross-item ambiguity and span association run after collecting all
+    candidates for a block. Results follow input
     item order; evidence keeps stable source order (block, then span).
     """
+
+    def checkpoint() -> None:
+        if cancel_check is not None and cancel_check():
+            raise VerificationCancelled("verification cancelled at a checkpoint")
+
     by_item: dict[str, list[_Occurrence]] = {item.item_id: [] for item in check_items}
     item_terms = [(item, _search_terms(item)) for item in check_items]
     heading_owners: dict[int, set[str]] = {}
@@ -938,9 +956,9 @@ def verify(
         norm = normalize(block.text)
         candidates: list[_Candidate] = []
         for item, terms in item_terms:
-            if cancel_check is not None and cancel_check():
-                raise VerificationCancelled("verification cancelled at a checkpoint")
+            checkpoint()
             candidates.extend(_collect_candidates(item, norm, block, terms))
+        checkpoint()
         if block.location.part == "body" and _GN_HEADING.match(norm.text):
             heading_owners[block_index] = {
                 candidate.item.item_id
@@ -957,9 +975,11 @@ def verify(
 
     results: list[CheckResult] = []
     for item in check_items:
+        checkpoint()
         occurrences, uncertain_table = _associate_table_descriptions(
             item, by_item[item.item_id], document, sections.get(item.item_id, ())
         )
         occurrences.sort(key=lambda o: (o.block_index, o.raw_match_span))
         results.append(_classify(item, occurrences, document, uncertain_table))
+    checkpoint()
     return tuple(results)

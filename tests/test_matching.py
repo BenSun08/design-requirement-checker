@@ -690,7 +690,7 @@ class TestTruthTable:
         result = verify_one(item, *blocks)
         assert result.resolution is expected_resolution
         assert result.status is expected_status
-        assert result.rule_revision == "multiple-occurrences-v7"
+        assert result.rule_revision == "source-evidence-v8"
 
 
 class TestDeterminismAndOrdering:
@@ -715,7 +715,7 @@ class TestDeterminismAndOrdering:
 
 
 class TestCancellation:
-    def test_checkpoint_runs_once_per_item_and_block(self) -> None:
+    def test_checkpoint_covers_scan_association_classification_and_return(self) -> None:
         calls = {"n": 0}
 
         def never_cancel() -> bool:
@@ -726,7 +726,7 @@ class TestCancellation:
         items = tuple(make_item(f"item-{index}", PHRASE, "") for index in range(2))
         results = verify(make_document(*blocks), items, cancel_check=never_cancel)
         assert len(results) == 2
-        assert calls["n"] == 6  # one checkpoint per (item, block)
+        assert calls["n"] == 6 + 3 + 2 + 1
 
     def test_cancellation_stops_without_results(self) -> None:
         calls = {"n": 0}

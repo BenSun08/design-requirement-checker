@@ -160,7 +160,9 @@ from its first to its last nonblank paragraph with line breaks in document
 order and compare the resulting text to the baseline under N1–N3.
 Existing spaces or line breaks in the baseline can match the paragraph
 separators. Preserve the source paragraphs and runs for inspection.
-Identity hits remain available as location evidence.
+Identity hits remain available as location evidence. An unknown or fully
+struck heading cannot supply the sole identity for an active description.
+Keep both locations available for review.
 Another item claiming the heading, an uncertain column or continuation,
 or excluded content in the linked table requires manual review.
 The review pane opens on a linked description when available, preserves
@@ -323,7 +325,8 @@ user baseline directory survives replacement.
 - Offline: no network dependency at runtime; no telemetry.
 - Source DOCX bytes unchanged (verified by hashing in tests).
 - Responsive: import/verification off the UI thread; cancellation honored
-  per (item, block) checkpoint.
+  before each (item, block) candidate scan, before association and
+  classification, and before result publication.
 - Scale: designed for tens–hundreds of items and hundreds–thousands of
   blocks; demonstrated near 3,000 blocks × 100 items at ~1.1 s in the S6
   spike.

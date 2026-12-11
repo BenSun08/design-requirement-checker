@@ -504,3 +504,32 @@ class TestImmutabilityAndIdentity:
                     assert run.start_offset == offset
                     offset = run.end_offset
                 assert offset == len(block.text)
+
+
+@pytest.mark.parametrize(
+    ("layer", "tag", "value", "effective", "double", "reason"),
+    [
+        ("direct", "strike", "1", True, None, ""),
+        ("character", "strike", "1", True, None, ""),
+        ("paragraph", "strike", "1", True, None, ""),
+        ("default", "strike", "1", True, None, ""),
+        ("doc-defaults", "strike", "1", True, None, ""),
+        ("direct", "strike", "0", False, None, ""),
+        ("direct", "dstrike", "0", False, False, ""),
+        ("direct", "dstrike", "illegal", None, None, "invalid-double-strike-value"),
+        ("character", "dstrike", "1", None, True, "double-strike"),
+        ("paragraph", "dstrike", "1", None, True, "double-strike"),
+        ("default", "dstrike", "1", None, True, "double-strike"),
+        ("doc-defaults", "dstrike", "1", None, True, "double-strike"),
+        ("character", "dstrike", "illegal", None, None, "invalid-double-strike-value"),
+    ],
+)
+def test_review_strike_fallbacks(tmp_path, layer, tag, value, effective, double, reason) -> None:
+    path = fixtures.build_review_strike_inheritance(tmp_path / "strike.docx", layer, tag, value)
+    (block,) = read_document(path).blocks
+    (run,) = block.runs
+    assert (run.effective_strike, run.double_strike, run.strike_reason) == (
+        effective,
+        double,
+        reason,
+    )

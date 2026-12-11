@@ -99,7 +99,7 @@ def build_gn_requirements(
 def build_gn_description_runs(
     path: Path,
     *rows: tuple[tuple[str, bool], ...],
-    heading_struck: bool = False,
+    heading_struck: bool | None = False,
     row_name: str = "票机延时",
     next_section_rows: tuple[tuple[tuple[str, bool], ...], ...] = (),
 ) -> Path:
@@ -110,7 +110,11 @@ def build_gn_description_runs(
         sections.append(("GN37", next_section_rows))
     for code, section_rows in sections:
         heading = doc.add_paragraph(f"{code}：")
-        heading.add_run("票机延时退电功能").font.strike = heading_struck
+        heading_run = heading.add_run("票机延时退电功能")
+        if heading_struck is None:
+            heading_run._r.get_or_add_rPr().append(_raw(f'<w:strike {NSDECL} w:val="unknown"/>'))
+        else:
+            heading_run.font.strike = heading_struck
         table = doc.add_table(rows=1, cols=2)
         table.cell(0, 0).text = "名称"
         table.cell(0, 1).text = "功能描述"
@@ -579,5 +583,37 @@ def build_review_header_footer_control(path: Path, variant: str) -> Path:
 def build_review_prohibition(path: Path) -> Path:
     doc = Document()
     doc.add_paragraph("禁止开启高压输出")
+    doc.save(path)
+    return path
+
+
+def build_review_strike_inheritance(path: Path, layer: str, strike_tag: str, value: str) -> Path:
+    """Build an explicit style chain and inject the chosen ST_OnOff value."""
+    doc = Document()
+    styles = doc.styles
+    default_paragraph = styles.default(WD_STYLE_TYPE.PARAGRAPH)
+    assert default_paragraph is not None
+    explicit = styles.add_style("Explicit", WD_STYLE_TYPE.PARAGRAPH)
+    paragraph_base = styles.add_style("ParagraphBase", WD_STYLE_TYPE.PARAGRAPH)
+    explicit.base_style = paragraph_base
+    character = styles.add_style("Character", WD_STYLE_TYPE.CHARACTER)
+    character_base = styles.add_style("CharacterBase", WD_STYLE_TYPE.CHARACTER)
+    character.base_style = character_base
+    run = doc.add_paragraph(style=explicit).add_run("开启高压输出", style=character)
+    defaults = styles.element.find(f"{qn('w:docDefaults')}/{qn('w:rPrDefault')}/{qn('w:rPr')}")
+    targets = {
+        "direct": run._r.get_or_add_rPr(),
+        "character": character_base.element.get_or_add_rPr(),
+        "paragraph": paragraph_base.element.get_or_add_rPr(),
+        "default": default_paragraph.element.get_or_add_rPr(),
+        "doc-defaults": defaults,
+    }
+    assert targets[layer] is not None
+    targets[layer].append(_raw(f'<w:{strike_tag} {NSDECL} w:val="{value}"/>'))
+    if value == "0":
+        # The direct setting is an explicit override, including for dstrike.
+        default_paragraph.element.get_or_add_rPr().append(
+            _raw(f'<w:{strike_tag} {NSDECL} w:val="1"/>')
+        )
     doc.save(path)
     return path
