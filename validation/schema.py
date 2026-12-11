@@ -24,7 +24,9 @@ forbidden (see validation/README.md).
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -175,6 +177,7 @@ class DocumentLabels:
     sanitization_state: str
     notes: str
     labels: tuple[ItemLabel, ...]
+    document_sha256: str | None = None
 
 
 def parse_document_labels(data: Any, *, source: str = "<memory>") -> DocumentLabels:
@@ -188,6 +191,12 @@ def parse_document_labels(data: Any, *, source: str = "<memory>") -> DocumentLab
     labelled_by = _require_str(data, "labelledBy", where=where)
     sanitization = _require_enum(data, "sanitizationState", SANITIZATION_STATES, where=where)
     notes = _optional_str(data, "notes", where=where)
+
+    document_sha256 = data.get("documentSha256")
+    if document_sha256 is not None and (
+        not isinstance(document_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", document_sha256)
+    ):
+        raise ValidationSchemaError("invalid-document-digest", f"{where}: invalid documentSha256")
 
     raw_labels = data.get("labels")
     if not isinstance(raw_labels, list):
@@ -210,16 +219,22 @@ def parse_document_labels(data: Any, *, source: str = "<memory>") -> DocumentLab
         sanitization_state=sanitization,
         notes=notes,
         labels=tuple(labels),
+        document_sha256=document_sha256,
     )
 
 
 def load_document_labels(path: Path) -> DocumentLabels:
     """Read and validate one labels JSON file (UTF-8)."""
+    return _read_document_labels(path)[0]
+
+
+def _read_document_labels(path: Path) -> tuple[DocumentLabels, str]:
+    raw = path.read_bytes()
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValidationSchemaError("invalid-json", f"{path}: {exc}") from exc
-    return parse_document_labels(data, source=str(path))
+    return parse_document_labels(data, source=str(path)), hashlib.sha256(raw).hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -295,35 +310,45 @@ def parse_manifest(data: Any, *, source: str = "<memory>") -> ValidationManifest
 
 
 def load_manifest(path: Path) -> ValidationManifest:
-    """Read and validate a manifest JSON file, then cross-check its labels.
+    """Read a manifest and cross-check its document labels."""
+    return load_manifest_and_labels(path)[0]
 
-    Cross-checks performed here (require both files together):
-      - every referenced labels file parses under the label contract;
-      - documentId agreement between manifest entry and labels file;
-      - global (document_id, item_id) uniqueness.
-    """
-    path = Path(path)
+
+def same_input_file(first: Path, second: Path) -> bool:
+    if first.resolve() == second.resolve():
+        return True
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+        return first.samefile(second)
+    except FileNotFoundError:
+        return False
+
+
+def load_manifest_and_labels(
+    path: Path,
+) -> tuple[ValidationManifest, tuple[tuple[DocumentLabels, str], ...], str]:
+    """Read each input once and retain the digest of the label bytes parsed."""
+    path = Path(path)
+    raw = path.read_bytes()
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValidationSchemaError("invalid-json", f"{path}: {exc}") from exc
     manifest = parse_manifest(data, source=str(path))
-    base = path.parent
-    seen_pairs: set[tuple[str, str]] = set()
+    inputs = []
     for entry in manifest.documents:
-        labels = load_document_labels(base / entry.labels_file)
+        labels, digest = _read_document_labels(path.parent / entry.labels_file)
         if labels.document_id != entry.document_id:
             raise ValidationSchemaError(
                 "document-id-mismatch",
                 f"manifest document {entry.document_id!r} disagrees with labels "
                 f"documentId {labels.document_id!r}",
             )
-        for label in labels.labels:
-            pair = (entry.document_id, label.item_id)
-            if pair in seen_pairs:
-                raise ValidationSchemaError(
-                    "duplicate-label",
-                    f"duplicate (documentId, itemId) pair: {pair[0]} / {pair[1]}",
-                )
-            seen_pairs.add(pair)
-    return manifest
+        if not same_input_file(
+            path.parent / entry.document_file, path.parent / labels.document_file
+        ):
+            raise ValidationSchemaError(
+                "document-file-mismatch",
+                f"manifest document {entry.document_id!r} disagrees with the labels documentFile",
+            )
+        inputs.append((labels, digest))
+    return manifest, tuple(inputs), hashlib.sha256(raw).hexdigest()

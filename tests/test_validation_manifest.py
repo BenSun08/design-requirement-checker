@@ -313,6 +313,7 @@ def test_manifest_duplicate_pair_across_documents(tmp_path: Path) -> None:
     labels_dir = tmp_path / "labels"
     second = copy.deepcopy(VALID_LABELS)
     second["documentId"] = "hist-002"
+    second["documentFile"] = "corpus-local/hist-002.docx"
     (labels_dir / "hist-002.json").write_text(json.dumps(second), encoding="utf-8")
     data = json.loads(path.read_text(encoding="utf-8"))
     data["documents"].append(

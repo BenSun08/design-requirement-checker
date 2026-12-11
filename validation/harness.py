@@ -10,28 +10,32 @@ The harness is pure evaluation tooling (validation/), not product runtime.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import platform
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from design_requirement_checker import application
 from design_requirement_checker.application import (
     ImportFailure,
     VerificationState,
     import_document,
-    load_baseline_from,
     verify_document,
 )
+from design_requirement_checker.baseline_store import load_baseline_with_provenance
 from design_requirement_checker.domain import RULE_REVISION, CheckResult
 from validation.schema import (
     DocumentLabels,
     ValidationManifest,
-    load_document_labels,
-    load_manifest,
+    load_manifest_and_labels,
+    same_input_file,
 )
 
 #: Sentinel for "this dimension was not evaluated" (not labelled, or not
@@ -161,18 +165,36 @@ def compare_case(
     )
 
 
-def _git_sha() -> str:
-    try:
-        out = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+def _checker_provenance() -> dict[str, Any]:
+    module = Path(application.__file__).resolve()
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(module.parent), *args],
             capture_output=True,
             text=True,
             check=True,
             timeout=10,
-        )
-        return out.stdout.strip() or "unknown"
-    except Exception:
-        return "unknown"
+        ).stdout.strip()
+
+    commit, dirty = "unknown", None
+    try:
+        # An installed wheel can sit inside another checkout's virtualenv.
+        # Only use Git when the package source itself is tracked there.
+        git("ls-files", "--error-unmatch", "--", module.name)
+        commit = git("rev-parse", "HEAD") or "unknown"
+        dirty = bool(git("status", "--porcelain", "--untracked-files=normal"))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return {
+        "gitCommit": commit,
+        "gitWorktreeDirty": dirty,
+        "checkerModule": str(module),
+        "checkerSourceSha256": {
+            path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(module.parent.glob("*.py"))
+        },
+    }
 
 
 def reproducibility_metadata(
@@ -182,7 +204,7 @@ def reproducibility_metadata(
 ) -> dict[str, Any]:
     """Run metadata for reproducibility. Never used for pass/fail behavior."""
     return {
-        "gitCommit": _git_sha(),
+        **_checker_provenance(),
         "ruleRevision": RULE_REVISION,
         "validationSchemaVersion": 1,
         "documentCount": len(manifest.documents),
@@ -194,7 +216,7 @@ def reproducibility_metadata(
     }
 
 
-def run_validation(manifest_path: Path) -> dict[str, Any]:
+def run_validation(manifest_path: Path, *, out_path: Path | None = None) -> dict[str, Any]:
     """Evaluate the whole manifest; returns the machine-readable result dict.
 
     Raises ``RuntimeError`` when a referenced document cannot be imported or
@@ -202,24 +224,31 @@ def run_validation(manifest_path: Path) -> dict[str, Any]:
     all-missing measurement.
     """
     manifest_path = Path(manifest_path)
-    manifest = load_manifest(manifest_path)
+    manifest, labelled_documents, manifest_digest = load_manifest_and_labels(manifest_path)
     base = manifest_path.parent
 
-    baseline = load_baseline_from(base / manifest.baseline_file)
-    if not baseline.ok or baseline.items is None:
-        raise RuntimeError(f"baseline load failed: {baseline.error}")
+    primary_path = base / manifest.baseline_file
+    baseline = load_baseline_with_provenance(primary_path)
+    if baseline.path is None:
+        raise RuntimeError(f"baseline load failed: no baseline at {primary_path}")
+    inputs = [manifest_path, primary_path, baseline.path]
+    for entry in manifest.documents:
+        inputs.extend((base / entry.document_file, base / entry.labels_file))
+    if out_path is not None:
+        _check_report_destination(out_path, inputs)
     check_items = baseline.items
 
     cases: list[CaseRecord] = []
     document_reports: list[dict[str, Any]] = []
-    for entry in manifest.documents:
-        labels = load_document_labels(base / entry.labels_file)
+    for entry, (labels, labels_digest) in zip(manifest.documents, labelled_documents, strict=True):
         doc_result = import_document(base / entry.document_file)
         if isinstance(doc_result, ImportFailure):
             raise RuntimeError(
                 f"document import failed for {entry.document_id}: "
                 f"{doc_result.reason} ({doc_result.detail})"
             )
+        if labels.document_sha256 != doc_result.content_fingerprint:
+            raise ValueError(f"missing or mismatched documentSha256 for {entry.document_id}")
         outcome = verify_document(doc_result, check_items)
         if outcome.state is not VerificationState.COMPLETED:
             raise RuntimeError(
@@ -255,6 +284,8 @@ def run_validation(manifest_path: Path) -> dict[str, Any]:
         document_reports.append(
             {
                 "documentId": entry.document_id,
+                "documentSha256": doc_result.content_fingerprint,
+                "labelsSha256": labels_digest,
                 "coverage": observed_coverage,
                 "coverageWarnings": list(doc_result.warnings),
                 "sanitizationState": labels.sanitization_state,
@@ -264,12 +295,22 @@ def run_validation(manifest_path: Path) -> dict[str, Any]:
 
     case_count = len(cases)
     excluded_count = sum(1 for c in cases if not c.include_in_metrics)
-    return {
-        "metadata": reproducibility_metadata(manifest, case_count, excluded_count),
+    metadata = reproducibility_metadata(manifest, case_count, excluded_count)
+    metadata["manifestSha256"] = manifest_digest
+    metadata["baselineSource"] = {
+        "role": baseline.source.value,
+        "path": os.path.relpath(baseline.path, base),
+        "sha256": baseline.sha256,
+    }
+    report = {
+        "metadata": metadata,
         "baselineId": baseline.baseline_id,
         "documents": document_reports,
         "cases": [_case_to_dict(c) for c in cases],
     }
+    if out_path is not None:
+        write_results(report, out_path, inputs=tuple(inputs))
+    return report
 
 
 def _case_to_dict(case: CaseRecord) -> dict[str, Any]:
@@ -307,10 +348,27 @@ def _case_to_dict(case: CaseRecord) -> dict[str, Any]:
     }
 
 
-def write_results(results: dict[str, Any], out_path: Path) -> None:
+def _check_report_destination(out_path: Path, inputs: list[Path] | tuple[Path, ...]) -> None:
+    for path in inputs:
+        if same_input_file(path, out_path):
+            raise ValueError(f"report output collides with an input: {path}")
+
+
+def write_results(
+    results: dict[str, Any], out_path: Path, *, inputs: tuple[Path, ...] = ()
+) -> None:
     out_path = Path(out_path)
+    _check_report_destination(out_path, inputs)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(
-        json.dumps(results, ensure_ascii=False, indent=2, sort_keys=False) + "\n",
-        encoding="utf-8",
-    )
+    fd, temp_name = tempfile.mkstemp(dir=out_path.parent, prefix=".validation-", suffix=".tmp")
+    staging = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(results, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        _check_report_destination(out_path, inputs)
+        os.replace(staging, out_path)
+    finally:
+        staging.unlink(missing_ok=True)

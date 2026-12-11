@@ -23,7 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from validation.harness import run_validation, write_results  # noqa: E402
+from validation.harness import run_validation  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -37,11 +37,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
-        results = run_validation(args.manifest)
+        results = run_validation(args.manifest, out_path=args.out)
     except Exception as exc:  # explicit failure, never a silent all-missing run
         print(f"VALIDATION RUN FAILED: {exc}", file=sys.stderr)
         return 1
-    write_results(results, args.out)
     metadata = results["metadata"]
     print(
         f"evaluated {metadata['labelledCaseCount']} labelled case(s) across "

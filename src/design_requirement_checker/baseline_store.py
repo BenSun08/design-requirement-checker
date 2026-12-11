@@ -337,22 +337,30 @@ def save_baseline(
 # ---------------------------------------------------------------------------
 
 
-def _try_load_file(path: Path) -> dict[str, Any] | None:
-    """Return parsed JSON dict if ``path`` exists AND valid; else None.
+def _try_load_file(path: Path) -> tuple[str, tuple[CheckItem, ...], bytes] | None:
+    """Return checked baseline fields and the exact bytes, or None for corruption.
 
     Lets :class:`UnsupportedBaselineSchemaError` bubble so the caller can
     distinguish a forward-compatibility/downgrade scenario from mundane
     corrupt/missing files.
     """
     try:
-        raw = path.read_text(encoding="utf-8")
-        parsed: dict[str, Any] = json.loads(raw)
-        deserialize_baseline(parsed)
-        return parsed
+        raw = path.read_bytes()
+        baseline_id, items = deserialize_baseline(json.loads(raw.decode("utf-8")))
+        return baseline_id, items, raw
     except UnsupportedBaselineSchemaError:
         raise
     except (OSError, json.JSONDecodeError, ValueError):
         return None
+
+
+@dataclass(frozen=True)
+class BaselineRead:
+    items: tuple[CheckItem, ...]
+    baseline_id: str
+    source: BaselineLoadSource
+    path: Path | None = None
+    sha256: str | None = None
 
 
 def load_baseline(
@@ -379,22 +387,25 @@ def load_baseline(
 
     Never silently rewrites corrupt files.
     """
+    loaded = load_baseline_with_provenance(primary_path)
+    return loaded.items, loaded.baseline_id, loaded.source
+
+
+def load_baseline_with_provenance(primary_path: Path) -> BaselineRead:
+    """Load using the normal recovery policy and identify the bytes actually read."""
     primary_path = Path(primary_path)
-    backup_path = Path(str(primary_path) + ".bak")
+    backup_path = _backup_path(primary_path)
+    for path, source in (
+        (primary_path, BaselineLoadSource.PRIMARY),
+        (backup_path, BaselineLoadSource.BACKUP),
+    ):
+        loaded = _try_load_file(path)
+        if loaded is not None:
+            baseline_id, items, raw = loaded
+            return BaselineRead(items, baseline_id, source, path, _digest(raw))
 
-    primary_data = _try_load_file(primary_path)
-    if primary_data is not None:
-        bid, items = deserialize_baseline(primary_data)
-        return items, bid, BaselineLoadSource.PRIMARY
-
-    backup_data = _try_load_file(backup_path)
-    if backup_data is not None:
-        bid, items = deserialize_baseline(backup_data)
-        return items, bid, BaselineLoadSource.BACKUP
-
-    # Neither file exists at all → normal first-launch state.
     if not primary_path.exists() and not backup_path.exists():
-        return (), "", BaselineLoadSource.NO_BASELINE
+        return BaselineRead((), "", BaselineLoadSource.NO_BASELINE)
 
     # Both exist but neither is valid.
     raise ValueError(

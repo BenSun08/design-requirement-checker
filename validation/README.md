@@ -69,6 +69,13 @@ tests/
 - Reports reference cases only by `documentId / itemId`; they must not embed
   confidential source text.
 
+The CLI protects the manifest, labels, DOCX and baseline files from report
+output collisions, including the backup when used and path aliases. A
+successful run replaces the report atomically. Machine-readable results
+carry the loaded baseline role and hash, DOCX and label hashes, the
+manifest hash, and checker source provenance. A recovered backup is
+reported as the source of the run.
+
 ## Schema (schemaVersion 1)
 
 Machine tokens are uppercase and stable; presentation-only Chinese labels
@@ -88,7 +95,8 @@ Per-document labels (`labels/<document-id>.json`):
 |---|---|
 | `schemaVersion` | must be `1` |
 | `documentId` | anonymous ID, must match the manifest entry |
-| `documentFile` | DOCX path relative to the manifest |
+| `documentFile` | DOCX path relative to the manifest, identifying the same file as the manifest entry |
+| `documentSha256` | Lowercase SHA-256 of the exact DOCX bytes independently labelled. Required for evaluation. The example omits it because it has no source document. |
 | `labelledBy` | provenance of the independent labels (person/process, never the checker) |
 | `sanitizationState` | `sanitized` / `synthetic` / `local-only` |
 | `labels[]` | one entry per (document, CheckItem) pair — see below |

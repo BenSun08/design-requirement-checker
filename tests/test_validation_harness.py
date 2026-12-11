@@ -8,6 +8,7 @@ ground-truth separation rule).
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -99,10 +100,13 @@ def corpus(tmp_path: Path) -> Path:
     corpus_dir.mkdir()
     labels_dir = tmp_path / "labels"
     labels_dir.mkdir()
-    _build_docx(corpus_dir / "hist-001.docx")
+    docx = corpus_dir / "hist-001.docx"
+    _build_docx(docx)
+    labels = _labels_doc()
+    labels["documentSha256"] = hashlib.sha256(docx.read_bytes()).hexdigest()
     save_baseline(corpus_dir / "baseline.json", _items(), "baseline-synthetic")
     (labels_dir / "hist-001.json").write_text(
-        json.dumps(_labels_doc(), ensure_ascii=False), encoding="utf-8"
+        json.dumps(labels, ensure_ascii=False), encoding="utf-8"
     )
     manifest = {
         "schemaVersion": 1,
@@ -169,7 +173,7 @@ def test_harness_records_discrepancy(corpus: Path) -> None:
 
 def test_harness_reproducibility_metadata(corpus: Path) -> None:
     metadata = run_validation(corpus)["metadata"]
-    assert metadata["ruleRevision"] == "multiple-occurrences-v7"
+    assert metadata["ruleRevision"] == "leading-prohibition-v9"
     assert metadata["validationSchemaVersion"] == 1
     assert metadata["documentCount"] == 1
     assert metadata["labelledCaseCount"] == 3
@@ -304,3 +308,140 @@ def test_renderer_emits_measured_table_for_sanitized_run() -> None:
     assert "task3-v1" in report
     # Every metric row shows a denominator.
     assert "0/1 = 0.0%" in report
+
+
+@pytest.mark.parametrize("input_name", ["manifest", "label", "docx", "baseline", "backup"])
+@pytest.mark.parametrize("alias", ["direct", "hard-link", "symlink"])
+def test_review_cli_refuses_to_overwrite_inputs(corpus, input_name, alias):
+    from scripts.run_historical_validation import main
+
+    directory = corpus.parent
+    baseline = directory / "corpus" / "baseline.json"
+    backup = baseline.with_suffix(".json.bak")
+    baseline_path = baseline
+    if input_name == "backup":
+        baseline.replace(backup)
+        baseline.write_bytes(b"{damaged")
+        baseline_path = backup
+    inputs = {
+        "manifest": corpus,
+        "label": directory / "labels" / "hist-001.json",
+        "docx": directory / "corpus" / "hist-001.docx",
+        "baseline": baseline,
+        "backup": baseline_path,
+    }
+    selected = inputs[input_name]
+    if alias == "hard-link":
+        output = directory / "hardlink.json"
+        output.hardlink_to(selected)
+    elif alias == "symlink":
+        output = directory / "symlink.json"
+        try:
+            output.symlink_to(selected)
+        except OSError as exc:
+            pytest.skip(f"symlink unavailable: {exc}")
+    else:
+        output = selected.parent / ".." / selected.parent.name / selected.name
+
+    before = {path: path.read_bytes() for path in inputs.values()}
+    assert main([str(corpus), "--out", str(output)]) == 1
+    assert {path: path.read_bytes() for path in inputs.values()} == before
+
+
+def test_review_cli_atomic_write_failure_retains_existing_report(corpus, monkeypatch):
+    import os
+
+    from scripts.run_historical_validation import main
+
+    output = corpus.parent / "report.json"
+    previous = b'{"earlier":"report"}\n'
+    output.write_bytes(previous)
+    input_bytes = corpus.read_bytes()
+    replace = os.replace
+
+    def fail_report(src, dst):
+        if Path(dst) == output:
+            raise OSError("injected report installation failure")
+        return replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail_report)
+    assert main([str(corpus), "--out", str(output)]) == 1
+    assert output.read_bytes() == previous
+    assert corpus.read_bytes() == input_bytes
+    assert set(corpus.parent.glob("*.json")) == {corpus, output}
+
+
+def test_review_same_id_label_for_other_docx_rejected(corpus):
+    labels_path = corpus.parent / "labels" / "hist-001.json"
+    data = json.loads(labels_path.read_text(encoding="utf-8"))
+    other = Document()
+    other.add_paragraph("unrelated")
+    other.save(corpus.parent / "corpus" / "other.docx")
+    data["documentFile"] = "corpus/other.docx"
+    labels_path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="documentFile"):
+        run_validation(corpus)
+
+
+def test_review_metadata_uses_loaded_repo_and_actual_input_bytes(corpus, monkeypatch, tmp_path):
+    import subprocess
+
+    from design_requirement_checker import application
+
+    checker_dir = Path(application.__file__).resolve().parent
+    checker_head = subprocess.check_output(
+        ["git", "-C", str(checker_dir), "rev-parse", "HEAD"], text=True
+    ).strip()
+    elsewhere = tmp_path / "unrelated"
+    elsewhere.mkdir()
+    subprocess.run(["git", "init", "-q", elsewhere], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            elsewhere,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "unrelated",
+        ],
+        check=True,
+    )
+    monkeypatch.chdir(elsewhere)
+    baseline = corpus.parent / "corpus" / "baseline.json"
+    backup = baseline.with_suffix(".json.bak")
+    baseline.rename(backup)
+    baseline.write_bytes(b"{damaged")
+    result = run_validation(corpus)
+    metadata = result["metadata"]
+    assert metadata["gitCommit"] == checker_head
+    assert isinstance(metadata["gitWorktreeDirty"], bool)
+    assert metadata["checkerModule"] == str(Path(application.__file__).resolve())
+    assert metadata["baselineSource"] == {
+        "role": "backup",
+        "path": "corpus/baseline.json.bak",
+        "sha256": hashlib.sha256(backup.read_bytes()).hexdigest(),
+    }
+    doc_report = result["documents"][0]
+    assert (
+        doc_report["documentSha256"]
+        == hashlib.sha256((corpus.parent / "corpus" / "hist-001.docx").read_bytes()).hexdigest()
+    )
+    assert (
+        doc_report["labelsSha256"]
+        == hashlib.sha256((corpus.parent / "labels" / "hist-001.json").read_bytes()).hexdigest()
+    )
+
+
+def test_review_document_replaced_at_labelled_path_is_rejected(corpus):
+    # The same human ID and the same path are insufficient after replacement.
+    replacement = Document()
+    replacement.add_paragraph("new document under the same name")
+    replacement.save(corpus.parent / "corpus" / "hist-001.docx")
+    with pytest.raises(ValueError, match="documentSha256"):
+        run_validation(corpus)
