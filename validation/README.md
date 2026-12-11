@@ -143,11 +143,20 @@ To unblock, follow this workflow:
      `"sanitizationState": "local-only"`; never commit it.
 3. Assign stable anonymous IDs (`hist-001`, `hist-002`, …) and copy the
    sanitized files to `validation/corpus-local/` (or an approved location).
-4. Freeze the baseline JSON used for the run (export via 检查项管理 or copy
-   the production `baseline.json`); record its `baselineId` in the manifest
-   notes. Do not edit the baseline while labels are being produced.
+4. Freeze the saved baseline for the intended market. In the desktop app,
+   save the market's checklist, record its market ID and close all instances
+   before taking the copy. Find the market ID in
+   `<AppDataLocation>/markets/catalog/index.json` and copy the original bytes
+   from `<AppDataLocation>/markets/<marketId>/baseline.json` and, if needed
+   for recovery, its adjacent `baseline.json.bak` into an isolated corpus
+   directory. Confirm the intended saved copy and set `baselineFile` to
+   its primary filename in the corpus. Record the market ID and baseline ID
+   in the manifest notes. The report identifies whether the copied backup
+   supplied the data. Keep the source and frozen copies intact while
+   labelling. The root `baseline.json` is the legacy single-baseline file.
 5. A human reviewer — who has not looked at checker output — fills
    `labels/<id>.json` per the schema above:
+   - hash the final DOCX bytes and record the digest in `documentSha256`;
    - label every (document, item) pair that can be judged from the document;
    - include ambiguous and unsupported cases; anything not safely labelable
      gets `includeInMetrics: false` with an explicit `exclusionReason`;
@@ -176,3 +185,26 @@ To unblock, follow this workflow:
 The harness uses only the production path (`import_document` →
 `verify_document`); it never re-implements matching. Without a real corpus it
 has nothing to measure — see `reports/` for measured results once available.
+
+
+### Metric scopes
+
+The report's historical cohort includes only `local-only` and `sanitized`
+documents and their labelled cases. Use `compute_metrics(results,
+cohort="synthetic")` for fixture diagnostics isolated from history.
+Document coverage rates count each historical document once, including
+documents with excluded item labels. A labelled coverage difference is
+also included in case correctness and the discrepancy table.
+
+Strike accuracy scores one labelled document-item pair. The machine report
+lists the contributing requirement locations and each location's observed
+strike coverage. A configured occurrence can still be `PARTIAL`. Use
+`UNKNOWN` if any contributing span is unknown. Use `PARTIAL` for a partially
+struck occurrence or mixed active and struck locations. Uniform locations
+retain their common coverage. Heading locators and redundant overlap hits
+do not stand in for requirement locations.
+
+Timing change requires a valid, positive duration in each group. The tool
+reports sample counts, medians, and the tool-assisted median minus the
+manual median in seconds and as a percentage of the manual median. One
+group alone remains `NOT MEASURED`.

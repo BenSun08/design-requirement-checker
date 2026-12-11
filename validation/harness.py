@@ -30,7 +30,7 @@ from design_requirement_checker.application import (
     verify_document,
 )
 from design_requirement_checker.baseline_store import load_baseline_with_provenance
-from design_requirement_checker.domain import RULE_REVISION, CheckResult
+from design_requirement_checker.domain import RULE_REVISION, CheckResult, CheckStatus, MatchType
 from validation.schema import (
     DocumentLabels,
     ValidationManifest,
@@ -66,6 +66,7 @@ class CaseRecord:
     observed_status: str | None
     observed_comparison: str
     observed_strike: str
+    strike_evidence: tuple[dict[str, Any], ...]
     observed_coverage: str
     observed_review_reasons: tuple[str, ...]
     observed_comparison_reason: str
@@ -73,31 +74,33 @@ class CaseRecord:
     correct_status: bool
     correct_comparison: bool
     correct_strike: bool
+    correct_coverage: bool
     notes: str
 
 
-def _observed_strike(result: CheckResult) -> str:
-    """Derive the observed strike condition of a result for comparison.
-
-    This is a presentation of evidence, not a new classification: MISSING has
-    no evidence, STRUCK_OUT means every qualifying occurrence is fully struck,
-    CONFIGURED means active evidence, and UNRESOLVED reports the primary
-    evidence's coverage when available.
-    """
-    if result.status is not None:
-        if result.status.value == "missing":
-            return "NONE"
-        if result.status.value == "struck-out":
-            return "FULL"
-        if result.status.value == "configured":
-            return "NONE"
-    if result.evidence:
-        primary = next(
-            (e for e in result.evidence if e.evidence_id == result.primary_evidence_id),
-            result.evidence[0],
-        )
-        return primary.strike_coverage.value.upper()
-    return NOT_EVALUATED
+def _observed_strike(result: CheckResult) -> tuple[str, tuple[dict[str, Any], ...]]:
+    """Score one (document, item) across its distinct requirement source spans."""
+    locations = {}
+    for evidence in result.evidence:
+        if evidence.match_type is MatchType.EXPECTED_DESCRIPTION or evidence.comparison_blocker in (
+            "function-table-locator",
+            "overlapping-identity-hit",
+        ):
+            continue
+        locations[(evidence.block_id, evidence.requirement_span)] = {
+            "blockId": evidence.block_id,
+            "requirementSpan": list(evidence.requirement_span),
+            "coverage": _token(evidence.strike_coverage.value),
+        }
+    source = tuple(locations.values())
+    coverages = {row["coverage"] for row in source}
+    if not coverages:
+        return ("NONE" if result.status is CheckStatus.MISSING else NOT_EVALUATED), source
+    if "UNKNOWN" in coverages:
+        return "UNKNOWN", source
+    if len(coverages) == 1:
+        return coverages.pop(), source
+    return "PARTIAL", source
 
 
 def compare_case(
@@ -117,11 +120,12 @@ def compare_case(
         observed_status = None
         observed_comparison = NOT_EVALUATED
         observed_strike = NOT_EVALUATED
+        strike_evidence = ()
     else:
         observed_resolution = _token(result.resolution.value)
         observed_status = _token(result.status.value) if result.status else None
         observed_comparison = _token(result.comparison_state.value)
-        observed_strike = _observed_strike(result)
+        observed_strike, strike_evidence = _observed_strike(result)
 
     correct_resolution = observed_resolution == label.expected_resolution
     # Status is only meaningful when both sides are RESOLVED.
@@ -154,6 +158,7 @@ def compare_case(
         observed_status=observed_status,
         observed_comparison=observed_comparison,
         observed_strike=observed_strike,
+        strike_evidence=strike_evidence,
         observed_coverage=observed_coverage,
         observed_review_reasons=result.review_reasons if result else (),
         observed_comparison_reason=result.comparison_reason if result else "",
@@ -161,6 +166,7 @@ def compare_case(
         correct_status=correct_status,
         correct_comparison=correct_comparison,
         correct_strike=correct_strike,
+        correct_coverage=label.expected_coverage in (None, observed_coverage),
         notes=label.notes,
     )
 
@@ -331,6 +337,7 @@ def _case_to_dict(case: CaseRecord) -> dict[str, Any]:
             "status": case.observed_status,
             "comparison": case.observed_comparison,
             "strike": case.observed_strike,
+            "strikeEvidence": list(case.strike_evidence),
             "coverage": case.observed_coverage,
             "reviewReasons": list(case.observed_review_reasons),
             "comparisonReason": case.observed_comparison_reason,
@@ -340,6 +347,7 @@ def _case_to_dict(case: CaseRecord) -> dict[str, Any]:
             "status": case.correct_status,
             "comparison": case.correct_comparison,
             "strike": case.correct_strike,
+            "coverage": case.correct_coverage,
         },
         # Discrepancy classification is a human review step (T6.6); the
         # harness only leaves the placeholder here.

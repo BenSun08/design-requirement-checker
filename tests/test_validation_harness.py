@@ -143,6 +143,7 @@ def test_harness_produces_expected_case_records(corpus: Path) -> None:
         "status": True,
         "comparison": True,
         "strike": True,
+        "coverage": True,
     }
 
     case_b = cases["item-b"]
@@ -445,3 +446,59 @@ def test_review_document_replaced_at_labelled_path_is_rejected(corpus):
     replacement.save(corpus.parent / "corpus" / "hist-001.docx")
     with pytest.raises(ValueError, match="documentSha256"):
         run_validation(corpus)
+
+
+@pytest.mark.parametrize("first_row_struck", [False, True])
+def test_review_strike_score_uses_all_requirement_locations(corpus, first_row_struck):
+    import fixture_factory as fixtures
+
+    root = corpus.parent
+    path = root / "corpus" / "hist-001.docx"
+    expected = "采集ON信号，延时30min；停止驱动（D30）"
+    first = (("旧条款", True),) if first_row_struck else (("旧说明；", True), (expected, False))
+    fixtures.build_gn_description_runs(path, first, ((expected, False),))
+    save_baseline(
+        root / "corpus" / "baseline.json",
+        (CheckItem("gn", "GN36", "票机延时退电功能", "票机延时", expected_description=expected),),
+        "synthetic-gn",
+    )
+    labels_path = root / "labels" / "hist-001.json"
+    labels = json.loads(labels_path.read_text(encoding="utf-8"))
+    labels["documentSha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    labels["labels"] = [
+        {
+            "itemId": "gn",
+            "expectedResolution": "RESOLVED",
+            "expectedStatus": "CONFIGURED",
+            "expectedComparison": "SAME",
+            "expectedStrike": "PARTIAL",
+        }
+    ]
+    labels_path.write_text(json.dumps(labels), encoding="utf-8")
+
+    (case,) = run_validation(corpus)["cases"]
+    assert case["observed"]["status"] == "CONFIGURED"
+    assert case["observed"]["strike"] == "PARTIAL"
+    assert case["correct"]["strike"]
+    assert [row["coverage"] for row in case["observed"]["strikeEvidence"]] == [
+        "FULL" if first_row_struck else "PARTIAL",
+        "NONE",
+    ]
+
+
+def test_review_coverage_difference_appears_in_discrepancies(corpus):
+    from validation.metrics import compute_metrics
+    from validation.report import render_report
+
+    labels_path = corpus.parent / "labels" / "hist-001.json"
+    labels = json.loads(labels_path.read_text(encoding="utf-8"))
+    # Exercise the historical renderer in memory; all files in the corpus are synthetic.
+    labels["labels"][0]["expectedCoverage"] = "LIMITED"
+    labels_path.write_text(json.dumps(labels), encoding="utf-8")
+    results = run_validation(corpus)
+    results["documents"][0]["sanitizationState"] = "sanitized"
+    case = results["cases"][0]
+    assert not case["correct"]["coverage"]
+    report = render_report(results, compute_metrics(results))
+    assert "hist-001 / item-a" in report
+    assert "coverage: LIMITED → COMPLETE" in report

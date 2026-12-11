@@ -290,3 +290,51 @@ def test_render_text_shows_denominators() -> None:
     text = metrics.render_text()
     assert "1/1 = 100.0%" in text
     assert "N/A (0/0)" in text  # strike/comparison unlabelled
+
+
+def test_review_mixed_corpus_historical_denominators_exclude_synthetic():
+    results = {
+        "documents": [
+            {"documentId": "real", "sanitizationState": "local-only", "coverage": "COMPLETE"},
+            {"documentId": "redacted", "sanitizationState": "sanitized", "coverage": "LIMITED"},
+            {"documentId": "synthetic", "sanitizationState": "synthetic", "coverage": "LIMITED"},
+        ],
+        "cases": [
+            dict(_case("CONFIGURED", "CONFIGURED"), documentId="real"),
+            dict(_case("CONFIGURED", "MISSING", coverage="LIMITED"), documentId="redacted"),
+            dict(_case("MISSING", "CONFIGURED", coverage="LIMITED"), documentId="synthetic"),
+        ],
+    }
+    historical = compute_metrics(results).as_dict()
+    assert historical["presence"]["precision"]["display"] == "1/1 = 100.0%"
+    assert historical["presence"]["recall"]["display"] == "1/2 = 50.0%"
+    assert historical["coverage"]["limitedDocuments"]["display"] == "1/2 = 50.0%"
+    synthetic = compute_metrics(results, cohort="synthetic").as_dict()
+    assert synthetic["presence"]["precision"]["display"] == "0/1 = 0.0%"
+    assert synthetic["coverage"]["limitedDocuments"]["display"] == "1/1 = 100.0%"
+
+
+def test_review_partial_timing_groups_are_not_measured():
+    for manual, assisted in (([600], []), ([], [120]), ([None, False, 0, -5, float("inf")], [120])):
+        result = compute_metrics(
+            {
+                "reviewTiming": {"manualOnlySeconds": manual, "toolAssistedSeconds": assisted},
+            }
+        ).as_dict()["reviewTime"]
+        assert result["status"] == "NOT MEASURED"
+        assert result["manualOnlySamples"] == (1 if manual == [600] else 0)
+        assert result["toolAssistedSamples"] == len(assisted)
+        assert result["changeSeconds"] is None
+        assert result["changePercent"] is None
+
+
+def test_review_timing_change_uses_group_medians():
+    results = {"reviewTiming": {"manualOnlySeconds": [10, 20, 90], "toolAssistedSeconds": [4, 6]}}
+    timing = compute_metrics(results).as_dict()["reviewTime"]
+    assert timing["status"] == "MEASURED"
+    assert timing["manualOnlySamples"] == 3
+    assert timing["toolAssistedSamples"] == 2
+    assert timing["manualOnlyMedianSeconds"] == 20
+    assert timing["toolAssistedMedianSeconds"] == 5
+    assert timing["changeSeconds"] == -15
+    assert timing["changePercent"] == -75

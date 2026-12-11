@@ -24,6 +24,8 @@ and the unresolved rate *separately*, with denominators.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
+from statistics import median
 from typing import Any
 
 #: Ground-truth / prediction tokens treated as "presence positive".
@@ -90,20 +92,40 @@ class Metrics:
         return "\n".join(lines)
 
 
-def compute_metrics(results: dict[str, Any]) -> Metrics:
+HISTORICAL_SOURCES = frozenset({"local-only", "sanitized"})
+SYNTHETIC_SOURCES = frozenset({"synthetic"})
+
+
+def cohort_documents(results: dict[str, Any], sources: frozenset[str]) -> list[dict[str, Any]]:
+    return [row for row in results.get("documents", []) if row.get("sanitizationState") in sources]
+
+
+def compute_metrics(results: dict[str, Any], *, cohort: str | None = None) -> Metrics:
     """Compute all Task 6 metrics from harness result data.
 
     Only cases with ``includeInMetrics`` true enter the measurements;
     excluded cases are counted but never graded.
     """
-    cases = [c for c in results.get("cases", []) if c.get("includeInMetrics", True)]
-    excluded = [c for c in results.get("cases", []) if not c.get("includeInMetrics", True)]
+    documents = results.get("documents", [])
+    run_cases = results.get("cases", [])
+    cohorts = {"historical": HISTORICAL_SOURCES, "synthetic": SYNTHETIC_SOURCES}
+    if cohort is None and any("sanitizationState" in doc for doc in documents):
+        cohort = "historical" if cohort_documents(results, HISTORICAL_SOURCES) else "synthetic"
+    if cohort is not None:
+        if cohort not in cohorts:
+            raise ValueError(f"unknown evaluation cohort: {cohort}")
+        documents = cohort_documents(results, cohorts[cohort])
+        ids = {doc["documentId"] for doc in documents}
+        run_cases = [case for case in run_cases if case["documentId"] in ids]
+    cases = [c for c in run_cases if c.get("includeInMetrics", True)]
+    excluded = [c for c in run_cases if not c.get("includeInMetrics", True)]
 
     tp = tn = fp = fn = 0
     both_resolved = status_correct = 0
     observed_unresolved = expected_unresolved = 0
     strike_labelled = strike_correct = 0
     comparison_labelled = comparison_correct = 0
+    coverage_labelled = coverage_correct = 0
 
     for case in cases:
         expected = case["expected"]
@@ -147,8 +169,12 @@ def compute_metrics(results: dict[str, Any]) -> Metrics:
             if correct["comparison"]:
                 comparison_correct += 1
 
+        if expected.get("coverage") is not None:
+            coverage_labelled += 1
+            if observed.get("coverage") == expected["coverage"]:
+                coverage_correct += 1
+
     # Per-document coverage.
-    documents = results.get("documents", [])
     doc_count = len(documents)
     limited_docs = sum(1 for d in documents if d.get("coverage") == "LIMITED")
     warned_docs = sum(1 for d in documents if d.get("coverageWarnings"))
@@ -183,13 +209,14 @@ def compute_metrics(results: dict[str, Any]) -> Metrics:
         },
         "strike": {
             "accuracy": _count(strike_correct, strike_labelled).as_dict(),
-            "note": "only cases with an independently labelled expectedStrike",
+            "note": "one labelled document-item aggregate across qualifying locations",
         },
         "comparison": {
             "accuracy": _count(comparison_correct, comparison_labelled).as_dict(),
             "note": "only cases with an independently labelled expectedComparison",
         },
         "coverage": {
+            "labelledAccuracy": _count(coverage_correct, coverage_labelled).as_dict(),
             "limitedDocuments": _count(limited_docs, doc_count).as_dict(),
             "limitedCaseRate": _count(limited_cases, case_count).as_dict(),
             "unsupportedWarningDocumentRate": _count(warned_docs, doc_count).as_dict(),
@@ -205,31 +232,32 @@ def _review_time(results: dict[str, Any]) -> dict[str, Any]:
     If no timing study has been recorded in the results, the value is
     explicitly NOT MEASURED — never inferred from subjective impressions.
     """
-    timing = results.get("reviewTiming")
-    if not timing:
-        return {
-            "status": "NOT MEASURED",
-            "manualOnlySamples": 0,
-            "toolAssistedSamples": 0,
-            "note": "no real review-timing study has been recorded",
-        }
-    manual = timing.get("manualOnlySeconds", [])
-    assisted = timing.get("toolAssistedSeconds", [])
+    timing = results.get("reviewTiming") or {}
 
-    def _median(values: list[float]) -> float | None:
-        if not values:
-            return None
-        ordered = sorted(values)
-        mid = len(ordered) // 2
-        if len(ordered) % 2:
-            return float(ordered[mid])
-        return (ordered[mid - 1] + ordered[mid]) / 2
+    def valid_samples(field: str) -> list[float]:
+        values = timing.get(field, [])
+        return [
+            value
+            for value in values
+            if type(value) in (int, float) and isfinite(value) and value > 0
+        ]
+
+    manual = valid_samples("manualOnlySeconds")
+    assisted = valid_samples("toolAssistedSeconds")
+    manual_median = median(manual) if manual else None
+    assisted_median = median(assisted) if assisted else None
+    change = percent = None
+    if manual_median is not None and assisted_median is not None:
+        change = assisted_median - manual_median
+        percent = 100 * change / manual_median
 
     return {
-        "status": "MEASURED",
+        "status": "MEASURED" if change is not None else "NOT MEASURED",
         "manualOnlySamples": len(manual),
         "toolAssistedSamples": len(assisted),
-        "manualOnlyMedianSeconds": _median(manual),
-        "toolAssistedMedianSeconds": _median(assisted),
+        "manualOnlyMedianSeconds": manual_median,
+        "toolAssistedMedianSeconds": assisted_median,
+        "changeSeconds": change,
+        "changePercent": percent,
         "procedure": timing.get("procedure", ""),
     }
