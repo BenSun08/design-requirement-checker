@@ -28,6 +28,7 @@ from design_requirement_checker.domain import (
     Resolution,
     StrikeCoverage,
     TableCellCoordinates,
+    require_unique_item_ids,
 )
 
 # --- normalization allowlist (S6: N1/N2/N3 only; nothing else) --------------
@@ -949,6 +950,7 @@ def verify(
         if cancel_check is not None and cancel_check():
             raise VerificationCancelled("verification cancelled at a checkpoint")
 
+    require_unique_item_ids(check_items)
     by_item: dict[str, list[_Occurrence]] = {item.item_id: [] for item in check_items}
     item_terms = [(item, _search_terms(item)) for item in check_items]
     heading_owners: dict[int, set[str]] = {}

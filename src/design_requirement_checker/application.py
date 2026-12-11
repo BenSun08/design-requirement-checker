@@ -35,6 +35,8 @@ from design_requirement_checker.domain import (
     CheckResult,
     Coverage,
     Document,
+    DuplicateCheckItemIdError,
+    require_unique_item_ids,
 )
 from design_requirement_checker.matching import VerificationCancelled, normalize
 from design_requirement_checker.matching import verify as run_matching
@@ -104,7 +106,16 @@ def verify_document(
     """
     enabled = tuple(item for item in check_items if item.enabled)
     try:
+        require_unique_item_ids(check_items)
         results = run_matching(document, enabled, cancel_check)
+    except DuplicateCheckItemIdError:
+        return VerificationOutcome(
+            document_id=document.document_id,
+            coverage=document.coverage,
+            coverage_warnings=document.warnings,
+            state=VerificationState.FAILED,
+            results=(),
+        )
     except VerificationCancelled:
         return VerificationOutcome(
             document_id=document.document_id,

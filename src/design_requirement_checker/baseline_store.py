@@ -26,7 +26,12 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
-from design_requirement_checker.domain import CheckItem, CheckItemAlias, Market
+from design_requirement_checker.domain import (
+    CheckItem,
+    CheckItemAlias,
+    Market,
+    require_unique_item_ids,
+)
 
 if sys.platform == "win32":
     import msvcrt
@@ -172,7 +177,7 @@ def deserialize_baseline(data: dict[str, Any]) -> tuple[str, tuple[CheckItem, ..
     sv = data.get("schemaVersion")
     if sv is None:
         raise ValueError("missing schemaVersion")
-    if not isinstance(sv, int):
+    if type(sv) is not int:
         raise ValueError("schemaVersion must be an integer")
     if sv != SCHEMA_VERSION:
         raise UnsupportedBaselineSchemaError(
@@ -180,7 +185,7 @@ def deserialize_baseline(data: dict[str, Any]) -> tuple[str, tuple[CheckItem, ..
         )
 
     bid = data.get("baselineId")
-    if not isinstance(bid, str) or not bid:
+    if not isinstance(bid, str) or not bid.strip():
         raise ValueError("baselineId must be a non-empty string")
 
     items_raw = data.get("items")
@@ -196,6 +201,7 @@ def deserialize_baseline(data: dict[str, Any]) -> tuple[str, tuple[CheckItem, ..
         except (TypeError, ValueError) as exc:
             raise ValueError(f"item[{idx}] invalid: {exc}") from exc
         items.append(item)
+    require_unique_item_ids(items)
     return bid, tuple(items)
 
 
@@ -273,9 +279,10 @@ def save_baseline(
             including an empty ``baseline_id`` — the persistence layer will
             never write an empty identity even if higher layers regress.
     """
-    if not baseline_id or not baseline_id.strip():
+    if not isinstance(baseline_id, str) or not baseline_id.strip():
         raise ValueError("baseline_id must be a non-empty string (not whitespace-only)")
 
+    require_unique_item_ids(items)
     primary_path = Path(primary_path)
     dir_path = primary_path.parent
     dir_path.mkdir(parents=True, exist_ok=True)
@@ -304,6 +311,9 @@ def save_baseline(
                     dst_fh.flush()
                     os.fsync(dst_fh.fileno())
             _phase_replace(temp_bak_path, str(primary_path) + ".bak", phase=1)
+        else:
+            # When recovery depends on the backup, refuse a future format.
+            _try_load_file(primary_path.with_suffix(primary_path.suffix + ".bak"))
 
         # --- Phase 3: install new primary ---
         _phase_replace(temp_new_path, str(primary_path), phase=2)

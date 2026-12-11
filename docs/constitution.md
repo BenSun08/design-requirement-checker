@@ -290,8 +290,10 @@ files present but no usable copy → explicit failure;
 unsupported schema → explicit failure (distinct from corruption, on load
 **and** save). Never silently overwrite corrupt primary data during load.
 
-Strict validation of all persisted fields; no silent coercion of malformed
-JSON. Disabled items are persisted but excluded from verification; empty
+Strict validation of all persisted fields. Baseline and required item and
+alias strings must contain non-whitespace text. Item IDs must be unique
+within a baseline, including disabled items. The baseline schema version
+is a JSON integer and boolean values are invalid. Disabled items are persisted but excluded from verification; empty
 `expected_description` is allowed; duplicate code is rejected; duplicate name
 and overlapping detection phrases are flagged; delete requires explicit
 confirmation.

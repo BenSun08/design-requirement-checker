@@ -2182,3 +2182,15 @@ def test_review_cancellation_after_candidate_checkpoint(tmp_path, monkeypatch, s
         outcome = future.result(timeout=5)
     assert outcome.state is VerificationState.CANCELLED
     assert outcome.results == ()
+
+
+def test_review_duplicate_item_identity_fails_verification_without_cross_association(tmp_path):
+    from dataclasses import replace
+
+    document = import_document(fixtures.build_review_prohibition(tmp_path / "same-id.docx"))
+    assert isinstance(document, Document)
+    a = _high_voltage_item()
+    b = replace(a, code="B", name="低压控制", detection_phrase="关闭低压", expected_description="")
+    outcome = verify_document(document, (a, b))
+    assert outcome.state is VerificationState.FAILED
+    assert outcome.results == ()
