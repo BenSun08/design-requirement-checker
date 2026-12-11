@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -347,6 +349,39 @@ def test_review_cli_refuses_to_overwrite_inputs(corpus, input_name, alias):
     before = {path: path.read_bytes() for path in inputs.values()}
     assert main([str(corpus), "--out", str(output)]) == 1
     assert {path: path.read_bytes() for path in inputs.values()} == before
+
+
+@pytest.mark.parametrize("missing_primary", [False, True], ids=["unused-backup", "missing-primary"])
+def test_cli_preserves_both_baseline_paths(corpus, missing_primary):
+    primary = corpus.parent / "corpus" / "baseline.json"
+    backup = primary.with_suffix(".json.bak")
+    backup.write_bytes(primary.read_bytes() + b"\n")
+    output = backup
+    if missing_primary:
+        # Test against the behavior of the volume containing the fixture.
+        case_alias = primary.with_name("BASELINE.JSON")
+        if not case_alias.is_file():
+            pytest.skip("requires a case-insensitive filesystem")
+        primary.unlink()
+        output = case_alias
+    original_primary = None if missing_primary else primary.read_bytes()
+    original_backup = backup.read_bytes()
+    script = Path(__file__).resolve().parents[1] / "scripts" / "run_historical_validation.py"
+
+    result = subprocess.run(
+        [sys.executable, str(script), str(corpus), "--out", str(output)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    saved_primary = primary.read_bytes() if primary.exists() else None
+    assert (result.returncode, saved_primary, backup.read_bytes()) == (
+        1,
+        original_primary,
+        original_backup,
+    ), result.stderr
+    assert "report output collides with an input" in result.stderr
 
 
 def test_review_cli_atomic_write_failure_retains_existing_report(corpus, monkeypatch):

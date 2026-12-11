@@ -234,10 +234,11 @@ def run_validation(manifest_path: Path, *, out_path: Path | None = None) -> dict
     base = manifest_path.parent
 
     primary_path = base / manifest.baseline_file
+    backup_path = primary_path.with_suffix(primary_path.suffix + ".bak")
     baseline = load_baseline_with_provenance(primary_path)
     if baseline.path is None:
         raise RuntimeError(f"baseline load failed: no baseline at {primary_path}")
-    inputs = [manifest_path, primary_path, baseline.path]
+    inputs = [manifest_path, primary_path, backup_path]
     for entry in manifest.documents:
         inputs.extend((base / entry.document_file, base / entry.labels_file))
     if out_path is not None:
@@ -357,8 +358,18 @@ def _case_to_dict(case: CaseRecord) -> dict[str, Any]:
 
 
 def _check_report_destination(out_path: Path, inputs: list[Path] | tuple[Path, ...]) -> None:
+    destination = out_path.resolve()
     for path in inputs:
         if same_input_file(path, out_path):
+            raise ValueError(f"report output collides with an input: {path}")
+        reserved = path.resolve()
+        # A missing input slot has no file identity to compare on case-insensitive volumes.
+        if (
+            reserved.name.casefold() == destination.name.casefold()
+            and not reserved.exists()
+            and not destination.exists()
+            and same_input_file(reserved.parent, destination.parent)
+        ):
             raise ValueError(f"report output collides with an input: {path}")
 
 

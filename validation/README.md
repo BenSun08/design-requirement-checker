@@ -69,9 +69,10 @@ tests/
 - Reports reference cases only by `documentId / itemId`; they must not embed
   confidential source text.
 
-The CLI protects the manifest, labels, DOCX and baseline files from report
-output collisions, including the backup when used and path aliases. A
-successful run replaces the report atomically. Machine-readable results
+The CLI protects the manifest, labels, DOCX and both baseline paths from
+report output collisions, including an unused backup. Missing baseline
+paths reserve case variants of their filenames in the same directory.
+A successful run replaces the report atomically. Machine-readable results
 carry the loaded baseline role and hash, DOCX and label hashes, the
 manifest hash, and checker source provenance. A recovered backup is
 reported as the source of the run.

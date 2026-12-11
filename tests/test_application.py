@@ -1848,6 +1848,29 @@ def test_f11_concurrent_first_saves_share_the_market_baseline_identity(
     assert _pair_snapshot(uk) == (None, None)
 
 
+def test_market_save_preserves_backup_with_unsupported_schema(f11_legacy_root):
+    from design_requirement_checker import application as app
+    from design_requirement_checker.baseline_store import UnsupportedBaselineSchemaError
+
+    legacy, _, _, primary, raw = f11_legacy_root
+    app.initialize_market_catalog()
+    app.save_market_baseline("UK", ())
+    backup = primary.with_suffix(".json.bak")
+    future_backup = raw.replace(b'"schemaVersion": 1', b'"schemaVersion": 2')
+    backup.write_bytes(future_backup)
+    saved = app.load_market_baseline("UK")
+    assert saved.source == "primary"
+    original_primary = primary.read_bytes()
+    replacement = CheckItem("new-item", "GN-2", "Cooling", "Enable cooling")
+
+    with pytest.raises(UnsupportedBaselineSchemaError, match="unsupported schemaVersion: 2"):
+        app.save_market_baseline("UK", (replacement,), expected=saved)
+
+    assert primary.read_bytes() == original_primary
+    assert backup.read_bytes() == future_backup
+    assert not legacy.exists()
+
+
 def test_f11_damaged_market_save_requires_same_files(f11_legacy_root):
     from design_requirement_checker import application as app
     from design_requirement_checker import baseline_store as store

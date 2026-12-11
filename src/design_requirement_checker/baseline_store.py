@@ -273,10 +273,9 @@ def save_baseline(
 
     Raises:
         OSError: on mkdir, write, fsync, or replace failures.
-        UnsupportedBaselineSchemaError: when the existing primary was written
-            with a schemaVersion this build does not understand. Primary and
-            backup are left byte-identical — a direct production caller
-            cannot silently overwrite unsupported-schema data.
+        UnsupportedBaselineSchemaError: when either existing file has a
+            schemaVersion this build does not understand. The primary and
+            backup are left byte-identical.
         ValueError: on validation defects in the serialized data shape,
             including an empty ``baseline_id`` — the persistence layer will
             never write an empty identity even if higher layers regress.
@@ -286,6 +285,7 @@ def save_baseline(
 
     require_unique_item_ids(items)
     primary_path = Path(primary_path)
+    backup_path = _backup_path(primary_path)
     dir_path = primary_path.parent
     dir_path.mkdir(parents=True, exist_ok=True)
 
@@ -302,7 +302,10 @@ def save_baseline(
             os.fsync(fh.fileno())
 
         # --- Phase 2: backup preparation (only if primary is VALID) ---
-        if _validate_primary_for_backup(primary_path):
+        primary_valid = _validate_primary_for_backup(primary_path)
+        # Even an unused backup may be a newer format. Check before rotating the pair.
+        _try_load_file(backup_path)
+        if primary_valid:
             fd2, temp_bak_path = tempfile.mkstemp(
                 prefix=".tmp_bak_", suffix=".json", dir=str(dir_path)
             )
@@ -312,10 +315,7 @@ def save_baseline(
                     shutil.copyfileobj(src_fh, dst_fh)
                     dst_fh.flush()
                     os.fsync(dst_fh.fileno())
-            _phase_replace(temp_bak_path, str(primary_path) + ".bak", phase=1)
-        else:
-            # When recovery depends on the backup, refuse a future format.
-            _try_load_file(primary_path.with_suffix(primary_path.suffix + ".bak"))
+            _phase_replace(temp_bak_path, str(backup_path), phase=1)
 
         # --- Phase 3: install new primary ---
         _phase_replace(temp_new_path, str(primary_path), phase=2)
