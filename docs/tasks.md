@@ -581,7 +581,7 @@ with the temporary home configured.
 | 21. Review timing and input freeze | Single-group timing was reported MEASURED and two-group delta was absent. Verified sample counts, medians and change. The guide now freezes the selected market's actual primary and backup inputs. | `840e559` |
 | 22. Synthetic validation | Task 6 tooling was exercised solely against isolated synthetic files. Historical metrics, thresholds and pilot scope remain deferred. | `a68174c`, `840e559` |
 | 23. Windows quality gate | The structural test failed on the shared PowerShell step. Each quality command now gates the packaging step independently. Local structural test passed; Windows build dispatch NOT RUN. | `a3a9fee` |
-| 24. Repository study pack | Two ZIP collision cases and a stale offline anchor reproduced. Authored links, custom ZIP root and transfer guidance, no-overwrite behavior and offline Chrome navigation verified. The committed .ua graph remains labelled with its historical SHA. | `60ac25e` |
+| 24. Repository study pack | Two ZIP collision cases and a stale offline anchor reproduced. Authored links, custom ZIP root and transfer guidance, no-overwrite behavior and offline Chrome navigation verified. The browser checker now verifies nested page enumeration, with 156 visits across the two widths. The committed .ua graph remains labelled with its historical SHA. | `60ac25e` and browser-check follow-up |
 | 25. Canonical and release documentation | Current multi-market and rollback paths documented. The confirmed existing v1.0.0 Release, v0.1, prototypes and rule history are retained. Package version and release positioning await owner disposition. | This documentation commit |
 | 26. Delivery evidence | Baseline CI is recorded above. Candidate remote source CI, Windows onedir packaging, Windows artifact inspection, human-operated native GUI and real power-loss recovery are NOT RUN. Task 7 Windows 10/11 standard-user offline deployment is DEFERRED. | This documentation commit |
 
@@ -601,7 +601,7 @@ root. All document and persistence probes used synthetic data.
 | git diff --check | PASS for the clean checkout and the candidate range |
 | Native macOS Qt automated acceptance | PASS for two-market SAME/DIFFERENT review, failed reimport and empty result list |
 | Archived v1.0.0 source with isolated AppData | PASS, read only the original root pair after v2 market writes; root bytes unchanged |
-| Candidate study pack | PASS for clean source provenance, custom ZIP root and instructions, both directory and ZIP integrity checks, offline dependencies, local links and Chrome smoke |
+| Candidate study pack | PASS for clean source provenance, custom ZIP root and instructions, both directory and ZIP integrity checks, offline dependencies, 29,203 local links and 156 offline visits covering all 78 HTML pages at both widths |
 | Candidate macOS and Windows remote source CI | NOT RUN |
 | Windows onedir build and packaged artifact inspection | NOT RUN |
 | Human-operated native GUI acceptance | NOT RUN |

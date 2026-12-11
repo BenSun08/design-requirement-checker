@@ -5,6 +5,22 @@ import {resolve, join, basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 const [packArg, nodeToolsArg, screenshotsArg] = process.argv.slice(2);
 const pack = resolve(packArg);
+async function htmlPages(directory) {
+  const pages = [];
+  for (const entry of await readdir(directory, {withFileTypes: true})) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) {
+      pages.push(...await htmlPages(path));
+    } else if (entry.isFile() && entry.name.endsWith('.html')) {
+      pages.push(path);
+    }
+  }
+  return pages;
+}
+
+const files = (await htmlPages(pack)).sort();
+assert(files.includes(join(pack, 'index.html')), 'Pack landing page not enumerated');
+assert(files.includes(join(pack, '06-learning-path/exercises.html')), 'Nested pages not enumerated');
 const {default: puppeteer} = await import(pathToFileURL(
   resolve(nodeToolsArg, 'node_modules/puppeteer/lib/puppeteer/puppeteer.js')
 ).href);
@@ -22,11 +38,10 @@ try {
   page.on('request', request => {
     if (/^https?:/i.test(request.url())) external.push(request.url());
   });
-  const files = (await readdir(pack, {recursive: true})).filter(f => f.endsWith('.html'));
   for (const width of [1440, 390]) {
     await page.setViewport({width, height: 900, deviceScaleFactor: 1});
     for (const file of files) {
-      await page.goto(pathToFileURL(join(pack, file)).href, {waitUntil: 'load'});
+      await page.goto(pathToFileURL(file).href, {waitUntil: 'load'});
       const state = await page.evaluate(() => ({
         title: document.title,
         broken: [...document.images].filter(i => !i.complete || !i.naturalWidth).map(i => i.src),
