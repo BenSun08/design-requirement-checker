@@ -3834,3 +3834,45 @@ def test_review_cancel_rejects_already_queued_completion(qapp) -> None:
         assert window.results == ()
     finally:
         window.close()
+
+
+def test_review_failed_reimport_clears_old_results_and_query(
+    qapp, tmp_path, monkeypatch, worker_window
+):
+    from PySide6.QtWidgets import QFileDialog
+
+    valid = fixtures.build_normal(tmp_path / "valid.docx")
+    invalid = tmp_path / "invalid.docx"
+    invalid.write_bytes(b"not a Word package")
+    files = iter((valid, invalid))
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", lambda *args, **kwargs: (str(next(files)), "")
+    )
+    window = worker_window(check_items=(_item("a", "plain"),))
+    window._empty_import_button.click()
+    assert _process_until(qapp, lambda: window.state is UiState.READY)
+    old_document = window._document
+    old_generation = window._op_generation
+    window._run_button.click()
+    assert _process_until(qapp, lambda: window.state is UiState.COMPLETED)
+    window._filter_buttons["已配置"].click()
+    window._search_input.setText(window.results[0].check_item.code)
+    assert window._result_list.currentItem() is not None
+    assert window._detail_result is not None
+
+    window._import_button.click()
+    assert window.state is UiState.IMPORTING
+    assert window.results == ()
+    assert window._result_list.count() == 0
+    assert window._detail_result is None
+    assert window._search_input.text() == ""
+    assert window._filter_buttons["全部"].isChecked()
+    assert _process_until(qapp, lambda: window.state is UiState.FAILED)
+    assert window._document is None
+    assert window._result_list.count() == 0
+    assert not window._on_import_finished(old_document, old_generation)
+    assert "无法读取所选文件" in window._detail_view.toPlainText()
+    window._search_input.setText("more")
+    window._filter_buttons["仅异常"].click()
+    assert window._result_list.count() == 0
+    assert "无法读取所选文件" in window._detail_view.toPlainText()

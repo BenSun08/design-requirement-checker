@@ -118,7 +118,9 @@ class ItemEditorDialog(QDialog):
         alias_text = ""
         if existing:
             alias_text = "\n".join(a.text for a in existing.aliases)
-        self._aliases_edit = QTextEdit(alias_text)
+        self._aliases_edit = QTextEdit()
+        self._aliases_edit.setPlainText(alias_text)
+        self._original_alias_editor_text = self._aliases_edit.toPlainText()
         self._aliases_edit.setPlaceholderText("每行一个别名，可留空")
         self._aliases_edit.setMinimumHeight(64)
         self._aliases_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
@@ -194,10 +196,13 @@ class ItemEditorDialog(QDialog):
         self._error_label.setVisible(False)
 
         # --- Build candidate aliases ---
-        raw_aliases = [
-            line.strip() for line in self._aliases_edit.toPlainText().splitlines() if line.strip()
-        ]
-        aliases = self._build_aliases(raw_aliases)
+        alias_editor_text = self._aliases_edit.toPlainText()
+        if self._existing is not None and alias_editor_text == self._original_alias_editor_text:
+            aliases = self._existing.aliases
+        else:
+            aliases = self._build_aliases(
+                [line for line in alias_editor_text.splitlines() if line.strip()]
+            )
 
         # --- Build candidate item ---
         self._candidate = CheckItem(
@@ -232,7 +237,8 @@ class ItemEditorDialog(QDialog):
         """
         if self._existing is None:
             return tuple(
-                CheckItemAlias(alias_id=uuid.uuid4().hex, text=t, notes="") for t in new_texts
+                CheckItemAlias(alias_id=uuid.uuid4().hex, text=t.strip(), notes="")
+                for t in new_texts
             )
 
         # text → pending existing aliases in source order; one occurrence
@@ -244,9 +250,9 @@ class ItemEditorDialog(QDialog):
 
         result: list[CheckItemAlias] = []
         for t in new_texts:
-            pending = existing_by_text.get(t)
+            pending = existing_by_text.get(t) or existing_by_text.get(t.strip())
             if pending:
                 result.append(pending.popleft())
             else:
-                result.append(CheckItemAlias(alias_id=uuid.uuid4().hex, text=t, notes=""))
+                result.append(CheckItemAlias(alias_id=uuid.uuid4().hex, text=t.strip(), notes=""))
         return tuple(result)

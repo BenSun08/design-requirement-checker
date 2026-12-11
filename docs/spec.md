@@ -273,7 +273,8 @@ local baseline:
 
 - Add/edit dialog: required code (unique), name, detection phrase; optional
   expected description, category, notes; aliases one per line. Stable
-  `item_id`/`alias_id` survive edits and restarts.
+  `item_id`/`alias_id` survive edits and restarts. An unchanged alias retains
+  its original text and notes, including legacy leading or trailing spaces.
 - Expected descriptions, aliases and notes use multiline editors. The
   resizable editor defaults to 760 × 640 (minimum 560 × 520); its form
   scrolls at smaller sizes while save/cancel remain reachable. Management
@@ -308,6 +309,9 @@ user baseline directory survives replacement.
 
 ## 11. Error / recovery behavior
 
+- Selecting a replacement DOCX clears the previous document, results,
+  selected evidence and result query immediately. Search and filters leave
+  import failure details in place.
 - Import failure: categorized explicit error (file-access / invalid or
   unreadable document / unexpected parser error); state stays consistent;
   never an all-missing success.

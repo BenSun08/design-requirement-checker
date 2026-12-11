@@ -1113,3 +1113,28 @@ class TestPrototypeManagementLayout:
             )
         )
         dlg.close()
+
+
+@pytest.mark.parametrize("edit", ["category", "replace", "delete"])
+def test_review_legacy_alias_survives_unrelated_edit(qapp, edit) -> None:
+    from design_requirement_checker.ui.item_editor_dialog import ItemEditorDialog
+
+    item = _with_alias(_item("a"), text=" 旧别名 ", notes="keep original notes")
+    dialog = ItemEditorDialog(existing=item)
+    if edit == "category":
+        dialog._category_edit.setText("新类别")
+    else:
+        dialog._aliases_edit.setPlainText(" 新内容 " if edit == "replace" else "")
+    dialog._on_save()
+    candidate = dialog.candidate()
+    assert candidate is not None
+    if edit == "category":
+        assert candidate.category == "新类别"
+        assert candidate.aliases == item.aliases
+    elif edit == "replace":
+        (alias,) = candidate.aliases
+        assert alias.text == "新内容"
+        assert alias.alias_id != item.aliases[0].alias_id
+        assert alias.notes == ""
+    else:
+        assert not candidate.aliases

@@ -20,6 +20,7 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QObject, QSignalBlocker, QSize, Qt, QThread, QTimer, QUrl
@@ -1388,6 +1389,8 @@ class MainWindow(QMainWindow):
         when it survives a filter/search change, otherwise the first visible
         row is selected so the detail pane always shows a current result.
         """
+        if not self._results and self._state is not UiState.COMPLETED:
+            return
         previous = self._result_list.currentItem()
         previous_result = previous.data(Qt.ItemDataRole.UserRole) if previous is not None else None
         self._result_list.clear()
@@ -2011,8 +2014,10 @@ class MainWindow(QMainWindow):
         self._op_generation += 1
         generation = self._op_generation
         self._state = UiState.IMPORTING
-        self._results = ()
-        self._update_summary()
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+        self._clear_import_context()
+        self._doc_name_label.setText(Path(path).name)
         self._progress.setVisible(True)
         self._set_doc_state("正在导入…")
         self.statusBar().showMessage("正在读取文档…")
@@ -2396,9 +2401,7 @@ class MainWindow(QMainWindow):
         self._progress.setVisible(False)
         if category == "import-error":
             self._state = UiState.FAILED
-            self._document = None
-            self._results = ()
-            self._update_summary()
+            self._clear_import_context()
             self._set_doc_state("导入失败")
             self._summary_label.setText("导入失败：出现意外错误")
             self._summary_label.setVisible(True)
@@ -2433,16 +2436,24 @@ class MainWindow(QMainWindow):
             f" · 覆盖范围：{coverage_text}"
         )
 
-    def _show_failure(self, failure: ImportFailure) -> None:
+    def _clear_import_context(self) -> None:
         self._document = None
-        self._results = ()
-        self._update_summary()
+        self._clear_verification_results()
+        with QSignalBlocker(self._search_input):
+            self._search_input.clear()
+        self._set_filter("全部")
+        self._summary_label.clear()
+        self._summary_label.setVisible(False)
+        self._warnings_label.clear()
+        self._warnings_label.setVisible(False)
+
+    def _show_failure(self, failure: ImportFailure) -> None:
         self._state = UiState.FAILED
+        self._clear_import_context()
+        self._doc_name_label.setText(failure.filename)
         self._set_doc_state("导入失败")
         self._summary_label.setText(f"导入失败：{failure.filename}")
         self._summary_label.setVisible(True)
-        self._warnings_label.setText("")
-        self._warnings_label.setVisible(False)
         self._detail_view.setHtml(
             f"<p>无法读取所选文件（原因：{html.escape(failure.reason)}）。</p>"
             f"<p>{html.escape(failure.detail)}</p>"
