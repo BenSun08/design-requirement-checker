@@ -209,7 +209,32 @@ struck occurrence or mixed active and struck locations. Uniform locations
 retain their common coverage. Heading locators and redundant overlap hits
 do not stand in for requirement locations.
 
-Timing change requires a valid, positive duration in each group. The tool
-reports sample counts, medians, and the tool-assisted median minus the
-manual median in seconds and as a percentage of the manual median. One
-group alone remains `NOT MEASURED`.
+### Review timing
+
+The CLI does not collect review durations. To render timing, add a
+`reviewTiming` object to a local copy of the machine result before calling
+`compute_metrics` and `render_report`. Each sample identifies a document in
+that run, the review group, and elapsed seconds from an independently
+recorded human review. The following invented example shows the input shape.
+
+```json
+{
+  "reviewTiming": {
+    "source": "human-review",
+    "procedure": "Stopwatch from opening the document until review is recorded.",
+    "samples": [
+      {"documentId": "hist-001", "group": "manual-only", "seconds": 180},
+      {"documentId": "hist-002", "group": "tool-assisted", "seconds": 130}
+    ]
+  }
+}
+```
+
+The historical report uses samples for documents labelled `local-only` or
+`sanitized`. It counts exclusions for unknown or out-of-cohort documents,
+unknown groups, invalid records and durations. Durations must be positive
+finite JSON numbers representable as floats. Both groups need at least one
+eligible sample. The report gives sample counts, medians and the assisted
+median minus the manual median in seconds and as a percentage of the manual
+median. Missing provenance, legacy unlinked duration arrays, incomplete
+groups and a non-finite derived percentage result in `NOT MEASURED`.

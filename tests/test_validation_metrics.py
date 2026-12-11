@@ -263,15 +263,7 @@ def test_review_time_not_measured_without_evidence() -> None:
 
 
 def test_review_time_uses_only_recorded_measurements() -> None:
-    results = {
-        "cases": [_case("MISSING", "MISSING")],
-        "documents": [],
-        "reviewTiming": {
-            "manualOnlySeconds": [600, 400, 500],
-            "toolAssistedSeconds": [120, 180],
-            "procedure": "stopwatch study, 3 engineers",
-        },
-    }
+    results = _timing_result([600, 400, 500], [120, 180])
     review = compute_metrics(results).as_dict()["reviewTime"]
     assert review["status"] == "MEASURED"
     assert review["manualOnlySamples"] == 3
@@ -316,11 +308,7 @@ def test_review_mixed_corpus_historical_denominators_exclude_synthetic():
 
 def test_review_partial_timing_groups_are_not_measured():
     for manual, assisted in (([600], []), ([], [120]), ([None, False, 0, -5, float("inf")], [120])):
-        result = compute_metrics(
-            {
-                "reviewTiming": {"manualOnlySeconds": manual, "toolAssistedSeconds": assisted},
-            }
-        ).as_dict()["reviewTime"]
+        result = compute_metrics(_timing_result(manual, assisted)).as_dict()["reviewTime"]
         assert result["status"] == "NOT MEASURED"
         assert result["manualOnlySamples"] == (1 if manual == [600] else 0)
         assert result["toolAssistedSamples"] == len(assisted)
@@ -329,7 +317,7 @@ def test_review_partial_timing_groups_are_not_measured():
 
 
 def test_review_timing_change_uses_group_medians():
-    results = {"reviewTiming": {"manualOnlySeconds": [10, 20, 90], "toolAssistedSeconds": [4, 6]}}
+    results = _timing_result([10, 20, 90], [4, 6])
     timing = compute_metrics(results).as_dict()["reviewTime"]
     assert timing["status"] == "MEASURED"
     assert timing["manualOnlySamples"] == 3
@@ -338,3 +326,88 @@ def test_review_timing_change_uses_group_medians():
     assert timing["toolAssistedMedianSeconds"] == 5
     assert timing["changeSeconds"] == -15
     assert timing["changePercent"] == -75
+
+
+def _timing_result(manual, assisted):
+    return {
+        "documents": [
+            {"documentId": "trial", "sanitizationState": "local-only", "coverage": "COMPLETE"},
+            {"documentId": "fixture", "sanitizationState": "synthetic", "coverage": "COMPLETE"},
+        ],
+        "reviewTiming": {
+            "source": "human-review",
+            "procedure": "recorded stopwatch trial",
+            "samples": [
+                {"documentId": "trial", "group": group, "seconds": seconds}
+                for group, values in (("manual-only", manual), ("tool-assisted", assisted))
+                for seconds in values
+            ],
+        },
+    }
+
+
+def test_historical_markdown_ignores_legacy_timing_from_synthetic_procedure():
+    from validation.report import render_report
+
+    results = _timing_result([], [])
+    results["reviewTiming"] = {
+        "manualOnlySeconds": [100, 200],
+        "toolAssistedSeconds": [10, 20],
+        "procedure": "synthetic tooling exercise",
+    }
+    report = render_report(results, compute_metrics(results))
+    assert "NOT MEASURED" in report
+    assert "source" in report.partition("## Review-time change")[2]
+
+
+def test_historical_markdown_timing_checks_samples_and_source():
+    from validation.report import render_report
+
+    results = _timing_result([10, 20, 90], [4, 6])
+    study = results["reviewTiming"]
+    study["samples"] += [
+        {"documentId": "fixture", "group": "manual-only", "seconds": 999},
+        {"documentId": "unregistered", "group": "tool-assisted", "seconds": 900},
+        {"documentId": "trial", "group": "setup", "seconds": 800},
+    ]
+    report = render_report(results, compute_metrics(results))
+    assert "MEASURED (3 manual-only / 2 tool-assisted samples)" in report
+    assert "Manual median: 20 s" in report and "Tool-assisted median: 5 s" in report
+    assert "-15 s (-75.0%)" in report
+    assert "3 sample(s) excluded" in report
+    assert "document outside selected cohort (2)" in report
+    assert "unknown timing group (1)" in report
+    for sample in study["samples"]:
+        if sample["group"] == "tool-assisted":
+            sample["documentId"] = "fixture"
+    report = render_report(results, compute_metrics(results))
+    assert "NOT MEASURED" in report and "3 manual-only / 0 assisted" in report
+    study["source"] = "synthetic"
+    report = render_report(results, compute_metrics(results))
+    assert "NOT MEASURED" in report and "0 manual-only / 0 assisted" in report
+
+
+def test_historical_markdown_rejects_nonfinite_timing_change():
+    import json
+
+    from validation.report import render_report
+
+    # Old unscoped arrays and document-linked samples describe the same extreme trial.
+    results = _timing_result([1e-300], [1e300])
+    results["reviewTiming"].update(manualOnlySeconds=[1e-300], toolAssistedSeconds=[1e300])
+    metrics = compute_metrics(results)
+    report = render_report(results, metrics)
+    assert "NOT MEASURED" in report
+    assert "non-finite" in report
+    assert metrics.as_dict()["reviewTime"]["changePercent"] is None
+    json.dumps(metrics.as_dict(), allow_nan=False)
+
+
+def test_large_finite_medians_stay_finite_in_the_report():
+    from validation.report import render_report
+
+    results = _timing_result([1e308, 1e308], [5e307, 5e307])
+    report = render_report(results, compute_metrics(results))
+    assert "Manual median: 1e+308 s" in report
+    assert "Tool-assisted median: 5e+307 s" in report
+    assert "-5e+307 s (-50.0%)" in report

@@ -23,9 +23,10 @@ and the unresolved rate *separately*, with denominators.
 
 from __future__ import annotations
 
+import sys
+from collections import Counter
 from dataclasses import dataclass
 from math import isfinite
-from statistics import median
 from typing import Any
 
 #: Ground-truth / prediction tokens treated as "presence positive".
@@ -221,43 +222,79 @@ def compute_metrics(results: dict[str, Any], *, cohort: str | None = None) -> Me
             "limitedCaseRate": _count(limited_cases, case_count).as_dict(),
             "unsupportedWarningDocumentRate": _count(warned_docs, doc_count).as_dict(),
         },
-        "reviewTime": _review_time(results),
+        "reviewTime": _review_time(results.get("reviewTiming"), documents),
     }
     return Metrics(payload)
 
 
-def _review_time(results: dict[str, Any]) -> dict[str, Any]:
-    """Review-time change is reported ONLY from real measurement data.
+def _duration_median(values: list[float]) -> float | None:
+    if not values:
+        return None
+    values.sort()
+    middle = len(values) // 2
+    if len(values) % 2:
+        return values[middle]
+    low, high = values[middle - 1 : middle + 1]
+    # Positive finite seconds. Adding two large durations first can overflow.
+    return low + (high - low) / 2
 
-    If no timing study has been recorded in the results, the value is
-    explicitly NOT MEASURED — never inferred from subjective impressions.
-    """
-    timing = results.get("reviewTiming") or {}
 
-    def valid_samples(field: str) -> list[float]:
-        values = timing.get(field, [])
-        return [
-            value
-            for value in values
-            if type(value) in (int, float) and isfinite(value) and value > 0
-        ]
+def _review_time(timing: Any, documents: list[dict[str, Any]]) -> dict[str, Any]:
+    """Grade independently recorded human-review samples in the selected cohort."""
+    document_ids = {
+        doc["documentId"]
+        for doc in documents
+        if doc.get("sanitizationState") in HISTORICAL_SOURCES | SYNTHETIC_SOURCES
+    }
+    groups: dict[str, list[float]] = {"manual-only": [], "tool-assisted": []}
+    exclusions: Counter[str] = Counter()
+    reason = ""
+    procedure = ""
+    if timing is None:
+        reason = "No review timing was recorded."
+    elif not isinstance(timing, dict) or timing.get("source") != "human-review":
+        reason = "Timing requires a human-review source."
+    elif not isinstance(timing.get("samples"), list):
+        reason = "Timing requires document-linked samples."
+    else:
+        procedure = timing.get("procedure", "")
+        for sample in timing["samples"]:
+            if not isinstance(sample, dict):
+                exclusions["invalid sample record"] += 1
+                continue
+            document_id = sample.get("documentId")
+            group = sample.get("group")
+            seconds = sample.get("seconds")
+            if not isinstance(document_id, str) or document_id not in document_ids:
+                exclusions["document outside selected cohort"] += 1
+            elif group not in ("manual-only", "tool-assisted"):
+                exclusions["unknown timing group"] += 1
+            elif type(seconds) not in (int, float) or not 0 < seconds <= sys.float_info.max:
+                exclusions["invalid duration"] += 1
+            else:
+                groups[group].append(float(seconds))
 
-    manual = valid_samples("manualOnlySeconds")
-    assisted = valid_samples("toolAssistedSeconds")
-    manual_median = median(manual) if manual else None
-    assisted_median = median(assisted) if assisted else None
+    manual = _duration_median(groups["manual-only"])
+    assisted = _duration_median(groups["tool-assisted"])
     change = percent = None
-    if manual_median is not None and assisted_median is not None:
-        change = assisted_median - manual_median
-        percent = 100 * change / manual_median
+    if manual is None or assisted is None:
+        reason = reason or "Valid samples in both groups are required."
+    else:
+        change = assisted - manual
+        percent = (change / manual) * 100
+        if not isfinite(percent):
+            change = percent = None
+            reason = "Timing produced a non-finite percentage change."
 
     return {
-        "status": "MEASURED" if change is not None else "NOT MEASURED",
-        "manualOnlySamples": len(manual),
-        "toolAssistedSamples": len(assisted),
-        "manualOnlyMedianSeconds": manual_median,
-        "toolAssistedMedianSeconds": assisted_median,
+        "status": "NOT MEASURED" if reason else "MEASURED",
+        "reason": reason,
+        "excludedSamples": dict(exclusions),
+        "manualOnlySamples": len(groups["manual-only"]),
+        "toolAssistedSamples": len(groups["tool-assisted"]),
+        "manualOnlyMedianSeconds": manual,
+        "toolAssistedMedianSeconds": assisted,
         "changeSeconds": change,
         "changePercent": percent,
-        "procedure": timing.get("procedure", ""),
+        "procedure": procedure if isinstance(procedure, str) else "",
     }

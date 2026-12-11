@@ -116,10 +116,15 @@ def render_report(results: dict[str, Any], metrics: Metrics) -> str:
         ]
     else:
         lines.append(
-            "- NOT MEASURED. Valid samples in both groups are required "
+            f"- NOT MEASURED. {review['reason']} "
             f"({review['manualOnlySamples']} manual-only / "
             f"{review['toolAssistedSamples']} assisted)."
         )
+
+    exclusions = review["excludedSamples"]
+    if exclusions:
+        details = ", ".join(f"{reason} ({count})" for reason, count in exclusions.items())
+        lines.append(f"- {sum(exclusions.values())} sample(s) excluded: {details}.")
 
     incorrect = [
         c
