@@ -7,8 +7,8 @@ text while preserving each run's original offset and effective strike.
 
 ## Why inspect XML directly?
 
-`paragraph.runs` omits hyperlink-contained runs. `_iter_paragraph_runs` uses
-`iter_inner_content` and expands `Hyperlink.runs` in order. Formatting may be
+`paragraph.runs` omits hyperlink-contained runs. `_iter_paragraph_content` traverses paragraph and
+hyperlink children in order and records the offsets of excluded inline content. Formatting may be
 inherited rather than written on the run: `_StyleResolver` follows character and
 paragraph style `w:basedOn` chains and checks `docDefaults`. The default paragraph
 style is identified by `w:default="1"`, not a hard-coded “Normal” name.
@@ -30,7 +30,7 @@ Coverage.LIMITED. LIMITED is not MISSING and does not change the truth table;
 it limits the scope of any absence claim. COMPLETE also remains relative to
 the declared supported scope.
 
-References: [[src/design_requirement_checker/docx_adapter.py::_iter_paragraph_runs]],
-[[src/design_requirement_checker/docx_adapter.py::_StyleResolver.chain_strike]],
+References: [[src/design_requirement_checker/docx_adapter.py::_iter_paragraph_content]],
+[[src/design_requirement_checker/docx_adapter.py::_StyleResolver.chain_property]],
 [[src/design_requirement_checker/docx_adapter.py::_collect_table]], [[tests/fixture_factory.py]].
 Next: [adapter guide](../04-module-guides/docx-adapter.html).

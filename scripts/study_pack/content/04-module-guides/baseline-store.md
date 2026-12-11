@@ -2,10 +2,10 @@
 
 ## Purpose and dependencies
 
-Own the one local UTF-8 JSON baseline and its `.bak` backup. Standard-library
+Own the local market catalog and each market’s UTF-8 JSON baseline and `.bak` backup. Standard-library
 `json`, `tempfile`, `shutil`, `os` and `Path` implement persistence. A lazy
 `QStandardPaths` lookup in `default_path` is the documented Qt exception.
-No generic repository abstraction is needed for this single concrete boundary.
+No generic repository abstraction is needed for this concrete boundary.
 
 ## Important types and functions
 
@@ -30,7 +30,7 @@ temporary files allow atomic replacement. `flush` moves buffered text to the OS;
 `fsync` requests persistence of file contents. Backup is a **copy** of valid old
 primary, installed before new primary. The primary stays present through the
 entire preparation phase. This is not a universal guarantee against every
-filesystem/power-loss scenario: directory metadata is not separately fsynced.
+filesystem/power-loss scenario: market catalog and retirement paths use their own durability boundaries.
 
 ## Failure modes
 
@@ -44,3 +44,10 @@ exhaustive schema validator from the word “strict.”
 References: [[src/design_requirement_checker/baseline_store.py::save_baseline]],
 [[src/design_requirement_checker/baseline_store.py::load_baseline]], [[tests/test_baseline_store.py]].
 Next: [checklist UI](ui-components.html).
+
+
+Managed reads and writes serialize through
+[[src/design_requirement_checker/baseline_store.py::market_transaction]].
+The catalog distinguishes active and retired IDs and retains the one legacy
+assignment receipt. Catalog adoption, assignment and retirement have
+separate commit points from baseline file rotation.
