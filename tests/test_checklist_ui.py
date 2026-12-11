@@ -367,6 +367,7 @@ class TestCandidatePreservation:
         assert window._check_items == existing  # current baseline unchanged
         assert len(window.results) == 1  # results unchanged
         assert window._op_generation == gen_before  # no invalidation
+        page.load_items(existing)
         window.close()
 
     def test_successful_save_publishes_and_emits_saved(self, qapp, tmp_path) -> None:
@@ -952,6 +953,7 @@ class TestManageSectionWiring:
         window._nav_tabs.setCurrentIndex(0)
         window._on_manage_clicked()
         assert len(window._management_page.current_items()) == 2  # candidate kept
+        window._management_page.load_items(window._check_items)
         window.close()
 
 

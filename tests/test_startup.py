@@ -570,6 +570,17 @@ if decision is not None:
     window._confirm_market_switch = lambda destination: decision
     window._market_selector.setCurrentIndex(0)
     assert window._market_selector.currentText() == ("意大利" if decision == "stay" else "英国")
+    if decision == "stay":
+        assert window._has_pending_draft()
+        from PySide6.QtWidgets import QApplication, QMessageBox
+
+        def discard_on_close():
+            box = QApplication.activeModalWidget()
+            assert isinstance(box, QMessageBox)
+            next(button for button in box.buttons()
+                 if box.buttonRole(button) == QMessageBox.ButtonRole.DestructiveRole).click()
+
+        QTimer.singleShot(0, discard_on_close)
 else:
     assert window._baseline_id == "uk-baseline-id"
     assert window._check_items[0].item_id == "uk"

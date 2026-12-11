@@ -29,6 +29,10 @@ from design_requirement_checker.baseline_store import (
 )
 from design_requirement_checker.baseline_store import MarketCleanupResult as MarketCleanupResult
 from design_requirement_checker.baseline_store import MarketDeletion as MarketDeletion
+from design_requirement_checker.baseline_store import MarketLockBusy as MarketLockBusy
+from design_requirement_checker.baseline_store import (
+    market_access_without_wait as market_access_without_wait,
+)
 from design_requirement_checker.docx_adapter import DocxReadError, read_document
 from design_requirement_checker.domain import (
     CheckItem,
@@ -481,10 +485,11 @@ def selected_market() -> str:
         return baseline_store.load_market_workspace(legacy_path).selected_market
 
 
-def select_market(market: str) -> None:
+def select_market(market: str) -> BaselineLoadResult:
+    """Commit selection and read its baseline while still holding the same lock."""
     with baseline_store.market_transaction() as legacy_path:
         workspace = baseline_store.load_market_workspace(legacy_path)
-        baseline_store.managed_market_path(legacy_path, workspace, market)
+        path = baseline_store.managed_market_path(legacy_path, workspace, market)
         if isinstance(workspace, MarketCatalog):
             baseline_store.commit_market_catalog(
                 legacy_path, workspace, replace(workspace, selected_market=market)
@@ -493,6 +498,10 @@ def select_market(market: str) -> None:
             baseline_store.save_market_workspace(
                 legacy_path, replace(workspace, selected_market=market)
             )
+        try:
+            return _load_market_snapshot(path)
+        except (OSError, ValueError) as exc:
+            return BaselineLoadResult(None, None, "load-error", str(exc))
 
 
 def inspect_legacy_baseline() -> LegacyInspection:

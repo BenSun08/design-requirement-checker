@@ -327,6 +327,8 @@ def worker_window(qapp, monkeypatch):
 
     yield create
     for window in windows:
+        # Tests that leave an intentional draft explicitly clean it up at teardown.
+        window._management_page.load_items(window._check_items)
         window.close()
         assert _process_until(qapp, lambda: not window._active_threads, timeout_ms=5000)
     qapp.processEvents()
@@ -3957,3 +3959,199 @@ def test_review_verification_publication_rechecks_saved_market_snapshot(
     assert not window._run_button.isEnabled()
     assert window.results == ()
     assert "重新加载" in window._scope_label.text()
+
+
+@pytest.mark.parametrize("decision", ["save", "discard", "cancel", "failed-save"])
+def test_review_close_protects_working_draft(f12_window, monkeypatch, decision):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    window._nav_tabs.setCurrentIndex(1)
+    _market_action(window._management_page, "禁用").click()
+    draft = window._management_page.current_items()
+    observed = []
+    timer = QTimer(window)
+    timer.setSingleShot(True)
+
+    def answer():
+        box = QApplication.activeModalWidget()
+        if isinstance(box, QMessageBox):
+            observed.append(box.text())
+            role = {
+                "save": QMessageBox.ButtonRole.AcceptRole,
+                "failed-save": QMessageBox.ButtonRole.AcceptRole,
+                "discard": QMessageBox.ButtonRole.DestructiveRole,
+                "cancel": QMessageBox.ButtonRole.RejectRole,
+            }[decision]
+            next(button for button in box.buttons() if box.buttonRole(button) == role).click()
+
+    timer.timeout.connect(answer)
+    if decision == "failed-save":
+
+        def denied(*args, **kwargs):
+            raise OSError("injected close-time save failure")
+
+        monkeypatch.setattr(store, "save_baseline", denied)
+        monkeypatch.setattr(QMessageBox, "critical", lambda *args: None)
+
+    timer.start(0)
+    closed = window.close()
+    timer.stop()
+    assert observed == ["当前检查项有未保存的更改。关闭窗口前要保存吗？"]
+    assert closed is (decision in ("save", "discard"))
+    assert window.isVisible() is (not closed)
+    assert app.load_market_baseline("UK").items == (draft if decision == "save" else (_item("uk"),))
+    if not closed:
+        assert window._management_page.current_items() == draft
+        assert window._has_pending_draft()
+        assert not window._close_requested
+
+
+def test_review_delayed_close_prompts_once_after_retiring_worker(qapp, f12_window, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from design_requirement_checker import application as app
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    window._nav_tabs.setCurrentIndex(1)
+    _market_action(window._management_page, "禁用").click()
+    draft = window._management_page.current_items()
+    entered = threading.Event()
+    release = threading.Event()
+    prompts = []
+
+    def held_import(_path):
+        entered.set()
+        assert release.wait(5)
+        return _document(_block("body:p0", "功能"))
+
+    monkeypatch.setattr(app, "import_document", held_import)
+    original_exec = QMessageBox.exec
+
+    def answer_cancel(box):
+        prompts.append(box.text())
+        QTimer.singleShot(0, lambda: QApplication.activeModalWidget().escapeButton().click())
+        return original_exec(box)
+
+    monkeypatch.setattr(QMessageBox, "exec", answer_cancel)
+    window._start_import("held.docx")
+    try:
+        assert entered.wait(5)
+        assert not window.close()
+        assert not prompts and window.isVisible()
+        assert window._management_page.current_items() == draft
+    finally:
+        release.set()
+    assert _process_until(qapp, lambda: not window._close_requested)
+    assert prompts == ["当前检查项有未保存的更改。关闭窗口前要保存吗？"]
+    assert not window._active_threads
+    assert window.state is UiState.EMPTY
+    assert window.isVisible()
+    assert window._management_page.current_items() == draft
+    assert window._import_button.isEnabled()
+
+
+@pytest.mark.parametrize("operation", ["switch", "save", "open", "rename", "delete"])
+def test_review_gui_returns_while_market_lock_is_held(qapp, f12_window, monkeypatch, operation):
+    from contextlib import contextmanager
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+    from design_requirement_checker.ui.market_dialog import MarketDialog
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: errors.append(args[-1]))
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: None)
+
+    @contextmanager
+    def hold_lock():
+        held = threading.Event()
+        release = threading.Event()
+        released_by_gui = []
+
+        def holder():
+            with store.market_transaction():
+                held.set()
+                # The timeout only bounds failure under the former blocking code.
+                released_by_gui.append(release.wait(2))
+
+        thread = threading.Thread(target=holder)
+        thread.start()
+        try:
+            assert held.wait(5)
+            yield
+            # The holding thread can only release normally when Qt handles this timer.
+            QTimer.singleShot(0, release.set)
+            assert _process_until(qapp, release.is_set)
+        finally:
+            release.set()
+            thread.join(5)
+        assert not thread.is_alive()
+        assert released_by_gui == [True]
+
+    if operation == "switch":
+        with hold_lock():
+            window._market_selector.setCurrentIndex(window._market_selector.findData("IT"))
+        assert window._current_market_id() == "UK"
+        assert errors
+        window._market_selector.setCurrentIndex(window._market_selector.findData("IT"))
+        assert window._current_market_id() == "IT"
+    elif operation == "save":
+        window._nav_tabs.setCurrentIndex(1)
+        page = window._management_page
+        _market_action(page, "禁用").click()
+        draft = page.current_items()
+        with hold_lock():
+            _market_action(page, "保存基准").click()
+        assert errors and window._has_pending_draft()
+        assert page.current_items() == draft
+        assert app.load_market_baseline("UK").items == (_item("uk"),)
+        _market_action(page, "保存基准").click()
+        assert app.load_market_baseline("UK").items == draft
+    elif operation == "open":
+        opened = []
+        monkeypatch.setattr(MarketDialog, "exec", lambda self: opened.append(True))
+        with hold_lock():
+            window._manage_markets_button.click()
+        assert not opened and errors
+        window._manage_markets_button.click()
+        assert opened == [True]
+    else:
+
+        def manage(dialog):
+            dialog._market_table.selectRow(1)
+            if operation == "rename":
+                _market_action(dialog, "编辑市场").click()
+                dialog._market_name_input.setText("Italia")
+                button = _market_action(dialog, "保存市场")
+            else:
+                monkeypatch.setattr(dialog, "_confirm_deletion", lambda confirmation: True)
+                button = dialog._delete
+            with hold_lock():
+                button.click()
+            assert "使用" in dialog._market_feedback.text()
+            assert app.current_market_catalog().require_market("IT").display_name == "意大利"
+            if operation == "rename":
+                assert dialog._market_name_input.text() == "Italia"
+                assert not dialog._name_editor.isHidden()
+                button.click()
+                assert app.current_market_catalog().require_market("IT").display_name == "Italia"
+            else:
+                button.click()
+                assert "IT" not in {
+                    entry.market_id for entry in app.current_market_catalog().active_markets
+                }
+
+        _with_market_dialog(window, manage)

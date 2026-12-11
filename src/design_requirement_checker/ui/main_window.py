@@ -505,6 +505,7 @@ class MainWindow(QMainWindow):
         self._thread_for_generation: dict[int, QThread] = {}
         self._cancel_event: threading.Event | None = None
         self._close_requested = False
+        self._closing_draft_prompt = False
         self._detail_result: CheckResult | None = None
         self._evidence_index: int = 0
         self._show_evidence_hits = False
@@ -1023,6 +1024,7 @@ class MainWindow(QMainWindow):
             return "discard"
         return "stay"
 
+    @application.market_access_without_wait()
     def _request_market_switch(self, destination: str) -> None:
         self._restore_market_selector()
         if (
@@ -1041,7 +1043,10 @@ class MainWindow(QMainWindow):
                 # The editor stays in the source market if selecting the destination fails.
                 self._management_source = self._check_items
         try:
-            application.select_market(destination)
+            loaded = application.select_market(destination)
+        except application.MarketLockBusy:
+            QMessageBox.critical(self, "市场存储正被使用", "市场存储正被使用，请稍后重试切换市场。")
+            return
         except application.MarketCatalogCommitUnknown as exc:
             QMessageBox.critical(
                 self,
@@ -1052,12 +1057,21 @@ class MainWindow(QMainWindow):
         except (ValueError, OSError) as exc:
             QMessageBox.critical(self, "切换市场失败", f"无法保存市场选择：{exc}")
             return
-        self._activate_market(destination)
+        self._activate_market(destination, loaded)
 
-    def _activate_market(self, market: str) -> None:
-        loaded = application.load_market_baseline(market)
-        self._market_baseline = loaded
-        self._market_reload_required = False
+    @application.market_access_without_wait()
+    def _activate_market(self, market: str, loaded: BaselineLoadResult | None = None) -> None:
+        busy = False
+        if loaded is None:
+            try:
+                loaded = application.load_market_baseline(market)
+            except application.MarketLockBusy:
+                busy = True
+                loaded = BaselineLoadResult(
+                    None, None, "load-error", "市场存储正被使用，请重新加载。"
+                )
+        self._market_baseline = None if busy else loaded
+        self._market_reload_required = busy
         if self._retired_draft:
             retired = self._current_market_id()
             with QSignalBlocker(self._market_selector):
@@ -1080,6 +1094,7 @@ class MainWindow(QMainWindow):
         assert self._market is not None
         return self._market
 
+    @application.market_access_without_wait()
     def apply_market_catalog(self, catalog: MarketCatalog) -> None:
         self._catalog_enabled = True
         names = {entry.market_id: entry.display_name for entry in catalog.active_markets}
@@ -1126,9 +1141,13 @@ class MainWindow(QMainWindow):
         if errors:
             self.statusBar().showMessage("市场文件清理待重试：" + "；".join(errors))
 
+    @application.market_access_without_wait()
     def _open_market_management(self) -> None:
         try:
             catalog = application.current_market_catalog()
+        except application.MarketLockBusy:
+            QMessageBox.critical(self, "市场存储正被使用", "市场存储正被使用，请稍后重试。")
+            return
         except (OSError, ValueError) as exc:
             QMessageBox.critical(self, "无法打开市场管理", f"市场目录无法读取：{exc}")
             return
@@ -1199,7 +1218,14 @@ class MainWindow(QMainWindow):
         destination = choices.currentData()
         return destination if isinstance(destination, str) else None
 
+    @application.market_access_without_wait()
     def _on_legacy_resume(self) -> None:
+        try:
+            self._resume_legacy_assignment()
+        except application.MarketLockBusy:
+            QMessageBox.critical(self, "市场存储正被使用", "市场存储正被使用，请稍后重试。")
+
+    def _resume_legacy_assignment(self) -> None:
         if self._has_pending_draft():
             return
         candidate = application.inspect_legacy_baseline()
@@ -1238,29 +1264,61 @@ class MainWindow(QMainWindow):
             f"基准保存成功。\n已将 {len(self._check_items)} 项检查项保存到本地。",
         )
 
-    def closeEvent(self, event: QCloseEvent) -> None:
-        """Never accept close while any owned QThread is still running.
+    def _confirm_close_draft(self) -> bool:
+        dialog = QMessageBox(QMessageBox.Icon.Question, "关闭前保存检查项", "", parent=self)
+        dialog.setText("当前检查项有未保存的更改。关闭窗口前要保存吗？")
+        save = dialog.addButton("保存并关闭", QMessageBox.ButtonRole.AcceptRole)
+        save.setEnabled(not self._retired_draft and not self._market_unavailable)
+        discard = dialog.addButton("放弃更改并关闭", QMessageBox.ButtonRole.DestructiveRole)
+        stay = dialog.addButton("取消关闭", QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(stay)
+        dialog.setEscapeButton(stay)
+        dialog.exec()
+        clicked = dialog.clickedButton()
+        if clicked is save:
+            if not self._save_baseline_snapshot(self._management_page.current_items()):
+                return False
+            self._management_source = self._check_items
+            return True
+        if clicked is discard:
+            self._management_page.load_items(self._check_items)
+            self._management_source = self._check_items
+            return True
+        return False
 
-        Cooperative verification cancellation is requested before quit; import
-        has no cooperative cancel so we simply ask its thread to quit its
-        event loop. If any thread is still alive we ignore the close and rely
-        on _on_thread_finished scheduling a deferred retry when the last thread
-        exits. No processEvents() pumping from inside closeEvent.
-        """
-        self._close_requested = True
-        # Cooperative cancellation for verification work (Task 3).
-        if self._cancel_event is not None:
-            self._cancel_event.set()
-        # Ask each thread to quit its event loop. quit() is thread-safe; the
-        # worker thread stops its own event loop via DirectConnection.
-        for thread in list(self._active_threads):
-            thread.quit()
-        # If any thread is still actually running (import has no cooperative
-        # cancel, quit() only affects the event loop, not the currently
-        # executing import_document call), defer the close.
-        if any(t.isRunning() for t in self._active_threads):
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Retire workers before resolving any draft and accepting window close."""
+        if self._closing_draft_prompt:
             event.ignore()
             return
+        if self._active_threads:
+            self._close_requested = True
+            if self._cancel_event is not None:
+                self._cancel_event.set()
+            for thread in self._active_threads:
+                thread.quit()
+            # The last finished handler retries close after releasing ownership.
+            event.ignore()
+            return
+        if self._has_pending_draft():
+            self._closing_draft_prompt = True
+            try:
+                confirmed = self._confirm_close_draft()
+            finally:
+                self._closing_draft_prompt = False
+            if not confirmed:
+                self._close_requested = False
+                self._progress.setVisible(False)
+                if self._state is UiState.IMPORTING:
+                    self._state = UiState.EMPTY
+                    self._doc_name_label.setText("尚未选择文档")
+                    self._set_doc_state("尚未导入")
+                elif self._state is UiState.VERIFYING:
+                    self.cancel_verification()
+                self._update_actions()
+                event.ignore()
+                return
+        self._close_requested = True
         event.accept()
 
     # --- public lifecycle API ----------------------------------------------
@@ -2139,6 +2197,7 @@ class MainWindow(QMainWindow):
 
     # --- background verification -------------------------------------------
 
+    @application.market_access_without_wait()
     def _on_run_clicked(self) -> None:
         if not self._can_run() or not self._confirm_verification_baseline():
             return
@@ -2178,6 +2237,7 @@ class MainWindow(QMainWindow):
         self._sync_management_page()
         self._nav_tabs.setCurrentIndex(1)
 
+    @application.market_access_without_wait()
     def _save_baseline_snapshot(self, new_items: tuple[CheckItem, ...]) -> bool:
         """Validate → confirm → persist → publish one candidate snapshot.
 
@@ -2192,8 +2252,6 @@ class MainWindow(QMainWindow):
         )
 
         if self._retired_draft:
-            from PySide6.QtWidgets import QMessageBox
-
             QMessageBox.critical(self, "无法保存", "原市场已移除，草稿仍保留在本窗口。")
             return False
         if self._market_unavailable:
@@ -2202,8 +2260,6 @@ class MainWindow(QMainWindow):
 
         # --- Validation errors block save entirely ---
         if validation.errors:
-            from PySide6.QtWidgets import QMessageBox
-
             msg = "；".join(e.message for e in validation.errors)
             QMessageBox.critical(
                 self,
@@ -2215,8 +2271,6 @@ class MainWindow(QMainWindow):
 
         # --- Warnings are visible but do not block ---
         if validation.warnings:
-            from PySide6.QtWidgets import QMessageBox
-
             warn_text = "\n".join(f"· {w.message}" for w in validation.warnings)
             reply = QMessageBox.warning(
                 self,
@@ -2231,8 +2285,6 @@ class MainWindow(QMainWindow):
 
         # --- Destructive replacement over a damaged primary is explicit ---
         if self._baseline_load_state == "load-error":
-            from PySide6.QtWidgets import QMessageBox
-
             reply = QMessageBox.question(
                 self,
                 "确认替换损坏的基准",
@@ -2262,9 +2314,13 @@ class MainWindow(QMainWindow):
             else:
                 baseline_id = self._baseline_id or uuid.uuid4().hex
                 save_baseline_to(default_path(), new_items, baseline_id)
+        except application.MarketLockBusy:
+            QMessageBox.critical(
+                self, "市场存储正被使用", "市场存储正被使用。草稿仍保留，请稍后保存。"
+            )
+            self.statusBar().showMessage("市场存储正被使用 — 草稿未保存")
+            return False
         except application.MarketBaselineSnapshotUnconfirmed:
-            from PySide6.QtWidgets import QMessageBox
-
             QMessageBox.critical(
                 self,
                 "无法确认基准文件状态",
@@ -2274,8 +2330,6 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("无法确认基准文件状态 — 草稿未保存")
             return False
         except application.MarketBaselineConflict:
-            from PySide6.QtWidgets import QMessageBox
-
             QMessageBox.critical(
                 self,
                 "基准已变更",
@@ -2285,8 +2339,6 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("基准已变更 — 草稿未保存")
             return False
         except UnsupportedBaselineSchemaError:
-            from PySide6.QtWidgets import QMessageBox
-
             QMessageBox.critical(
                 self,
                 "基准版本不兼容",
@@ -2296,8 +2348,6 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("基准版本不兼容 — 未保存")
             return False
         except (OSError, ValueError) as exc:
-            from PySide6.QtWidgets import QMessageBox
-
             QMessageBox.critical(
                 self,
                 "基准保存失败",
@@ -2367,7 +2417,14 @@ class MainWindow(QMainWindow):
         saved = self._market_baseline
         if saved is None:
             return False
-        if application.load_market_baseline(self._market) == saved:
+        try:
+            current = application.load_market_baseline(self._market)
+        except application.MarketLockBusy:
+            self._invalidate_verification()
+            self.statusBar().showMessage("市场存储正被使用，请稍后重新核查")
+            self._update_actions()
+            return False
+        if current == saved:
             return True
         self._market_reload_required = True
         self._invalidate_verification()
@@ -2396,6 +2453,7 @@ class MainWindow(QMainWindow):
             self._document, generation
         )
 
+    @application.market_access_without_wait()
     def _on_verification_finished(self, outcome: VerificationOutcome, generation: int) -> bool:
         """Apply a verification outcome only if it is still current.
 

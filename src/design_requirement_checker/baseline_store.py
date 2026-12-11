@@ -10,6 +10,7 @@ with a safe fallback for non-Qt contexts) and no imports from ``tests/``.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ import sys
 import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -438,6 +440,23 @@ def default_path() -> Path:
     return Path.home() / ".design-requirement-checker" / "baseline.json"
 
 
+class MarketLockBusy(RuntimeError):
+    """Another process currently owns the managed storage lock."""
+
+
+_MARKET_LOCK_WAIT: ContextVar[bool] = ContextVar("market_lock_wait", default=True)
+
+
+@contextmanager
+def market_access_without_wait() -> Iterator[None]:
+    """Use the same OS lock but return immediately on contention."""
+    token = _MARKET_LOCK_WAIT.set(False)
+    try:
+        yield
+    finally:
+        _MARKET_LOCK_WAIT.reset(token)
+
+
 @contextmanager
 def market_transaction() -> Iterator[Path]:
     """Serialize managed access across processes sharing the application root."""
@@ -453,10 +472,18 @@ def market_transaction() -> Iterator[Path]:
         raise ValueError(f"Redirected market lock: {lock_path}")
     with lock_path.open("a+b") as lock:
         lock.seek(0)
-        if sys.platform == "win32":
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        wait = _MARKET_LOCK_WAIT.get()
+        try:
+            if sys.platform == "win32":
+                mode = msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK
+                msvcrt.locking(lock.fileno(), mode, 1)
+            else:
+                flags = fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB
+                fcntl.flock(lock.fileno(), flags)
+        except OSError as exc:
+            if not wait and exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise MarketLockBusy("Market storage is in use") from exc
+            raise
         yield legacy_path
 
 
