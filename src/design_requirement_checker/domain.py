@@ -135,6 +135,7 @@ class DocumentBlock:
     text: str
     runs: tuple[TextRun, ...]
     location: DocumentLocation
+    text_gaps: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.block_id:
@@ -152,6 +153,10 @@ class DocumentBlock:
             offset = run.end_offset
         if offset != len(self.text):
             raise ValueError("runs must cover the whole block text")
+        if self.text_gaps != tuple(sorted(set(self.text_gaps))) or any(
+            not 0 < gap < offset for gap in self.text_gaps
+        ):
+            raise ValueError("text gaps must be ordered unique interior offsets")
 
 
 @dataclass(frozen=True)

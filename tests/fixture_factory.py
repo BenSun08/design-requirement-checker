@@ -529,3 +529,55 @@ def build_malformed(path: Path) -> Path:
     """Bytes that are not an OOXML package at all."""
     path.write_bytes(b"this is not a zip package")
     return path
+
+
+def build_review_revision(path: Path, revision: str, placement: str) -> Path:
+    """Revision markup has no python-docx authoring API."""
+    doc = Document()
+    table = doc.add_table(rows=2, cols=1)
+    table.cell(1, 0).text = "正常行"
+    marker = _raw(f'<w:{revision} {NSDECL} w:id="1"/>')
+    if placement == "row-properties":
+        table.cell(0, 0).text = "开启高压输出"
+        table.rows[0]._tr.get_or_add_trPr().append(marker)
+    else:
+        paragraph = doc.add_paragraph("开启高压输出")
+        if placement == "body":
+            paragraph._p.addprevious(marker)
+        else:
+            table.cell(0, 0)._tc.append(marker)
+        marker.append(paragraph._p)
+    doc.save(path)
+    return path
+
+
+def build_review_inline_control(path: Path, before: str, after: str) -> Path:
+    doc = Document()
+    paragraph = doc.add_paragraph(before)
+    paragraph._p.append(
+        _raw(f"<w:sdt {NSDECL}><w:sdtContent><w:r><w:t>或关</w:t></w:r></w:sdtContent></w:sdt>")
+    )
+    paragraph.add_run(after)
+    doc.save(path)
+    return path
+
+
+def build_review_header_footer_control(path: Path, variant: str) -> Path:
+    doc = Document()
+    part = getattr(doc.sections[0], variant)
+    part.paragraphs[0]._p.addnext(
+        _raw(
+            f"<w:sdt {NSDECL}><w:sdtContent><w:p><w:r><w:t>页眉页脚文字</w:t></w:r></w:p>"
+            "</w:sdtContent></w:sdt>"
+        )
+    )
+    doc.add_paragraph("正文")
+    doc.save(path)
+    return path
+
+
+def build_review_prohibition(path: Path) -> Path:
+    doc = Document()
+    doc.add_paragraph("禁止开启高压输出")
+    doc.save(path)
+    return path

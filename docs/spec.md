@@ -219,7 +219,11 @@ revisions, text boxes, content controls, field codes, footnote/endnote
 references, smart tags, `altChunk`, nested/invalid hyperlink structures,
 header/footer content. Malformed, protected or unreadable files fail
 explicitly with categorized errors — never a fabricated all-missing report.
-Ingestion keeps paragraphs as separate blocks. Only GN description
+Ingestion keeps paragraphs as separate blocks. Unsupported inline content
+leaves a boundary in the reconstructed paragraph. Identity and requirement
+spans cannot cross it. Table coordinates retain excluded revision positions
+when numbering subsequent rows. Header and footer variants containing only
+block content controls are also excluded and reported. Only GN description
 comparison combines paragraphs within a reliably identified cell.
 
 ## 8. Review workspace UX

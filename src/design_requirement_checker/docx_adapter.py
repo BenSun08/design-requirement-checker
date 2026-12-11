@@ -31,16 +31,17 @@ import hashlib
 import io
 import zipfile
 from collections.abc import Iterator
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 from docx import Document as open_docx_package
 from docx.exceptions import InvalidXmlError
 from docx.opc.exceptions import PackageNotFoundError
+from docx.oxml import OxmlElement
 from docx.oxml.exceptions import InvalidXmlError as OxmlInvalidXmlError
 from docx.oxml.ns import qn
 from docx.table import Table, _Cell
-from docx.text.hyperlink import Hyperlink
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 from lxml import etree  # type: ignore[import-untyped]
@@ -68,6 +69,20 @@ _STRUCTURE_WARNINGS: tuple[tuple[str, str], ...] = (
     (qn("w:endnoteReference"), "footnote-or-endnote-content-excluded"),
     (qn("w:smartTag"), "smart-tag-content-excluded"),
 )
+_INLINE_EXCLUSIONS = {
+    *_REVISION_TAGS,
+    qn("w:sdt"),
+    *(tag for tag, _ in _STRUCTURE_WARNINGS),
+}
+_INLINE_RUN_EXCLUSIONS = {
+    *(tag for tag, _ in _STRUCTURE_WARNINGS),
+    qn("w:fldChar"),
+    qn("w:drawing"),
+    qn("w:pict"),
+    qn("w:object"),
+}
+_REVISION_PROPERTIES = {qn("w:trPrChange"), qn("w:tcPrChange"), qn("w:cellMerge")}
+_CELL_REVISION_TAGS = {qn("w:cellDel"), qn("w:cellIns"), qn("w:cellMerge")}
 #: Known library-level failures of the package-open phase. lxml ships no type
 #: stubs (see the type-ignore on its import); only XMLSyntaxError is used.
 _OPEN_ERRORS: tuple[type[BaseException], ...] = (
@@ -249,19 +264,39 @@ def _paragraph_style_id(paragraph: Paragraph, resolver: _StyleResolver) -> str |
     return resolver.default_paragraph_style_id
 
 
-def _iter_paragraph_runs(paragraph: Paragraph) -> Iterator[Run]:
-    """Yield visible runs in document order, including hyperlink-wrapped runs.
+def _iter_paragraph_content(element: Any, paragraph: Paragraph) -> Iterator[Run | None]:
+    """Yield supported runs and boundaries where source content was skipped."""
+    for child in element:
+        if child.tag == qn("w:r"):
+            # A run can itself contain a field boundary or excluded drawing.
+            # Split it into visible pieces without changing formatting or text order.
+            run = Run(child, paragraph)
+            if not any(part.tag in _INLINE_RUN_EXCLUSIONS for part in child):
+                yield run
+                continue
+            visible_parts: list[Any] = []
+            for part in child:
+                if part.tag in _INLINE_RUN_EXCLUSIONS:
+                    if visible_parts:
+                        yield _run_fragment(run, visible_parts)
+                        visible_parts = []
+                    yield None
+                elif part.tag != qn("w:rPr"):
+                    visible_parts.append(part)
+            if visible_parts:
+                yield _run_fragment(run, visible_parts)
+        elif child.tag == qn("w:hyperlink") and element is paragraph._p:
+            yield from _iter_paragraph_content(child, paragraph)
+        elif child.tag in _INLINE_EXCLUSIONS or child.tag == qn("w:hyperlink"):
+            yield None
 
-    ``paragraph.runs`` omits runs inside ``w:hyperlink``; python-docx 1.2.0
-    exposes the paragraph's inner content (Run | Hyperlink) in document order,
-    and ``Hyperlink.runs`` carries the link's own runs with their formatting.
-    The link URL itself is never document text and is not yielded.
-    """
-    for item in paragraph.iter_inner_content():
-        if isinstance(item, Hyperlink):
-            yield from item.runs
-        else:
-            yield item
+
+def _run_fragment(run: Run, parts: list[Any]) -> Run:
+    fragment = OxmlElement("w:r")
+    if run._r.rPr is not None:
+        fragment.append(deepcopy(run._r.rPr))
+    fragment.extend(deepcopy(part) for part in parts)
+    return Run(fragment, run._parent)
 
 
 def _block_id(
@@ -307,7 +342,11 @@ def _collect_paragraph(
     style_id = _paragraph_style_id(paragraph, resolver)
     runs: list[TextRun] = []
     offset = 0
-    for run in _iter_paragraph_runs(paragraph):
+    gaps: set[int] = set()
+    for run in _iter_paragraph_content(p_el, paragraph):
+        if run is None:
+            gaps.add(offset)
+            continue
         text: str = run.text
         if not text:
             continue  # e.g. w:fldChar / w:instrText carrier runs carry no text
@@ -343,6 +382,7 @@ def _collect_paragraph(
             text="".join(run.text for run in runs),
             runs=tuple(runs),
             location=location,
+            text_gaps=tuple(sorted(gaps - {0, offset})),
         )
     )
 
@@ -379,8 +419,20 @@ def _collect_table(
             warnings.append("content-control-content-excluded")
             row_index += len(tbl_child.findall(f"{qn('w:sdtContent')}/{qn('w:tr')}"))
             continue
+        if tbl_child.tag in _REVISION_TAGS:
+            warnings.append("tracked-revisions-unsupported")
+            row_index += len(tbl_child.findall(qn("w:tr")))
+            continue
         if tbl_child.tag != qn("w:tr"):
             continue
+        row_properties = tbl_child.find(qn("w:trPr"))
+        if row_properties is not None:
+            if any(child.tag in _REVISION_TAGS for child in row_properties):
+                warnings.append("tracked-revisions-unsupported")
+                row_index += 1
+                continue
+            if any(child.tag in _REVISION_PROPERTIES for child in row_properties):
+                warnings.append("tracked-revisions-unsupported")
         column_cursor = tbl_child.grid_before
         for row_child in tbl_child:
             if row_child.tag == qn("w:sdt"):
@@ -389,6 +441,10 @@ def _collect_table(
                     cell.grid_span
                     for cell in row_child.findall(f"{qn('w:sdtContent')}/{qn('w:tc')}")
                 )
+                continue
+            if row_child.tag in _REVISION_TAGS:
+                warnings.append("tracked-revisions-unsupported")
+                column_cursor += sum(cell.grid_span for cell in row_child.findall(qn("w:tc")))
                 continue
             if row_child.tag != qn("w:tc"):
                 continue
@@ -401,6 +457,12 @@ def _collect_table(
                 if span_el is not None:
                     span_value: str | None = span_el.get(qn("w:val"))
                     grid_span = int(span_value) if span_value else 1
+                properties = {child.tag for child in tc_pr}
+                if properties & (_CELL_REVISION_TAGS | _REVISION_PROPERTIES):
+                    warnings.append("tracked-revisions-unsupported")
+                if properties & _CELL_REVISION_TAGS:
+                    column_cursor += grid_span
+                    continue
                 v_merge = tc_pr.find(qn("w:vMerge"))
             is_continuation = v_merge is not None and (
                 v_merge.get(qn("w:val")) in (None, "continue")
@@ -446,6 +508,8 @@ def _collect_table(
                     nested_index += 1
                 elif child.tag == qn("w:sdt"):
                     warnings.append("content-control-content-excluded")
+                elif child.tag in _REVISION_TAGS:
+                    warnings.append("tracked-revisions-unsupported")
             column_cursor += grid_span
         row_index += 1
 
@@ -489,6 +553,8 @@ def _collect_body(
             table_index += 1
         elif child.tag == qn("w:sdt"):
             warnings.append("content-control-content-excluded")
+        elif child.tag in _REVISION_TAGS:
+            warnings.append("tracked-revisions-unsupported")
     return frozenset(limited_tables)
 
 
@@ -513,9 +579,8 @@ def _collect_header_footer_warnings(doc: Any, warnings: list[str]) -> None:
         for container, label in variants:
             if container.is_linked_to_previous:
                 continue  # no explicit part of its own in this section
-            has_text = any(paragraph.text.strip() for paragraph in container.paragraphs)
-            has_table_text = any(_has_visible_text(table._tbl) for table in container.tables)
-            if has_text or has_table_text:
+            part = container._element
+            if _has_visible_text(part) or part.find(f".//{qn('w:sdt')}") is not None:
                 warnings.append(f"{label}-content-not-checked")
 
 

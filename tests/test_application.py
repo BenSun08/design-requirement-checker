@@ -2041,3 +2041,92 @@ def test_f12_market_lock_across_processes(f12_retirement, market_process, race):
         assert _pair_snapshot(italy) == before
 
     assert (_pair_snapshot(uk), legacy.read_bytes()) == unrelated
+
+
+def _high_voltage_item() -> CheckItem:
+    return CheckItem(
+        item_id="hv",
+        code="HV",
+        name="高压控制",
+        detection_phrase="开启",
+        expected_description="开启高压输出",
+    )
+
+
+@pytest.mark.parametrize(
+    ("revision", "placement"),
+    [
+        ("del", "row-properties"),
+        ("ins", "row-properties"),
+        ("moveFrom", "body"),
+        ("del", "cell"),
+        ("moveTo", "cell"),
+    ],
+)
+def test_review_revision_only_hit_is_excluded(tmp_path, revision, placement) -> None:
+    path = fixtures.build_review_revision(tmp_path / "tracked.docx", revision, placement)
+    source = path.read_bytes()
+    document = import_document(path)
+    assert isinstance(document, Document)
+    (result,) = verify_document(document, (_high_voltage_item(),)).results
+    assert document.coverage is Coverage.LIMITED
+    assert "tracked-revisions-unsupported" in document.warnings
+    assert document.limited_table_indices == (frozenset() if placement == "body" else {0})
+    assert result.status is CheckStatus.MISSING
+    assert not result.evidence
+    assert next(b.block_id for b in document.blocks if b.text == "正常行") == "t0r1c0:table-cell:p0"
+    assert path.read_bytes() == source
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "header",
+        "first_page_header",
+        "even_page_header",
+        "footer",
+        "first_page_footer",
+        "even_page_footer",
+    ],
+)
+def test_review_header_or_footer_containing_only_control(tmp_path, variant) -> None:
+    path = fixtures.build_review_header_footer_control(tmp_path / "part.docx", variant)
+    document = import_document(path)
+    assert isinstance(document, Document)
+    assert document.coverage is Coverage.LIMITED
+    assert document.warnings == (f"{variant.split('_')[-1]}-content-not-checked",)
+    assert [block.text for block in document.blocks] == ["正文"]
+
+
+@pytest.mark.parametrize(("before", "after"), [("开", "启高压输出"), ("开启", "高压输出")])
+def test_review_inline_gap_preserves_offsets_and_prevents_cross_gap_comparison(
+    tmp_path, before, after
+) -> None:
+    path = fixtures.build_review_inline_control(tmp_path / "gap.docx", before, after)
+    document = import_document(path)
+    assert isinstance(document, Document)
+    assert document.coverage is Coverage.LIMITED
+    (result,) = verify_document(document, (_high_voltage_item(),)).results
+    assert result.comparison_state is ComparisonState.NOT_COMPARED
+    if before == "开":
+        assert result.status is CheckStatus.MISSING
+        assert not result.evidence
+    else:
+        (evidence,) = result.evidence
+        assert evidence.requirement_span == (0, 2)
+        assert evidence.raw_text[evidence.matched_span[0] : evidence.matched_span[1]] == "开启"
+    assert [(r.text, r.start_offset, r.end_offset) for r in document.blocks[0].runs] == [
+        (before, 0, len(before)),
+        (after, len(before), len(before) + len(after)),
+    ]
+
+
+def test_review_leading_prohibition_current_forward_span(tmp_path) -> None:
+    document = import_document(fixtures.build_review_prohibition(tmp_path / "negation.docx"))
+    assert isinstance(document, Document)
+    (result,) = verify_document(document, (_high_voltage_item(),)).results
+    assert result.status is CheckStatus.CONFIGURED
+    assert result.comparison_state is ComparisonState.SAME
+    assert any(
+        e.raw_text == "禁止开启高压输出" and e.requirement_span == (2, 8) for e in result.evidence
+    )

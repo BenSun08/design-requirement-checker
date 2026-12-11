@@ -10,6 +10,7 @@ Inputs and outputs are domain values only.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from itertools import pairwise
@@ -405,7 +406,7 @@ def _search_terms(item: CheckItem) -> tuple[tuple[str, str, MatchType, str], ...
 def _collect_candidates(
     item: CheckItem,
     norm: NormalizedText,
-    raw_text: str,
+    block: DocumentBlock,
     terms: Sequence[tuple[str, str, MatchType, str]],
 ) -> list[_Candidate]:
     """Search one item and block after its cancellation checkpoint.
@@ -417,8 +418,10 @@ def _collect_candidates(
     for term, alias_id, configured_type, term_norm in terms:
         for norm_start, norm_end in _find_all(norm.text, term_norm):
             raw_span = map_span(norm, norm_start, norm_end)
+            if any(raw_span[0] < gap < raw_span[1] for gap in block.text_gaps):
+                continue
             match_type = configured_type
-            if match_type is MatchType.EXACT and raw_text[raw_span[0] : raw_span[1]] != term:
+            if match_type is MatchType.EXACT and block.text[raw_span[0] : raw_span[1]] != term:
                 match_type = MatchType.NORMALIZED
             candidate = _Candidate(item, term, alias_id, match_type, (norm_start, norm_end))
             field = MatchType.EXACT if configured_type is MatchType.ALIAS else configured_type
@@ -469,9 +472,12 @@ def _associate_candidates(
         raw_span = map_span(norm, norm_start, norm_end)
         description_hit = candidate.match_type is MatchType.EXPECTED_DESCRIPTION
         end = norm_end
+        gap_end = len(norm.text)
         if not description_hit:
-            end = len(norm.text)
-            for k in range(norm_end, len(norm.text)):
+            if next_gap := next((gap for gap in block.text_gaps if gap >= raw_span[1]), None):
+                gap_end = bisect_right(norm.char_sources, next_gap, lo=norm_end, key=lambda p: p[1])
+            end = gap_end
+            for k in range(norm_end, gap_end):
                 if _is_boundary(norm.text, k):
                     end = k
                     break
@@ -506,6 +512,8 @@ def _associate_candidates(
             # The same occurrence can report both identity fields. Compare
             # the configured phrase span once to avoid conflicting slices.
             blocker = _OVERLAPPING_IDENTITY
+        elif end == gap_end < len(norm.text):
+            blocker = "requirement-span-association-uncertain"
         else:
             blocker = _association_blocker(candidate.item, norm.text, candidate.norm_span, end)
         occurrences.append(
@@ -611,8 +619,9 @@ def _associate_table_descriptions(
             uncertain = True
             continue
         cells, uncertain_section = _description_cells(document, start + 1, end)
-        uncertain |= uncertain_section
         heading = document.blocks[start]
+        uncertain_section |= bool(heading.text_gaps)
+        uncertain |= uncertain_section
         heading_active = any(
             occurrence.block_index == start
             and occurrence.match_type is not MatchType.EXPECTED_DESCRIPTION
@@ -931,7 +940,7 @@ def verify(
         for item, terms in item_terms:
             if cancel_check is not None and cancel_check():
                 raise VerificationCancelled("verification cancelled at a checkpoint")
-            candidates.extend(_collect_candidates(item, norm, block.text, terms))
+            candidates.extend(_collect_candidates(item, norm, block, terms))
         if block.location.part == "body" and _GN_HEADING.match(norm.text):
             heading_owners[block_index] = {
                 candidate.item.item_id
