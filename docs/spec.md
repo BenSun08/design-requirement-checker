@@ -456,7 +456,10 @@ the checklist. Both controller families use the same entry point.
 - Check the saved market snapshot at verification dispatch and before result
   publication. Catalog refresh also detects a changed snapshot. Invalidate
   the run, retain the imported document and draft, and require reloading
-  the market before another run.
+  the market before another run. The current market's reload button remains
+  available with a single active market. Reload keeps the imported document
+  and asks before discarding a draft. A failed read or busy lock retains
+  the draft.
 - Before saving, compare the loaded baseline with the current market
   baseline under the market transaction lock. If the saved baseline has
   changed, refuse to overwrite it and retain the draft. To resume editing

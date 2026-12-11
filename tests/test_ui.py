@@ -4058,7 +4058,7 @@ def test_review_delayed_close_prompts_once_after_retiring_worker(qapp, f12_windo
     assert window._import_button.isEnabled()
 
 
-@pytest.mark.parametrize("operation", ["switch", "save", "open", "rename", "delete"])
+@pytest.mark.parametrize("operation", ["switch", "reload", "save", "open", "rename", "delete"])
 def test_review_gui_returns_while_market_lock_is_held(qapp, f12_window, monkeypatch, operation):
     from contextlib import contextmanager
 
@@ -4108,6 +4108,15 @@ def test_review_gui_returns_while_market_lock_is_held(qapp, f12_window, monkeypa
         assert errors
         window._market_selector.setCurrentIndex(window._market_selector.findData("IT"))
         assert window._current_market_id() == "IT"
+    elif operation == "reload":
+        replacement = (_item("new", "重新加载"),)
+        app.save_market_baseline("UK", replacement)
+        button = _market_action(window, "重新加载基准")
+        with hold_lock():
+            button.click()
+        assert errors and window._check_items == (_item("uk"),)
+        button.click()
+        assert window._check_items == replacement
     elif operation == "save":
         window._nav_tabs.setCurrentIndex(1)
         page = window._management_page
@@ -4168,3 +4177,68 @@ def test_review_preview_marks_hidden_inline_content_without_changing_source_offs
     assert "或关" not in preview.toPlainText()
     assert document.blocks[0].text_gaps == (1,)
     assert document.blocks[0].runs[-1].start_offset == 1
+
+
+def test_only_market_reload_keeps_document_draft_decision_and_rejects_late_run(
+    qapp, f12_window, tmp_path, monkeypatch
+):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    from design_requirement_checker import application as app
+
+    window, _ = f12_window
+    window.apply_market_catalog(app.delete_market(app.prepare_market_deletion("IT")).catalog)
+    assert window._market_selector.count() == 1
+    path = fixtures.build_normal(tmp_path / "one-market.docx")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(path), ""))
+    window._empty_import_button.click()
+    assert _process_until(qapp, lambda: window.state is UiState.READY)
+    document = window._document
+    old_items = window._check_items
+    saved = (_item("new", "plain"),)
+    entered, release = threading.Event(), threading.Event()
+    verify = app.verify_document
+
+    def hold(*args, **kwargs):
+        outcome = verify(*args, **kwargs)
+        entered.set()
+        assert release.wait(5)
+        return outcome
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app, "verify_document", hold)
+        window._run_button.click()
+        try:
+            assert entered.wait(5)
+            app.save_market_baseline("UK", saved)
+            window.apply_market_catalog(app.current_market_catalog())
+            assert not window._run_button.isEnabled()
+            assert "重新加载" in window._scope_label.text()
+            window._nav_tabs.setCurrentIndex(1)
+            _market_action(window._management_page, "禁用").click()
+            draft = window._management_page.current_items()
+            reload = _market_action(window, "重新加载基准")
+            assert reload.isVisible() and reload.isEnabled()
+
+            questions = []
+            _answer_market_delete(QMessageBox.StandardButton.No, questions)
+            reload.click()
+            assert questions and "放弃" in questions[-1]
+            assert window._management_page.current_items() == draft
+            assert window._check_items == old_items and not window._run_button.isEnabled()
+            _answer_market_delete(QMessageBox.StandardButton.Yes, questions)
+            reload.click()
+            assert window._document is document
+            assert window._check_items == window._management_page.current_items() == saved
+            assert app.load_market_baseline("UK").items == saved
+            assert window._run_button.isEnabled()
+        finally:
+            release.set()
+        assert _process_until(qapp, lambda: not window._active_threads)
+    assert window.results == () and window._result_list.count() == 0
+    window._nav_tabs.setCurrentIndex(0)
+    window._run_button.click()
+    assert _process_until(qapp, lambda: window.state is UiState.COMPLETED)
+    (result,) = window.results
+    assert result.check_item == saved[0] and result.status is CheckStatus.CONFIGURED
+    assert window._document is document

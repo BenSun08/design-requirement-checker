@@ -561,6 +561,8 @@ class MainWindow(QMainWindow):
         self._market_selector = QComboBox()
         self._market_selector.setAccessibleName("当前市场")
         self._market_selector.setMaximumWidth(240)
+        self._market_reload = QPushButton("重新加载基准")
+        self._market_reload.clicked.connect(self._reload_current_market)
         self._manage_markets_button = QPushButton("市场管理")
         self._manage_markets_button.setVisible(self._catalog_enabled)
         self._manage_markets_button.clicked.connect(self._open_market_management)
@@ -569,6 +571,7 @@ class MainWindow(QMainWindow):
             market_label.setBuddy(self._market_selector)
             row.addWidget(market_label)
             row.addWidget(self._market_selector)
+            row.addWidget(self._market_reload)
             row.addWidget(self._manage_markets_button)
             for market, name in self._market_names.items():
                 self._market_selector.addItem(name, market)
@@ -1071,6 +1074,31 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "切换市场失败", f"无法保存市场选择：{exc}")
             return
         self._activate_market(destination, loaded)
+
+    @application.market_access_without_wait()
+    def _reload_current_market(self) -> None:
+        market = self._current_market_id()
+        if self._has_pending_draft():
+            answer = QMessageBox.question(
+                self,
+                "重新加载基准",
+                "放弃当前草稿并重新加载此市场已保存的基准吗？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        try:
+            loaded = application.load_market_baseline(market)
+        except application.MarketLockBusy:
+            QMessageBox.critical(self, "市场存储正被使用", "请稍后重试重新加载基准。")
+            return
+        if not loaded.ok:
+            QMessageBox.critical(self, "无法重新加载基准", loaded.error or "读取市场基准失败。")
+            return
+        self._activate_market(market, loaded)
+        if self._document is not None:
+            self._set_doc_state("已重新加载市场基准，请重新核查")
 
     @application.market_access_without_wait()
     def _activate_market(self, market: str, loaded: BaselineLoadResult | None = None) -> None:
@@ -2036,6 +2064,9 @@ class MainWindow(QMainWindow):
         self._market_selector.setEnabled(
             s is not UiState.IMPORTING and not self._market_unavailable
         )
+        self._market_reload.setEnabled(
+            self._market_selector.isEnabled() and not self._retired_draft
+        )
         self._manage_markets_button.setEnabled(
             self._catalog_enabled and s is not UiState.IMPORTING and not self._market_unavailable
         )
@@ -2347,7 +2378,7 @@ class MainWindow(QMainWindow):
                 self,
                 "基准已变更",
                 "当前市场的已保存基准可能已被另一实例更改。草稿仍保留在本窗口。\n"
-                "请先记录要保留的编辑，再重新打开或切换回此市场以加载最新基准。",
+                "请先记录要保留的编辑，再点击「重新加载基准」。",
             )
             self.statusBar().showMessage("基准已变更 — 草稿未保存")
             return False
