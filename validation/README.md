@@ -71,11 +71,13 @@ tests/
 
 The CLI protects the manifest, labels, DOCX and both baseline paths from
 report output collisions, including an unused backup. Missing baseline
-paths reserve case variants of their filenames in the same directory.
+paths reserve case variants and canonically equivalent Unicode spellings
+of their filenames in the same directory.
 A successful run replaces the report atomically. Machine-readable results
 carry the loaded baseline role and hash, DOCX and label hashes, the
 manifest hash, and checker source provenance. A recovered backup is
-reported as the source of the run.
+reported as the source of the run. `baselineSource.path` is relative to the
+manifest directory and uses forward slashes on every platform.
 
 ## Schema (schemaVersion 1)
 

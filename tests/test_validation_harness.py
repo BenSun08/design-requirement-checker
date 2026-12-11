@@ -407,6 +407,59 @@ def test_review_cli_atomic_write_failure_retains_existing_report(corpus, monkeyp
     assert set(corpus.parent.glob("*.json")) == {corpus, output}
 
 
+@pytest.mark.parametrize("alias", ["ba\u0301seline.json", "BA\u0301SELINE.JSON"])
+def test_cli_protects_missing_unicode_baseline(corpus, alias):
+    directory = corpus.parent / "corpus"
+    primary = directory / "báseline.json"
+    (directory / "baseline.json").rename(primary)
+    output = directory / alias
+    try:
+        aliases_primary = output.samefile(primary)
+    except FileNotFoundError:
+        aliases_primary = False
+    if not aliases_primary:
+        pytest.skip("volume distinguishes these Unicode filenames")
+    manifest = json.loads(corpus.read_bytes())
+    manifest["baselineFile"] = "corpus/báseline.json"
+    corpus.write_text(json.dumps(manifest), encoding="utf-8")
+    baseline_bytes = primary.read_bytes()
+    backup = primary.with_suffix(".json.bak")
+    primary.rename(backup)
+    script = Path(__file__).resolve().parents[1] / "scripts" / "run_historical_validation.py"
+    command = [sys.executable, str(script), str(corpus), "--out"]
+    result = subprocess.run(
+        [*command, str(output)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1, result.stdout
+    assert "report output collides with an input" in result.stderr
+    normal_report = directory / "report.json"
+    subprocess.run([*command, str(normal_report)], check=True)
+    source = json.loads(normal_report.read_bytes())["metadata"]["baselineSource"]
+    assert source["role"] == "backup"
+    assert source["sha256"] == hashlib.sha256(baseline_bytes).hexdigest()
+    assert not primary.exists()
+    assert backup.read_bytes() == baseline_bytes
+
+
+def test_backup_report_path_uses_slashes_under_windows_semantics(corpus, monkeypatch):
+    import ntpath
+    from unittest.mock import Mock
+
+    from validation import harness
+
+    primary = corpus.parent / "corpus" / "baseline.json"
+    backup = primary.with_suffix(".json.bak")
+    primary.rename(backup)
+    assert ntpath.relpath(backup, corpus.parent) == r"corpus\baseline.json.bak"
+    monkeypatch.setattr(harness, "os", Mock(wraps=harness.os, path=ntpath, sep=ntpath.sep))
+    source = run_validation(corpus)["metadata"]["baselineSource"]
+    assert source["role"] == "backup"
+    assert source["sha256"] == hashlib.sha256(backup.read_bytes()).hexdigest()
+    assert source["path"] == "corpus/baseline.json.bak"
+
+
 def test_review_same_id_label_for_other_docx_rejected(corpus):
     labels_path = corpus.parent / "labels" / "hist-001.json"
     data = json.loads(labels_path.read_text(encoding="utf-8"))

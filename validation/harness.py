@@ -17,6 +17,7 @@ import platform
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -306,7 +307,7 @@ def run_validation(manifest_path: Path, *, out_path: Path | None = None) -> dict
     metadata["manifestSha256"] = manifest_digest
     metadata["baselineSource"] = {
         "role": baseline.source.value,
-        "path": os.path.relpath(baseline.path, base),
+        "path": os.path.relpath(baseline.path, base).replace(os.sep, "/"),
         "sha256": baseline.sha256,
     }
     report = {
@@ -359,15 +360,19 @@ def _case_to_dict(case: CaseRecord) -> dict[str, Any]:
 
 def _check_report_destination(out_path: Path, inputs: list[Path] | tuple[Path, ...]) -> None:
     destination = out_path.resolve()
+
+    def filename_key(name: str) -> str:
+        # A missing file has no inode. Reserve canonical spellings in the same directory.
+        return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
     for path in inputs:
         if same_input_file(path, out_path):
             raise ValueError(f"report output collides with an input: {path}")
         reserved = path.resolve()
-        # A missing input slot has no file identity to compare on case-insensitive volumes.
         if (
-            reserved.name.casefold() == destination.name.casefold()
-            and not reserved.exists()
+            not reserved.exists()
             and not destination.exists()
+            and filename_key(reserved.name) == filename_key(destination.name)
             and same_input_file(reserved.parent, destination.parent)
         ):
             raise ValueError(f"report output collides with an input: {path}")
