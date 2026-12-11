@@ -283,7 +283,9 @@ default window is 1440 × 900 with a 1024 × 600 minimum.
 - Add/edit dialog: required code (unique), name, detection phrase; optional
   expected description, category, notes; aliases one per line. Stable
   `item_id`/`alias_id` survive edits and restarts. An unchanged alias retains
-  its original text and notes, including legacy leading or trailing spaces.
+  its original text and notes, including legacy leading or trailing spaces
+  and line endings. When an item has a multiline alias, the dialog shows a
+  field for each existing alias and a separate field for appending new ones.
 - Expected descriptions, aliases and notes use multiline editors. The
   resizable editor defaults to 760 × 640 (minimum 560 × 520); its form
   scrolls at smaller sizes while save/cancel remain reachable. Management
@@ -463,7 +465,8 @@ the checklist. Both controller families use the same entry point.
 - Before saving, compare the loaded baseline with the current market
   baseline under the market transaction lock. If the saved baseline has
   changed, refuse to overwrite it and retain the draft. To resume editing
-  from the latest baseline, record the draft edits before reloading.
+  from the latest baseline, record the draft edits and click
+  `重新加载基准`.
 - A readable backup remains available for review when the file pair
   cannot be confirmed. Refuse to save and retain any draft until the
   market is reloaded with a confirmed baseline.

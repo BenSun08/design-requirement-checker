@@ -4308,3 +4308,39 @@ def test_market_manager_retries_only_completed_legacy_copy(
     assert (legacy.read_bytes(), backup.read_bytes()) == originals
     if not retire:
         assert primary.read_bytes() == originals[0]
+
+
+def test_multiline_legacy_alias_survives_append_and_market_save(f12_window, monkeypatch):
+    from dataclasses import replace
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker.domain import CheckItemAlias
+
+    window, _ = f12_window
+    original = CheckItemAlias("legacy-multi", " 第一行\r\n第二行 ", "原备注")
+    single = CheckItemAlias("old-single", "第三行", "另一条备注")
+    item = replace(_item("legacy"), aliases=(original, single))
+    app.save_market_baseline("UK", (item,))
+    window._activate_market("UK")
+    window._nav_tabs.setCurrentIndex(1)
+    page = window._management_page
+
+    def append_alias():
+        editor = QApplication.activeModalWidget()
+        editor._aliases_edit.append("追加别名")
+        _market_action(editor, "保存检查项").click()
+
+    QTimer.singleShot(0, append_alias)
+    _market_action(page, "编辑").click()
+    assert window._has_pending_draft()
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: None)
+    _market_action(page, "保存基准").click()
+    assert not window._has_pending_draft()
+    (reopened,) = app.load_market_baseline("UK").items
+    assert reopened.aliases[:2] == (original, single)
+    (new,) = reopened.aliases[2:]
+    assert new.text == "追加别名" and new.notes == ""
+    assert new.alias_id not in ("", original.alias_id, single.alias_id)
