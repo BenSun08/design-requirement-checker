@@ -248,6 +248,7 @@ def run_validation(manifest_path: Path, *, out_path: Path | None = None) -> dict
 
     cases: list[CaseRecord] = []
     document_reports: list[dict[str, Any]] = []
+    document_ids_by_digest: dict[str, str] = {}
     for entry, (labels, labels_digest) in zip(manifest.documents, labelled_documents, strict=True):
         doc_result = import_document(base / entry.document_file)
         if isinstance(doc_result, ImportFailure):
@@ -257,6 +258,13 @@ def run_validation(manifest_path: Path, *, out_path: Path | None = None) -> dict
             )
         if labels.document_sha256 != doc_result.content_fingerprint:
             raise ValueError(f"missing or mismatched documentSha256 for {entry.document_id}")
+        digest = doc_result.content_fingerprint
+        if digest in document_ids_by_digest:
+            raise ValueError(
+                f"duplicate DOCX content ({digest}) for documents "
+                f"{document_ids_by_digest[digest]!r} and {entry.document_id!r}"
+            )
+        document_ids_by_digest[digest] = entry.document_id
         outcome = verify_document(doc_result, check_items)
         if outcome.state is not VerificationState.COMPLETED:
             raise RuntimeError(

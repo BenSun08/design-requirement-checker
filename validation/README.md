@@ -195,6 +195,7 @@ has nothing to measure — see `reports/` for measured results once available.
 The report's historical cohort includes only `local-only` and `sanitized`
 documents and their labelled cases. Use `compute_metrics(results,
 cohort="synthetic")` for fixture diagnostics isolated from history.
+The CLI rejects repeated DOCX byte digests across all manifest IDs and cohorts.
 Document coverage rates count each historical document once, including
 documents with excluded item labels. A labelled coverage difference is
 also included in case correctness and the discrepancy table.

@@ -590,3 +590,34 @@ def test_review_coverage_difference_appears_in_discrepancies(corpus):
     report = render_report(results, compute_metrics(results))
     assert "hist-001 / item-a" in report
     assert "coverage: LIMITED → COMPLETE" in report
+
+
+@pytest.mark.parametrize("second_source", ["synthetic", "local-only"])
+def test_cli_rejects_duplicate_document_content(corpus, second_source):
+    root = corpus.parent
+    content = (root / "corpus/hist-001.docx").read_bytes()
+    (root / "corpus/other.docx").write_bytes(content)
+    label = json.loads((root / "labels/hist-001.json").read_bytes())
+    label.update(
+        documentId="other", documentFile="corpus/other.docx", sanitizationState=second_source
+    )
+    (root / "labels/other.json").write_text(json.dumps(label), encoding="utf-8")
+    manifest = json.loads(corpus.read_bytes())
+    manifest["documents"].append(
+        {
+            "documentId": "other",
+            "documentFile": "corpus/other.docx",
+            "labelsFile": "labels/other.json",
+        }
+    )
+    corpus.write_text(json.dumps(manifest), encoding="utf-8")
+    script = Path(__file__).resolve().parents[1] / "scripts/run_historical_validation.py"
+    output = root / "results.json"
+    result = subprocess.run(
+        [sys.executable, script, corpus, "--out", output], capture_output=True, text=True
+    )
+    assert result.returncode == 1, result.stdout
+    assert all(
+        s in result.stderr for s in ("hist-001", "other", hashlib.sha256(content).hexdigest())
+    )
+    assert not output.exists()
