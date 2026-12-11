@@ -584,3 +584,30 @@ with the temporary home configured.
 | 24. Repository study pack | Two ZIP collision cases and a stale offline anchor reproduced. Authored links, custom ZIP root and transfer guidance, no-overwrite behavior and offline Chrome navigation verified. The committed .ua graph remains labelled with its historical SHA. | `60ac25e` |
 | 25. Canonical and release documentation | Current multi-market and rollback paths documented. The confirmed existing v1.0.0 Release, v0.1, prototypes and rule history are retained. Package version and release positioning await owner disposition. | This documentation commit |
 | 26. Delivery evidence | Baseline CI is recorded above. Candidate remote source CI, Windows onedir packaging, Windows artifact inspection, human-operated native GUI and real power-loss recovery are NOT RUN. Task 7 Windows 10/11 standard-user offline deployment is DEFERRED. | This documentation commit |
+
+### Clean candidate verification
+
+Source and package-tooling verification ran from a new local clone of
+`0ce56c622a09dd5203abc4eec92995950dc5322a` on macOS with Python 3.13.7.
+Qt resolved the production AppData identity inside the run's temporary
+root. All document and persistence probes used synthetic data.
+
+| Gate | Observed result |
+|---|---|
+| Full pytest | PASS, 896 tests |
+| Ruff lint and format check | PASS, 85 Python files already formatted |
+| Strict mypy | PASS, 14 production files |
+| pip check | PASS, no broken requirements |
+| git diff --check | PASS for the clean checkout and the candidate range |
+| Native macOS Qt automated acceptance | PASS for two-market SAME/DIFFERENT review, failed reimport and empty result list |
+| Archived v1.0.0 source with isolated AppData | PASS, read only the original root pair after v2 market writes; root bytes unchanged |
+| Candidate study pack | PASS for clean source provenance, custom ZIP root and instructions, both directory and ZIP integrity checks, offline dependencies, local links and Chrome smoke |
+| Candidate macOS and Windows remote source CI | NOT RUN |
+| Windows onedir build and packaged artifact inspection | NOT RUN |
+| Human-operated native GUI acceptance | NOT RUN |
+| Windows 10/11 standard-user offline deployment | DEFERRED, Task 7 |
+| Actual power-loss recovery | NOT RUN. Filesystem fault injection and independent process-exit recovery are covered by local automated tests. |
+| Historical Task 6 measurement, thresholds and pilot | DEFERRED, owner decision and evidence required |
+
+The local workflow structure check for item 23 ran without dispatching a
+remote build. The original worktree remained clean on the review base.
