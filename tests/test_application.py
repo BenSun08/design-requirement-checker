@@ -2148,6 +2148,9 @@ def test_review_inline_gap_preserves_offsets_and_prevents_cross_gap_comparison(
     ("before", "after", "comparison"),
     [
         ("开启高压输出", "", ComparisonState.NOT_COMPARED),
+        ("开启高压输出 ", "", ComparisonState.NOT_COMPARED),
+        ("开启高压输出　\t", "", ComparisonState.NOT_COMPARED),
+        ("开启高压输出。　", "", ComparisonState.SAME),
         ("开启高压输出。", "", ComparisonState.SAME),
         ("", "开启高压输出", ComparisonState.SAME),
     ],
@@ -2171,6 +2174,32 @@ def test_review_endpoint_gap_preserves_requirement_bounds(tmp_path, before, afte
         (before + after, 0, len(before + after))
     ]
     assert path.read_bytes() == original
+
+
+def test_review_endpoint_gap_only_truncates_the_last_requirement(tmp_path):
+    text = "开启高压输出 关闭备用输出 "
+    document = import_document(
+        fixtures.build_review_inline_control(tmp_path / "pair.docx", text, "")
+    )
+    assert isinstance(document, Document)
+    backup = CheckItem(
+        item_id="backup",
+        code="BK",
+        name="备用控制",
+        detection_phrase="关闭",
+        expected_description="关闭备用输出",
+    )
+    first, last = verify_document(document, (_high_voltage_item(), backup)).results
+    assert first.comparison_state is ComparisonState.SAME
+    assert last.comparison_state is ComparisonState.NOT_COMPARED
+    assert first.status is last.status is CheckStatus.CONFIGURED
+    assert [
+        e.requirement_span
+        for result in (first, last)
+        for e in result.evidence
+        if e.match_type is MatchType.EXACT
+    ] == [(0, 6), (7, 13)]
+    assert document.blocks[0].text_gaps == (14,)
 
 
 def test_review_endpoint_gap_after_identity_with_sentence_terminator(tmp_path):

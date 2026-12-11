@@ -235,7 +235,8 @@ Ingestion keeps paragraphs as separate blocks. Unsupported inline content
 leaves a visible boundary at its original position, including the start or
 end of a reconstructed paragraph. Identity and requirement spans cannot
 cross the omission. A forward requirement span truncated by an omission
-before its delimiter cannot establish a description comparison. Table
+before its delimiter cannot establish a description comparison. Trailing
+layout whitespace alone does not close a sentence before an omission. Table
 coordinates retain excluded revision positions when numbering subsequent
 rows. Tracked run, paragraph and table property changes also produce a
 coverage warning. Extraction reads the current properties and keeps prior
