@@ -10,8 +10,8 @@ convenience.
 
 A local desktop tool that checks engineering `.docx` documents against a
 maintained checklist baseline and presents explainable, deterministic results
-for human engineering review. In the approved next-version design, engineers
-select the market whose checklist applies to a design requirements document.
+for human engineering review. Engineers select the market whose checklist
+applies to a design requirements document.
 Drive-module and master/slave domain-controller documents share this workflow.
 
 ## 2. Source-of-truth hierarchy
@@ -264,11 +264,13 @@ of the current market follows the market switch invariants above.
 
 ## 9. Persistence principles
 
-The implemented single-baseline release uses UTF-8 JSON, `schemaVersion = 1`, stable `item_id` /
-`alias_id` / baseline identity (identity is never derived from
-code/name/detection phrase). Stored at
-`QStandardPaths.AppDataLocation / baseline.json` with `baseline.json.bak`
-backup; never user data beside the executable.
+Each saved market baseline uses UTF-8 JSON, `schemaVersion = 1`, stable
+baseline, item and alias IDs independent of code, name and detection phrase.
+Under `QStandardPaths.AppDataLocation`, each market owns
+`markets/<marketId>/baseline.json` and its adjacent `baseline.json.bak`.
+The market catalog uses its own `schemaVersion = 1` at
+`markets/catalog/index.json`. User data lives outside the executable
+directory.
 
 Atomic save uses the validated two-temp-file, copy-not-move algorithm:
 
@@ -293,13 +295,13 @@ unsupported schema → explicit failure (distinct from corruption, on load
 Strict validation of all persisted fields. Baseline and required item and
 alias strings must contain non-whitespace text. Item IDs must be unique
 within a baseline, including disabled items. The baseline schema version
-is a JSON integer and boolean values are invalid. Disabled items are persisted but excluded from verification; empty
+is a JSON integer and boolean values are invalid. Disabled items remain
+in storage and are excluded from verification. An empty
 `expected_description` is allowed; duplicate code is rejected; duplicate name
 and overlapping detection phrases are flagged; delete requires explicit
 confirmation.
 
-In the approved next version, each market owns its saved baseline and any
-pending edits to it. A save, discard or recovery for one market must preserve
+Each market owns its saved baseline and any pending edits to it. A save, discard or recovery for one market must preserve
 the others. A switch with pending edits requires an explicit decision. A
 save-and-switch takes effect only after the source market's save succeeds.
 Failure preserves the source market, its last saved baseline and the draft.
@@ -314,12 +316,11 @@ and commit any replacement selection before removing its baseline files.
 Retryable cleanup cannot undo retirement. Retired IDs are never reused.
 Other markets and the original legacy primary and backup are protected.
 
-**F11 upgrade contract (owner decision, 2026-12-02; desktop implementation
-pending).** Under the existing per-user application data root, each market
-owns `markets/UK/baseline.json` or `markets/IT/baseline.json` and its
-adjacent `baseline.json.bak`. Each baseline keeps the UTF-8 v1 payload.
-The market directory supplies the scope. Normal saves and recovery operate
-on that market's pair only.
+**F11 upgrade contract (owner decision, 2026-12-02).** Adopt the existing
+F11 workspace into the market catalog while retaining the stable UK and IT
+IDs and recorded legacy assignment state. Created markets get independent
+IDs. Normal saves and recovery operate on one market pair at a time under
+the cross-process market lock.
 
 The root-level legacy pair stays at its original paths with its original
 bytes. The user may explicitly assign a recoverable legacy snapshot to
@@ -329,7 +330,9 @@ item and alias IDs and all item fields. An existing destination, even a
 saved empty checklist or a backup alone, is protected. Migration must be
 restartable without overwriting files, duplicating assignment or reporting
 success before the destination has been verified. The startup market
-preference grants no authority to assign data.
+preference grants no authority to assign data. The single-baseline v1
+application reads the root primary and backup only. Managed-market changes
+are never written back to the root pair.
 
 Once committed, a legacy assignment receipt remains evidence of that
 assignment even if the assigned market is later deleted. Retirement does
@@ -366,11 +369,9 @@ databases, RAG, confidence scores, cloud sync, shared servers, microservices,
 plugins, Word automation, editing customer DOCX, automatic updaters,
 multi-baseline/template frameworks and baseline history/versioning.
 
-The next-version design permits one local checklist baseline per supported
-market. The approved delivery scope covers the
-[F11 market selection workflow](spec.md#market-specific-checklists-for-design-requirements-f11).
-[F12 market administration](spec.md#market-administration-f12) defines a
-separate, unscheduled capability within the one-baseline-per-market model.
+Current scope permits one local checklist baseline per supported market.
+It includes [F11 market selection](spec.md#market-specific-checklists-for-design-requirements-f11)
+and [F12 market administration](spec.md#market-administration-f12).
 Customer, order and controller templates, baseline history and shared
 storage remain outside this model.
 

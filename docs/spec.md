@@ -12,8 +12,8 @@ Commercial-vehicle electrical/software engineers prepare order-specific
 《设计开发要求》 (design and development requirements) documents. The
 first release serves engineers checking UK drive-module requirements. They
 look for expected functions and interpret wording and deletion formatting.
-The approved next-version workflow extends this work to multiple markets
-and to master/slave domain controllers (§14).
+The current workflow covers multiple markets and master/slave domain
+controllers through the same verification entry point.
 
 The Design Requirement Checker is a **local desktop application** that checks
 a selected `.docx` against an engineer-maintained checklist baseline and
@@ -26,7 +26,9 @@ evidence.
 
 ## 2. Current milestone
 
-**v0.1 Internal Demo** (2026-09-23). These three states are distinct:
+**v0.1 Internal Demo** closed on 2026-09-23. The published v1.0.0 release
+uses the single-baseline workflow. The current source implements the
+multi-market desktop workflow. These three validation states are distinct:
 
 ```text
 Internal Demo Ready  ≠  Production Ready  ≠  Pilot Approved
@@ -46,7 +48,8 @@ collaboration features.
 The implemented workflow:
 
 ```text
-maintain baseline (检查项管理)
+select shared market (当前市场)
+→ maintain its checklist (检查项管理)
 → import DOCX (导入 DOCX, file dialog)
 → explicit verification (开始核查, cancellable)
 → review summary counts
@@ -73,8 +76,8 @@ Interface language: simplified Chinese. Documentation: English.
 | F08 | Deterministic offline checking: same document, baseline and rule revision yield equivalent results; no network needed | Implemented |
 | F09 | Explain evidence: raw text, matched term, transformations and all relevant candidates are inspectable | Implemented |
 | F10 | Failures distinct from absence: a failed extraction never produces an all-missing report; partial supported-scope coverage is visibly LIMITED | Implemented |
-| F11 | Select one current market for document review and checklist management. Protect pending edits on switch and verify the retained document against that market's saved, enabled items (§14). | Design approved. Desktop implementation pending. |
-| F12 | Maintain the local market list by adding an empty market, renaming a market and confirming deletion of a market and its saved checklist (§14). | Prototyped. Desktop delivery unscheduled. |
+| F11 | Select one current market for document review and checklist management. Protect pending edits on switch and verify the retained document against that market's saved, enabled items (§14). | Implemented on main. |
+| F12 | Maintain the local market list by adding an empty market, renaming a market and confirming deletion of a market and its saved checklist (§14). | Implemented on main. |
 
 ## 5. Domain model
 
@@ -275,8 +278,7 @@ default window is 1440 × 900 with a 1024 × 600 minimum.
 
 ## 9. Baseline management
 
-In the implemented release, 检查项管理 opens a checklist workspace over one
-local baseline:
+检查项管理 opens a checklist workspace for the selected market:
 
 - Add/edit dialog: required code (unique), name, detection phrase; optional
   expected description, category, notes; aliases one per line. Stable
@@ -299,20 +301,23 @@ local baseline:
   saved and retains the pending edits.
 - Saving invalidates current results; rerun required. Baseline edits never
   silently corrupt or discard the saved data (see §10).
-- No multi-baseline, customer/order templates, roles or synchronization in
-  this version.
+- Each market owns a single baseline. Customer/order templates, roles and
+  synchronization remain outside the workspace.
 
 ## 10. Persistence behavior
 
-The implemented release stores one local baseline as UTF-8 JSON (`schemaVersion = 1`) at
-`QStandardPaths.AppDataLocation / baseline.json` (on Windows under the
-per-user AppData directory — never beside the executable), with
-`baseline.json.bak` backup recovery, two-temp-file atomic save and strict
-validation. Full contract:
+Under `QStandardPaths.AppDataLocation`, each market stores a UTF-8 v1 JSON
+baseline at `markets/<marketId>/baseline.json` with adjacent
+`baseline.json.bak`. The independent catalog at `markets/catalog/index.json`
+owns active and retired market IDs, selection and the legacy assignment
+record. It also uses schema version 1. See the two-temp-file save,
+backup and upgrade contract:
 [constitution.md §9](constitution.md).
 
 The application directory can be replaced by a newer build at any time; the
-user baseline directory survives replacement.
+user data directory survives replacement. The single-baseline v1
+application reads only the root `baseline.json` and `baseline.json.bak`.
+v2 market changes are never copied back automatically.
 
 ## 11. Error / recovery behavior
 
@@ -323,6 +328,10 @@ user baseline directory survives replacement.
   unreadable document / unexpected parser error); state stays consistent;
   never an all-missing success.
 - Cancelled verification: no result set shown; cancelled ≠ completed.
+- Closing with unsaved checklist changes offers save and close, explicit
+  discard, or cancel. A failed save leaves the window open with its draft.
+  If a worker is still active, the window defers the decision until the
+  worker has retired.
 - Stale background outcomes (superseded generation or document) are ignored.
 - Startup baseline conditions are distinct, explicit banners: normal /
   no-baseline / backup-recovered / corrupt-load-error / unsupported-schema.
@@ -365,7 +374,7 @@ user baseline directory survives replacement.
 - DPI / Chinese-input / long-description formal validation matrices on
   Windows not executed.
 
-## 14. Future Features
+## 14. Market workflows and future features
 
 Future features are *defined* here, *phased* in
 [plan.md §8](plan.md) and *scheduled* in [tasks.md](tasks.md). None may be
@@ -377,9 +386,9 @@ first required step of the governance rule in
 
 **Status.** The owner approved the market selection workflow demonstrated by
 the [interactive prototype](../prototype/multi-market/index.html).
-The next desktop version is tracked in [issue #26](https://github.com/BenSun08/design-requirement-checker/issues/26).
-Sections 3–13 and 15 describe the implemented single-baseline release, with
-F11 identified separately in the requirements table.
+F11 was tracked in [issue #26](https://github.com/BenSun08/design-requirement-checker/issues/26)
+and is implemented on main with F12 through
+[PR #28](https://github.com/BenSun08/design-requirement-checker/pull/28).
 
 #### Problem statement
 
@@ -432,6 +441,9 @@ the checklist. Both controller families use the same entry point.
   `开始核查` while edits are pending, when there is no ready document, when
   no items are enabled, or while a run is in progress. Explain pending edits
   or an empty scope where the reviewer would start the run.
+- While another process holds the storage lock, market operations return
+  promptly with retry feedback. The existing selection and draft remain
+  available. A retry rechecks the current saved data under the same lock.
 - A clean switch updates both tabs immediately. Keep the imported document.
   Clear the previous results, summary and evidence selection. Show the new
   scope and prompt the engineer to rerun. With no imported document, keep
@@ -519,9 +531,9 @@ Changes made in one version after the upgrade stay in that version's files.
 
 ### Market administration (F12)
 
-**Status.** The [interactive prototype](../prototype/multi-market/index.html)
-demonstrates the workflow. Desktop delivery is unscheduled and depends on
-the market-scoped workspace in F11.
+**Status.** Market administration is implemented on main over the F11
+workspace. The [interactive prototype](../prototype/multi-market/index.html)
+preserves the original browser interactions.
 
 #### Problem statement
 
@@ -681,7 +693,7 @@ implementation:
 - Cloud / shared baselines
 - Rule-version management workflows
 
-## 15. Acceptance criteria (implemented baseline)
+## 15. Desktop acceptance criteria
 
 1. A supported local DOCX can be checked offline without modifying its bytes.
 2. Enabled baseline items produce reproducible results or explicit
