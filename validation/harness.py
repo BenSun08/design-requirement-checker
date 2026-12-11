@@ -88,13 +88,14 @@ def _observed_strike(result: CheckResult) -> tuple[str, tuple[dict[str, Any], ..
             "overlapping-identity-hit",
         ):
             continue
-        locations[(evidence.block_id, evidence.requirement_span)] = {
+        locations[(evidence.block_id, evidence.requirement_span, evidence.ambiguous)] = {
             "blockId": evidence.block_id,
             "requirementSpan": list(evidence.requirement_span),
             "coverage": _token(evidence.strike_coverage.value),
+            "ambiguous": evidence.ambiguous,
         }
     source = tuple(locations.values())
-    coverages = {row["coverage"] for row in source}
+    coverages = {row["coverage"] for row in source if not row["ambiguous"]}
     if not coverages:
         return ("NONE" if result.status is CheckStatus.MISSING else NOT_EVALUATED), source
     if "UNKNOWN" in coverages:

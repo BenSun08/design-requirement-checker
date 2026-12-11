@@ -621,3 +621,50 @@ def test_cli_rejects_duplicate_document_content(corpus, second_source):
         s in result.stderr for s in ("hist-001", "other", hashlib.sha256(content).hexdigest())
     )
     assert not output.exists()
+
+
+def test_strike_score_keeps_ambiguous_full_hit_out_of_configured_alias(corpus):
+    from design_requirement_checker.domain import CheckItemAlias
+
+    root = corpus.parent
+    path = root / "corpus/hist-001.docx"
+    doc = Document()
+    doc.add_paragraph("独立别名")
+    doc.add_paragraph().add_run("2门控制延时").font.strike = True
+    doc.save(path)
+    save_baseline(
+        root / "corpus/baseline.json",
+        (
+            CheckItem(
+                "broad",
+                "A",
+                "项目甲",
+                "门控制延时",
+                aliases=(CheckItemAlias("alias-1", "独立别名"),),
+            ),
+            CheckItem("narrow", "B", "项目乙", "2门控制延时"),
+        ),
+        "synthetic-overlap",
+    )
+    label_path = root / "labels/hist-001.json"
+    label = json.loads(label_path.read_bytes())
+    label["documentSha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    label["labels"] = [
+        {
+            "itemId": "broad",
+            "expectedResolution": "RESOLVED",
+            "expectedStatus": "CONFIGURED",
+            "expectedStrike": "NONE",
+        }
+    ]
+    label_path.write_text(json.dumps(label), encoding="utf-8")
+    (case,) = run_validation(corpus)["cases"]
+    observed = case["observed"]
+    assert observed["status"] == "CONFIGURED"
+    assert observed["strike"] == "NONE"
+    assert case["correct"]["strike"]
+    assert [
+        (row["requirementSpan"], row["coverage"], row["ambiguous"])
+        for row in observed["strikeEvidence"]
+    ] == [([0, 4], "NONE", False), ([1, 6], "FULL", True)]
+    assert len({row["blockId"] for row in observed["strikeEvidence"]}) == 2

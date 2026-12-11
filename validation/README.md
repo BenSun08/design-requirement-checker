@@ -201,8 +201,9 @@ documents with excluded item labels. A labelled coverage difference is
 also included in case correctness and the discrepancy table.
 
 Strike accuracy scores one labelled document-item pair. The machine report
-lists the contributing requirement locations and each location's observed
-strike coverage. A configured occurrence can still be `PARTIAL`. Use
+lists requirement locations and their observed strike coverage. Ambiguous
+identity hits remain visible with `ambiguous: true` and do not contribute
+to the score. A configured occurrence can still be `PARTIAL`. Use
 `UNKNOWN` if any contributing span is unknown. Use `PARTIAL` for a partially
 struck occurrence or mixed active and struck locations. Uniform locations
 retain their common coverage. Heading locators and redundant overlap hits
