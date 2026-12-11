@@ -555,13 +555,23 @@ def build_review_revision(path: Path, revision: str, placement: str) -> Path:
     return path
 
 
-def build_review_inline_control(path: Path, before: str, after: str) -> Path:
+def build_review_inline_control(
+    path: Path, before: str, after: str, *, gn_heading: bool = False
+) -> Path:
+    """python-docx has no public authoring API for an inline content control."""
     doc = Document()
     paragraph = doc.add_paragraph(before)
     paragraph._p.append(
-        _raw(f"<w:sdt {NSDECL}><w:sdtContent><w:r><w:t>或关</w:t></w:r></w:sdtContent></w:sdt>")
+        _raw(
+            f"<w:sdt {NSDECL}><w:sdtContent><w:r><w:t>或关闭备用输出</w:t></w:r>"
+            "</w:sdtContent></w:sdt>"
+        )
     )
     paragraph.add_run(after)
+    if gn_heading:
+        table = doc.add_table(rows=2, cols=1)
+        table.cell(0, 0).text = "功能描述"
+        table.cell(1, 0).text = "延时30min后允许输出"
     doc.save(path)
     return path
 

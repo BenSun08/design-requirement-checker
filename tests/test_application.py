@@ -2145,6 +2145,69 @@ def test_review_inline_gap_preserves_offsets_and_prevents_cross_gap_comparison(
 
 
 @pytest.mark.parametrize(
+    ("before", "after", "comparison"),
+    [
+        ("开启高压输出", "", ComparisonState.NOT_COMPARED),
+        ("开启高压输出。", "", ComparisonState.SAME),
+        ("", "开启高压输出", ComparisonState.SAME),
+    ],
+)
+def test_review_endpoint_gap_preserves_requirement_bounds(tmp_path, before, after, comparison):
+    path = fixtures.build_review_inline_control(tmp_path / "endpoint.docx", before, after)
+    original = path.read_bytes()
+    document = import_document(path)
+    assert isinstance(document, Document)
+    (result,) = verify_document(document, (_high_voltage_item(),)).results
+    assert document.coverage is Coverage.LIMITED
+    assert result.status is CheckStatus.CONFIGURED
+    assert result.comparison_state is comparison
+    phrase = next(e for e in result.evidence if e.match_type is MatchType.EXACT)
+    assert phrase.matched_span == (0, 2)
+    assert phrase.requirement_span == (0, 6)
+    assert phrase.comparison_state is comparison
+    (block,) = document.blocks
+    assert block.text_gaps == (len(before),)
+    assert [(run.text, run.start_offset, run.end_offset) for run in block.runs] == [
+        (before + after, 0, len(before + after))
+    ]
+    assert path.read_bytes() == original
+
+
+def test_review_endpoint_gap_after_identity_with_sentence_terminator(tmp_path):
+    from dataclasses import replace
+
+    requirement = "开启高压输出。"
+    path = fixtures.build_review_inline_control(tmp_path / "complete.docx", requirement, "")
+    document = import_document(path)
+    assert isinstance(document, Document)
+    item = replace(
+        _high_voltage_item(), detection_phrase=requirement, expected_description=requirement
+    )
+    (result,) = verify_document(document, (item,)).results
+    assert result.status is CheckStatus.CONFIGURED
+    assert result.comparison_state is ComparisonState.SAME
+
+
+@pytest.mark.parametrize("leading", [True, False])
+def test_review_endpoint_gap_in_gn_heading_requires_review(tmp_path, leading):
+    heading = "GN36：票机延时退电功能"
+    path = fixtures.build_review_inline_control(
+        tmp_path / "heading.docx",
+        "" if leading else heading,
+        heading if leading else "",
+        gn_heading=True,
+    )
+    original = path.read_bytes()
+    result = TestGNTableVerification._verify(path, "延时30min后允许输出")
+    assert result.resolution is Resolution.UNRESOLVED
+    assert result.review_reasons == ("uncertain-function-table",)
+    assert result.comparison_state is ComparisonState.NOT_COMPARED
+    assert any(e.raw_text == heading for e in result.evidence)
+    assert any(e.block_id == "t0r1c0:table-cell:p0" for e in result.evidence)
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
     ("text", "expected", "requires_review"),
     [
         ("禁止开启高压输出", "开启高压输出", True),

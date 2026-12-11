@@ -355,7 +355,7 @@ def _collect_paragraph(
             text="".join(run.text for run in runs),
             runs=tuple(runs),
             location=location,
-            text_gaps=tuple(sorted(gaps - {0, offset})),
+            text_gaps=tuple(sorted(gaps)),
         )
     )
 

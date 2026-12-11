@@ -486,8 +486,9 @@ def _associate_candidates(
         description_hit = candidate.match_type is MatchType.EXPECTED_DESCRIPTION
         end = norm_end
         gap_end = len(norm.text)
+        next_gap = next((gap for gap in block.text_gaps if gap >= raw_span[1]), None)
         if not description_hit:
-            if next_gap := next((gap for gap in block.text_gaps if gap >= raw_span[1]), None):
+            if next_gap is not None:
                 gap_end = bisect_right(norm.char_sources, next_gap, lo=norm_end, key=lambda p: p[1])
             end = gap_end
             for k in range(norm_end, gap_end):
@@ -527,7 +528,14 @@ def _associate_candidates(
             # The same occurrence can report both identity fields. Compare
             # the configured phrase span once to avoid conflicting slices.
             blocker = _OVERLAPPING_IDENTITY
-        elif end == gap_end < len(norm.text):
+        elif (
+            next_gap is not None
+            and end == gap_end
+            and not (
+                # A phrase can itself include the final sentence terminator.
+                next_gap == len(block.text) and norm.text[end - 1] in _SENTENCE_END_CHARS
+            )
+        ):
             blocker = "requirement-span-association-uncertain"
         else:
             blocker = _association_blocker(candidate.item, norm.text, candidate.norm_span, end)

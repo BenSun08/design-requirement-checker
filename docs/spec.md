@@ -232,9 +232,12 @@ references, smart tags, `altChunk`, nested/invalid hyperlink structures,
 header/footer content. Malformed, protected or unreadable files fail
 explicitly with categorized errors — never a fabricated all-missing report.
 Ingestion keeps paragraphs as separate blocks. Unsupported inline content
-leaves a boundary in the reconstructed paragraph. Identity and requirement
-spans cannot cross it. Table coordinates retain excluded revision positions
-when numbering subsequent rows. Header and footer variants containing only
+leaves a visible boundary at its original position, including the start or
+end of a reconstructed paragraph. Identity and requirement spans cannot
+cross the omission. A forward requirement span truncated by an omission
+before its delimiter cannot establish a description comparison. Table
+coordinates retain excluded revision positions when numbering subsequent
+rows. Header and footer variants containing only
 block content controls are also excluded and reported. Only GN description
 comparison combines paragraphs within a reliably identified cell.
 

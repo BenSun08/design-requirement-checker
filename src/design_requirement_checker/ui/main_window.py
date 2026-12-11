@@ -283,6 +283,8 @@ def _format_block_with_highlight(
         cur_hl = hl
     if cur_text:
         segments.append((cur_text, cur_strike, cur_hl))
+    if len(chars) in gaps:
+        segments.append(None)
     rendered = ""
     for segment in segments:
         if segment is None:

@@ -4166,17 +4166,32 @@ def test_review_gui_returns_while_market_lock_is_held(qapp, f12_window, monkeypa
         _with_market_dialog(window, manage)
 
 
-def test_review_preview_marks_hidden_inline_content_without_changing_source_offsets(tmp_path):
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ("开", "启高压输出", "开〔有内容未检查〕启高压输出"),
+        ("", "开启高压输出", "〔有内容未检查〕开启高压输出"),
+        ("开启高压输出", "", "开启高压输出〔有内容未检查〕"),
+        ("", "", "〔有内容未检查〕"),
+    ],
+)
+def test_review_preview_marks_hidden_inline_content_without_changing_source_offsets(
+    tmp_path, before, after, expected
+):
     document = import_document(
-        fixtures.build_review_inline_control(tmp_path / "preview.docx", "开", "启高压输出")
+        fixtures.build_review_inline_control(tmp_path / "preview.docx", before, after)
     )
     assert isinstance(document, Document)
     preview = QTextDocument()
     preview.setHtml(format_blocks_html(document))
-    assert "开〔有内容未检查〕启高压输出" in preview.toPlainText()
+    assert expected in preview.toPlainText()
     assert "或关" not in preview.toPlainText()
-    assert document.blocks[0].text_gaps == (1,)
-    assert document.blocks[0].runs[-1].start_offset == 1
+    assert document.blocks[0].text_gaps == (len(before),)
+    assert [(r.start_offset, r.end_offset) for r in document.blocks[0].runs] == [
+        (start, end)
+        for start, end in [(0, len(before)), (len(before), len(before + after))]
+        if end > start
+    ]
 
 
 def test_only_market_reload_keeps_document_draft_decision_and_rejects_late_run(

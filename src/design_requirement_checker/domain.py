@@ -128,7 +128,8 @@ class DocumentBlock:
     """One paragraph block: raw reconstructed text plus its runs.
 
     Text never crosses paragraph or cell boundaries. Runs are contiguous and
-    concatenate exactly to ``text``.
+    concatenate exactly to ``text``. Gaps locate omitted content between visible
+    characters, before the first character or after the last.
     """
 
     block_id: str
@@ -155,9 +156,9 @@ class DocumentBlock:
         if offset != len(self.text):
             raise ValueError("runs must cover the whole block text")
         if self.text_gaps != tuple(sorted(set(self.text_gaps))) or any(
-            not 0 < gap < offset for gap in self.text_gaps
+            not 0 <= gap <= offset for gap in self.text_gaps
         ):
-            raise ValueError("text gaps must be ordered unique interior offsets")
+            raise ValueError("text gaps must be ordered unique offsets within the block")
 
 
 @dataclass(frozen=True)
