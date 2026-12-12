@@ -479,7 +479,6 @@ def _associate_candidates(
     # Requirement-span association: forward only, to the earliest boundary
     # delimiter, next qualifying match start or block end (S6 rule).
     match_starts = [candidate.norm_span[0] for candidate in identity]
-    visible_end = len(norm.text.rstrip(" "))
     occurrences: list[_Occurrence] = []
     for candidate in ordered:
         norm_start, norm_end = candidate.norm_span
@@ -529,12 +528,12 @@ def _associate_candidates(
             # The same occurrence can report both identity fields. Compare
             # the configured phrase span once to avoid conflicting slices.
             blocker = _OVERLAPPING_IDENTITY
-        elif end == gap_end < len(norm.text) or (
-            # Layout whitespace before a trailing omission cannot close a sentence.
-            next_gap == len(block.text)
-            and end >= visible_end
-            and norm.text[visible_end - 1] not in _SENTENCE_END_CHARS
+        elif (
+            next_gap is not None
+            and not norm.text[end:gap_end].strip(" ")
+            and norm.text[norm_start:end].rstrip(" ")[-1:] not in _SENTENCE_END_CHARS
         ):
+            # Only visible text before the omission can close this requirement.
             blocker = "requirement-span-association-uncertain"
         else:
             blocker = _association_blocker(candidate.item, norm.text, candidate.norm_span, end)

@@ -280,7 +280,9 @@ Rule revision `source-evidence-v8` corrects exclusions, inline source
 boundaries, inherited strike and GN heading confidence. Revision
 `leading-prohibition-v9` adds the owner-approved narrow rule documented in
 [spec.md §6](spec.md#6-matching-semantics). Both retain their original
-source spans and independent status and comparison outputs.
+source spans and independent status and comparison outputs. Revision
+`omission-boundary-v10` uses the visible text before each omission to
+distinguish a complete sentence from a requirement truncated after layout whitespace.
 
 Rule revision `active-description-v5` merged in PR #23. It covers
 exact inline replacements and complete, consistent live descriptions

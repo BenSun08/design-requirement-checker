@@ -2150,6 +2150,7 @@ def test_review_inline_gap_preserves_offsets_and_prevents_cross_gap_comparison(
         ("开启高压输出", "", ComparisonState.NOT_COMPARED),
         ("开启高压输出 ", "", ComparisonState.NOT_COMPARED),
         ("开启高压输出　\t", "", ComparisonState.NOT_COMPARED),
+        ("开启高压输出　\t", "。", ComparisonState.NOT_COMPARED),
         ("开启高压输出。　", "", ComparisonState.SAME),
         ("开启高压输出。", "", ComparisonState.SAME),
         ("", "开启高压输出", ComparisonState.SAME),
@@ -2171,7 +2172,9 @@ def test_review_endpoint_gap_preserves_requirement_bounds(tmp_path, before, afte
     (block,) = document.blocks
     assert block.text_gaps == (len(before),)
     assert [(run.text, run.start_offset, run.end_offset) for run in block.runs] == [
-        (before + after, 0, len(before + after))
+        (text, start, start + len(text))
+        for text, start in ((before, 0), (after, len(before)))
+        if text
     ]
     assert path.read_bytes() == original
 
@@ -2202,11 +2205,12 @@ def test_review_endpoint_gap_only_truncates_the_last_requirement(tmp_path):
     assert document.blocks[0].text_gaps == (14,)
 
 
-def test_review_endpoint_gap_after_identity_with_sentence_terminator(tmp_path):
+@pytest.mark.parametrize("following", ["", "下一句"])
+def test_review_endpoint_gap_after_identity_with_sentence_terminator(tmp_path, following):
     from dataclasses import replace
 
     requirement = "开启高压输出。"
-    path = fixtures.build_review_inline_control(tmp_path / "complete.docx", requirement, "")
+    path = fixtures.build_review_inline_control(tmp_path / "complete.docx", requirement, following)
     document = import_document(path)
     assert isinstance(document, Document)
     item = replace(
