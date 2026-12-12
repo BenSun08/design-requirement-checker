@@ -84,7 +84,9 @@ def _observed_strike(result: CheckResult) -> tuple[str, tuple[dict[str, Any], ..
     """Score one (document, item) across its distinct requirement source spans."""
     locations = {}
     for evidence in result.evidence:
-        if evidence.match_type is MatchType.EXPECTED_DESCRIPTION or evidence.comparison_blocker in (
+        if evidence.match_type is MatchType.EXPECTED_DESCRIPTION:
+            continue
+        if not evidence.ambiguous and evidence.comparison_blocker in (
             "function-table-locator",
             "overlapping-identity-hit",
         ):

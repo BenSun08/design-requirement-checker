@@ -653,14 +653,21 @@ def test_cli_rejects_duplicate_document_content(corpus, second_source):
     assert not output.exists()
 
 
-def test_strike_score_keeps_ambiguous_full_hit_out_of_configured_alias(corpus):
+@pytest.mark.parametrize(
+    ("prefix", "status", "span"), [("", "CONFIGURED", [1, 6]), ("GN12：", None, [6, 11])]
+)
+def test_strike_score_keeps_ambiguous_full_hit_for_diagnosis(corpus, prefix, status, span):
     from design_requirement_checker.domain import CheckItemAlias
 
     root = corpus.parent
     path = root / "corpus/hist-001.docx"
     doc = Document()
     doc.add_paragraph("独立别名")
-    doc.add_paragraph().add_run("2门控制延时").font.strike = True
+    doc.add_paragraph().add_run(prefix + "2门控制延时").font.strike = True
+    if prefix:
+        table = doc.add_table(rows=2, cols=1)
+        table.cell(0, 0).text = "功能描述"
+        table.cell(1, 0).text = "正文"
     doc.save(path)
     save_baseline(
         root / "corpus/baseline.json",
@@ -682,19 +689,19 @@ def test_strike_score_keeps_ambiguous_full_hit_out_of_configured_alias(corpus):
     label["labels"] = [
         {
             "itemId": "broad",
-            "expectedResolution": "RESOLVED",
-            "expectedStatus": "CONFIGURED",
+            "expectedResolution": "RESOLVED" if status else "UNRESOLVED",
+            "expectedStatus": status,
             "expectedStrike": "NONE",
         }
     ]
     label_path.write_text(json.dumps(label), encoding="utf-8")
     (case,) = run_validation(corpus)["cases"]
     observed = case["observed"]
-    assert observed["status"] == "CONFIGURED"
+    assert observed["status"] == status
     assert observed["strike"] == "NONE"
     assert case["correct"]["strike"]
     assert [
         (row["requirementSpan"], row["coverage"], row["ambiguous"])
         for row in observed["strikeEvidence"]
-    ] == [([0, 4], "NONE", False), ([1, 6], "FULL", True)]
+    ] == [([0, 4], "NONE", False), (span, "FULL", True)]
     assert len({row["blockId"] for row in observed["strikeEvidence"]}) == 2

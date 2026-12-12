@@ -204,7 +204,8 @@ also included in case correctness and the discrepancy table.
 
 Strike accuracy scores one labelled document-item pair. The machine report
 lists requirement locations and their observed strike coverage. Ambiguous
-identity hits remain visible with `ambiguous: true` and do not contribute
+identity hits, including shared GN heading locators, remain visible with
+`ambiguous: true` and do not contribute
 to the score. A configured occurrence can still be `PARTIAL`. Use
 `UNKNOWN` if any contributing span is unknown. Use `PARTIAL` for a partially
 struck occurrence or mixed active and struck locations. Uniform locations
