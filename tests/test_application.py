@@ -2221,6 +2221,23 @@ def test_review_endpoint_gap_after_identity_with_sentence_terminator(tmp_path, f
     assert result.comparison_state is ComparisonState.SAME
 
 
+def test_omission_at_decimal_point_does_not_close_requirement(tmp_path):
+    from dataclasses import replace
+
+    prefix = "设为2."
+    document = import_document(
+        fixtures.build_review_inline_control(tmp_path / "decimal.docx", prefix, "5V")
+    )
+    assert isinstance(document, Document)
+    item = replace(_high_voltage_item(), detection_phrase=prefix, expected_description=prefix)
+    (result,) = verify_document(document, (item,)).results
+    assert result.status is CheckStatus.CONFIGURED
+    assert result.comparison_state is ComparisonState.NOT_COMPARED
+    hit = next(e for e in result.evidence if e.match_type is MatchType.EXACT)
+    assert hit.requirement_span == (0, 4)
+    assert hit.comparison_blocker == "requirement-span-association-uncertain"
+
+
 @pytest.mark.parametrize("leading", [True, False])
 def test_review_endpoint_gap_in_gn_heading_requires_review(tmp_path, leading):
     heading = "GN36：票机延时退电功能"

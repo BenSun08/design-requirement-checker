@@ -225,6 +225,14 @@ def _is_boundary(norm_text: str, k: int) -> bool:
     return True
 
 
+def _omission_truncates_requirement(text: str, end: int, gap_end: int) -> bool:
+    """Layout padding alone cannot close the requirement before an omission."""
+    if text[end:gap_end].strip(" "):
+        return False
+    last = len(text[:end].rstrip(" ")) - 1
+    return last < 0 or text[last] not in _SENTENCE_END_CHARS or not _is_boundary(text, last)
+
+
 def _strike_coverage(block: DocumentBlock, raw_span: tuple[int, int]) -> StrikeCoverage:
     """Strike coverage over the requirement span (never the whole paragraph)."""
     start, end = raw_span
@@ -528,12 +536,7 @@ def _associate_candidates(
             # The same occurrence can report both identity fields. Compare
             # the configured phrase span once to avoid conflicting slices.
             blocker = _OVERLAPPING_IDENTITY
-        elif (
-            next_gap is not None
-            and not norm.text[end:gap_end].strip(" ")
-            and norm.text[norm_start:end].rstrip(" ")[-1:] not in _SENTENCE_END_CHARS
-        ):
-            # Only visible text before the omission can close this requirement.
+        elif next_gap is not None and _omission_truncates_requirement(norm.text, end, gap_end):
             blocker = "requirement-span-association-uncertain"
         else:
             blocker = _association_blocker(candidate.item, norm.text, candidate.norm_span, end)
