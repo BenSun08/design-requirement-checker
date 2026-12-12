@@ -239,5 +239,7 @@ unknown groups, invalid records and durations. Durations must be positive
 finite JSON numbers representable as floats. Both groups need at least one
 eligible sample. The report gives sample counts, medians and the assisted
 median minus the manual median in seconds and as a percentage of the manual
-median. Missing provenance, legacy unlinked duration arrays, incomplete
+median. The calculation uses the exact numeric midpoints of the recorded
+samples and rounds each output when producing JSON numbers.
+Missing provenance, legacy unlinked duration arrays, incomplete
 groups and a non-finite derived percentage result in `NOT MEASURED`.

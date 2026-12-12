@@ -431,3 +431,20 @@ def test_saved_report_rejects_duplicate_content_before_selecting_cohort(second_s
             compute_metrics(saved, cohort=cohort)
     with pytest.raises(ValueError, match="duplicate DOCX content"):
         render_report(saved, prior_metrics)
+
+
+def test_equal_subnormal_medians_report_zero_change():
+    import json
+    from math import ulp
+
+    from validation.report import render_report
+
+    unit = ulp(0.0)
+    results = _timing_result([unit, 4 * unit], [2 * unit, 3 * unit])
+    metrics = compute_metrics(results)
+    timing = metrics.as_dict()["reviewTime"]
+    assert timing["status"] == "MEASURED"
+    assert timing["manualOnlyMedianSeconds"] == timing["toolAssistedMedianSeconds"] == 2 * unit
+    assert timing["changeSeconds"] == timing["changePercent"] == 0
+    assert "+0 s (+0.0%)" in render_report(results, metrics)
+    json.dumps(metrics.as_dict(), allow_nan=False)

@@ -26,7 +26,7 @@ from __future__ import annotations
 import sys
 from collections import Counter
 from dataclasses import dataclass
-from math import isfinite
+from fractions import Fraction
 from typing import Any
 
 from validation.schema import register_document_digest
@@ -234,16 +234,16 @@ def compute_metrics(results: dict[str, Any], *, cohort: str | None = None) -> Me
     return Metrics(payload)
 
 
-def _duration_median(values: list[float]) -> float | None:
+def _duration_median(values: list[int | float]) -> Fraction | None:
+    """Keep the exact midpoint of the recorded numbers until changes are calculated."""
     if not values:
         return None
     values.sort()
     middle = len(values) // 2
     if len(values) % 2:
-        return values[middle]
+        return Fraction(values[middle])
     low, high = values[middle - 1 : middle + 1]
-    # Positive finite seconds. Adding two large durations first can overflow.
-    return low + (high - low) / 2
+    return (Fraction(low) + Fraction(high)) / 2
 
 
 def _review_time(timing: Any, documents: list[dict[str, Any]]) -> dict[str, Any]:
@@ -253,7 +253,7 @@ def _review_time(timing: Any, documents: list[dict[str, Any]]) -> dict[str, Any]
         for doc in documents
         if doc.get("sanitizationState") in HISTORICAL_SOURCES | SYNTHETIC_SOURCES
     }
-    groups: dict[str, list[float]] = {"manual-only": [], "tool-assisted": []}
+    groups: dict[str, list[int | float]] = {"manual-only": [], "tool-assisted": []}
     exclusions: Counter[str] = Counter()
     reason = ""
     procedure = ""
@@ -279,7 +279,7 @@ def _review_time(timing: Any, documents: list[dict[str, Any]]) -> dict[str, Any]
             elif type(seconds) not in (int, float) or not 0 < seconds <= sys.float_info.max:
                 exclusions["invalid duration"] += 1
             else:
-                groups[group].append(float(seconds))
+                groups[group].append(seconds)
 
     manual = _duration_median(groups["manual-only"])
     assisted = _duration_median(groups["tool-assisted"])
@@ -287,11 +287,13 @@ def _review_time(timing: Any, documents: list[dict[str, Any]]) -> dict[str, Any]
     if manual is None or assisted is None:
         reason = reason or "Valid samples in both groups are required."
     else:
-        change = assisted - manual
-        percent = (change / manual) * 100
-        if not isfinite(percent):
-            change = percent = None
+        delta = assisted - manual
+        try:
+            percent = float(100 * delta / manual)
+        except OverflowError:
             reason = "Timing produced a non-finite percentage change."
+        else:
+            change = float(delta)
 
     return {
         "status": "NOT MEASURED" if reason else "MEASURED",
@@ -299,8 +301,8 @@ def _review_time(timing: Any, documents: list[dict[str, Any]]) -> dict[str, Any]
         "excludedSamples": dict(exclusions),
         "manualOnlySamples": len(groups["manual-only"]),
         "toolAssistedSamples": len(groups["tool-assisted"]),
-        "manualOnlyMedianSeconds": manual,
-        "toolAssistedMedianSeconds": assisted,
+        "manualOnlyMedianSeconds": float(manual) if manual is not None else None,
+        "toolAssistedMedianSeconds": float(assisted) if assisted is not None else None,
         "changeSeconds": change,
         "changePercent": percent,
         "procedure": procedure if isinstance(procedure, str) else "",
