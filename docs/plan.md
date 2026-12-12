@@ -570,7 +570,9 @@ market together in the catalog. Startup reconciliation of a pending
 intent uses its recorded destination and digest. A normal save can clear an
 uninstalled pending intent under the same lock before occupying its empty
 destination. Before clearing or replacing the intent, remove its staging
-copy after checking the recorded digest. A cleanup failure retains the
+copy after checking the recorded digest and link count. An uninstalled copy
+has one name. A completed copy may also be linked to its installed target;
+any other hard link requires explicit recovery. A cleanup failure retains the
 intent for retry and leaves the ordinary save unpublished. Recovery can clear a pre-fix abandoned intent when the
 occupied pair is independently identifiable and is not linked to the
 witness. Cleanup of a completed receipt’s validated witness remains

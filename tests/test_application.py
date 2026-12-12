@@ -2471,7 +2471,9 @@ def test_review_cancel_after_table_association_skips_classification(tmp_path, mo
     assert not classified
 
 
-@pytest.mark.parametrize("obstacle", ["unlink-denied", "unrecognized-bytes", "redirected"])
+@pytest.mark.parametrize(
+    "obstacle", ["unlink-denied", "unrecognized-bytes", "redirected", "foreign-link"]
+)
 def test_ordinary_save_preserves_pending_legacy_intent_until_stage_cleanup(
     f11_legacy_root, monkeypatch, obstacle
 ):
@@ -2517,6 +2519,10 @@ def test_ordinary_save_preserves_pending_legacy_intent_until_stage_cleanup(
         elif obstacle == "unrecognized-bytes":
             expected_stage = b"unrelated bytes"
             stage.write_bytes(expected_stage)
+        elif obstacle == "foreign-link":
+            stage.rename(stage.with_name("original-stage"))
+            stage.hardlink_to(legacy)
+            assert stage.samefile(legacy) and not stage.samefile(stage.with_name("original-stage"))
         else:
             stage.unlink()
             try:
@@ -2534,9 +2540,12 @@ def test_ordinary_save_preserves_pending_legacy_intent_until_stage_cleanup(
         assert stage.read_bytes() == expected_stage
         assert _pair_snapshot(italy) == _pair_snapshot(uk) == (None, None)
 
+    if obstacle == "foreign-link":
+        assert stage.samefile(legacy)
+        stage.with_name("original-stage").replace(stage)
     if obstacle == "redirected":
         stage.unlink()
-    if obstacle != "unlink-denied":
+    if obstacle in ("unrecognized-bytes", "redirected"):
         stage.write_bytes(raw)  # restore the candidate the durable intent identifies
     app.save_market_baseline("IT", (item,))
     assert app.load_market_baseline("IT").items == (item,)

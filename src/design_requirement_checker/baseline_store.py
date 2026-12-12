@@ -1169,6 +1169,8 @@ def _verified_legacy_copy(target: Path, candidate: LegacyInspection) -> bool:
         return False
     if not stage.is_file() or not target.is_file() or not target.samefile(stage):
         return False
+    if stage.stat().st_nlink != 2:
+        return False
     raw = target.read_bytes()
     if _digest(raw) != candidate.digest:
         return False
@@ -1178,18 +1180,27 @@ def _verified_legacy_copy(target: Path, candidate: LegacyInspection) -> bool:
 
 def _cleanup_legacy_stage(legacy_path: Path, assignment: LegacyAssignmentResult) -> str | None:
     assert assignment.destination is not None and assignment.candidate is not None
-    stage = _staged_legacy_path(market_baseline_path(legacy_path, assignment.destination))
+    target = market_baseline_path(legacy_path, assignment.destination)
+    stage = _staged_legacy_path(target)
     try:
         if any(_redirected(path) for path in (stage.parent, stage)):
             raise ValueError(f"Redirected legacy staging path: {stage}")
         try:
-            mode = stage.lstat().st_mode
+            stage_stat = stage.lstat()
         except FileNotFoundError:
             if stage.parent.is_dir():
                 _sync_directory(stage.parent)
             return None
-        if not stat.S_ISREG(mode):
+        if not stat.S_ISREG(stage_stat.st_mode):
             raise ValueError(f"Unexpected legacy staging file type: {stage}")
+        if stage_stat.st_nlink != 1:
+            # Publication creates exactly one additional name: the installed target.
+            if not (
+                assignment.status is LegacyAssignmentStatus.COMPLETED
+                and stage_stat.st_nlink == 2
+                and os.path.samestat(stage_stat, target.lstat())
+            ):
+                raise ValueError(f"Cannot confirm legacy staging links: {stage}")
         if _digest(stage.read_bytes()) != assignment.candidate.digest:
             raise ValueError(f"Cannot confirm legacy staging bytes: {stage}")
         stage.unlink()
