@@ -1096,6 +1096,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "市场存储正被使用", "请稍后重试重新加载基准。")
             return
         if not loaded.ok:
+            self._require_market_reload()
             QMessageBox.critical(self, "无法重新加载基准", loaded.error or "读取市场基准失败。")
             return
         self._activate_market(market, loaded)
@@ -2489,12 +2490,15 @@ class MainWindow(QMainWindow):
             return False
         if current == saved:
             return True
+        self._require_market_reload()
+        return False
+
+    def _require_market_reload(self) -> None:
         self._market_reload_required = True
         self._invalidate_verification()
         self._set_doc_state("市场基准已变更 · 需要重新加载")
         self.statusBar().showMessage("请重新加载当前市场的已保存基准")
         self._update_actions()
-        return False
 
     def _snapshot_verification_scope(
         self, document: Document, generation: int

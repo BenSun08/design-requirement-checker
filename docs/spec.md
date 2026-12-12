@@ -467,7 +467,8 @@ the checklist. Both controller families use the same entry point.
   the market before another run. The current market's reload button remains
   available with a single active market. Reload keeps the imported document
   and asks before discarding a draft. A failed read or busy lock retains
-  the draft.
+  the draft. An unreadable or incompatible baseline discovered on reload
+  clears the previous run and blocks verification until reload succeeds.
 - Before saving, compare the loaded baseline with the current market
   baseline under the market transaction lock. If the saved baseline has
   changed, refuse to overwrite it and retain the draft. To resume editing

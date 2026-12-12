@@ -4381,3 +4381,35 @@ def test_multiline_legacy_alias_survives_append_and_market_save(f12_window, monk
     (new,) = reopened.aliases[2:]
     assert new.text == "追加别名" and new.notes == ""
     assert new.alias_id not in ("", original.alias_id, single.alias_id)
+
+
+def test_only_market_failed_reload_invalidates_completed_run(
+    f12_window, qapp, tmp_path, monkeypatch
+):
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application as app
+
+    window, _ = f12_window
+    window.apply_market_catalog(app.delete_market(app.prepare_market_deletion("IT")).catalog)
+    document = _document(_block("body:p0", "功能"))
+    window.set_document(document)
+    window._run_button.click()
+    assert _process_until(qapp, lambda: window.state is UiState.COMPLETED)
+    assert window.results and window._result_list.count() == 1
+    primary = tmp_path / "markets/UK/baseline.json"
+    original = primary.read_bytes()
+    primary.write_bytes(b'{"schemaVersion":99}')
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda parent, title, text: errors.append(text))
+
+    reload = _market_action(window, "重新加载基准")
+    reload.click()
+    assert errors and "99" in errors[-1]
+    assert window._document is document and window.state is UiState.READY
+    assert window.results == () and window._result_list.count() == 0
+    assert not window._detail_view.toPlainText() and window._summary_cards_row.isHidden()
+    assert not window._run_button.isEnabled() and reload.isEnabled()
+    primary.write_bytes(original)
+    reload.click()
+    assert window._run_button.isEnabled() and not window.results
