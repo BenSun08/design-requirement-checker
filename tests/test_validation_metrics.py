@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from validation.metrics import Metric, compute_metrics
 
 
@@ -411,3 +413,21 @@ def test_large_finite_medians_stay_finite_in_the_report():
     assert "Manual median: 1e+308 s" in report
     assert "Tool-assisted median: 5e+307 s" in report
     assert "-5e+307 s (-50.0%)" in report
+
+
+@pytest.mark.parametrize("second_source", ["local-only", "synthetic"])
+def test_saved_report_rejects_duplicate_content_before_selecting_cohort(second_source):
+    from validation.report import render_report
+
+    digest = "ea" * 32
+    records = [
+        {"documentId": "one", "sanitizationState": "sanitized", "documentSha256": digest},
+        {"documentId": "two", "sanitizationState": second_source, "documentSha256": digest},
+    ]
+    saved = {"metadata": {"validationSchemaVersion": 1}, "documents": records, "cases": []}
+    prior_metrics = compute_metrics({**saved, "documents": records[:1]})
+    for cohort in (None, "synthetic", "historical"):
+        with pytest.raises(ValueError, match=f"duplicate DOCX content .*{digest}.*'one'.*'two'"):
+            compute_metrics(saved, cohort=cohort)
+    with pytest.raises(ValueError, match="duplicate DOCX content"):
+        render_report(saved, prior_metrics)

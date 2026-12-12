@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Any
 
+from validation.schema import register_document_digest
+
 #: Ground-truth / prediction tokens treated as "presence positive".
 POSITIVE_STATUSES = ("CONFIGURED", "STRUCK_OUT")
 #: Token treated as "presence negative".
@@ -108,6 +110,11 @@ def compute_metrics(results: dict[str, Any], *, cohort: str | None = None) -> Me
     excluded cases are counted but never graded.
     """
     documents = results.get("documents", [])
+    seen: dict[str, str] = {}
+    for document in documents:
+        digest = document.get("documentSha256")
+        if digest is not None:
+            register_document_digest(seen, document["documentId"], digest)
     run_cases = results.get("cases", [])
     cohorts = {"historical": HISTORICAL_SOURCES, "synthetic": SYNTHETIC_SOURCES}
     if cohort is None and any("sanitizationState" in doc for doc in documents):

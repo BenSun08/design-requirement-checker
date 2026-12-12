@@ -314,6 +314,15 @@ def load_manifest(path: Path) -> ValidationManifest:
     return load_manifest_and_labels(path)[0]
 
 
+def register_document_digest(seen: dict[str, str], document_id: str, digest: str) -> None:
+    """A single DOCX may occur only once across all document IDs and cohorts."""
+    if digest in seen:
+        raise ValueError(
+            f"duplicate DOCX content ({digest}) for documents {seen[digest]!r} and {document_id!r}"
+        )
+    seen[digest] = document_id
+
+
 def same_input_file(first: Path, second: Path) -> bool:
     if first.resolve() == second.resolve():
         return True
