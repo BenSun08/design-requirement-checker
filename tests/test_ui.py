@@ -3771,6 +3771,48 @@ def test_f12_stale_market_draft_cannot_overwrite_another_window(
     assert (primary.read_bytes(), backup.read_bytes()) == before
 
 
+def test_market_save_retries_unreadable_backup(f11_window, monkeypatch):
+    from pathlib import Path
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import baseline_store as store
+
+    window, _ = f11_window
+    primary = store.market_baseline_path(store.default_path(), "UK")
+    backup = primary.with_suffix(".json.bak")
+    backup.write_bytes(b'{"schemaVersion":2,"baselineId":"future","items":[]}')
+    original = primary.read_bytes(), backup.read_bytes()
+    saved = window._market_baseline
+    errors, successes = [], []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: errors.append(args[-1]))
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: successes.append(args[-1]))
+    window._nav_tabs.setCurrentIndex(1)
+    page = window._management_page
+    _market_action(page, "禁用").click()
+    draft = page.current_items()
+    read = Path.read_bytes
+
+    def deny(path):
+        if path == backup:
+            raise PermissionError("read denied")
+        return read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", deny)
+        _market_action(page, "保存基准").click()
+    assert not successes and "重试" in errors[-1]
+    assert window._market_baseline == saved and window._has_pending_draft()
+    assert page.current_items() == draft and _market_action(page, "启用").isEnabled()
+    _market_action(page, "保存基准").click()
+    assert not successes and "不兼容" in errors[-1]
+    assert (primary.read_bytes(), backup.read_bytes()) == original
+    backup.write_bytes(original[0])
+    _market_action(page, "保存基准").click()
+    assert len(successes) == 1 and not window._has_pending_draft()
+    assert store.load_baseline(primary)[0] == draft
+
+
 @pytest.mark.parametrize("obstacle", ["unreadable", "directory"])
 def test_f11_unconfirmed_backup_is_viewable_but_cannot_be_saved(f11_window, monkeypatch, obstacle):
     from pathlib import Path

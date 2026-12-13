@@ -212,28 +212,16 @@ def deserialize_baseline(data: dict[str, Any]) -> tuple[str, tuple[CheckItem, ..
 # ---------------------------------------------------------------------------
 
 
-def _validate_primary_for_backup(primary_path: Path) -> bool:
-    """Return True only when ``primary_path`` exists AND parses as valid JSON.
-
-    A corrupt-but-existing primary must NOT become the .bak source on the next
-    save — the existing valid .bak would be overwritten by garbage.
-
-    An existing primary with an *unsupported* schemaVersion is neither valid
-    nor corrupt: the error propagates so :func:`save_baseline` aborts before
-    touching primary or backup. Overwriting a file written by a newer
-    application version is a compatibility violation, not recovery.
-    """
-    if not primary_path.exists():
-        return False
+def _valid_for_rotation(path: Path) -> bool:
+    """Only confirmed absence or readable corruption permits skipping a copy."""
     try:
-        raw = primary_path.read_text(encoding="utf-8")
-        parsed = json.loads(raw)
-        deserialize_baseline(parsed)
-        return True
-    except UnsupportedBaselineSchemaError:
-        raise
-    except (OSError, json.JSONDecodeError, ValueError):
+        entry = path.lstat()
+    except FileNotFoundError:
         return False
+    if not stat.S_ISREG(entry.st_mode):
+        raise OSError(f"Unexpected baseline file type: {path}")
+    # An I/O error (even disappearance after lstat) must abort both replacements.
+    return _try_load_file(path) is not None
 
 
 def _phase_replace(src: str, dst: str, *, phase: int) -> None:
@@ -302,9 +290,9 @@ def save_baseline(
             os.fsync(fh.fileno())
 
         # --- Phase 2: backup preparation (only if primary is VALID) ---
-        primary_valid = _validate_primary_for_backup(primary_path)
+        primary_valid = _valid_for_rotation(primary_path)
         # Even an unused backup may be a newer format. Check before rotating the pair.
-        _try_load_file(backup_path)
+        _valid_for_rotation(backup_path)
         if primary_valid:
             fd2, temp_bak_path = tempfile.mkstemp(
                 prefix=".tmp_bak_", suffix=".json", dir=str(dir_path)
@@ -344,15 +332,15 @@ def _try_load_file(path: Path) -> tuple[str, tuple[CheckItem, ...], bytes] | Non
 
     Lets :class:`UnsupportedBaselineSchemaError` bubble so the caller can
     distinguish a forward-compatibility/downgrade scenario from mundane
-    corrupt/missing files.
+    corruption. The caller decides whether I/O errors permit fallback.
     """
+    raw = path.read_bytes()
     try:
-        raw = path.read_bytes()
         baseline_id, items = deserialize_baseline(json.loads(raw.decode("utf-8")))
         return baseline_id, items, raw
     except UnsupportedBaselineSchemaError:
         raise
-    except (OSError, json.JSONDecodeError, ValueError):
+    except ValueError:
         return None
 
 
@@ -397,16 +385,25 @@ def load_baseline_with_provenance(primary_path: Path) -> BaselineRead:
     """Load using the normal recovery policy and identify the bytes actually read."""
     primary_path = Path(primary_path)
     backup_path = _backup_path(primary_path)
+    read_error = None
     for path, source in (
         (primary_path, BaselineLoadSource.PRIMARY),
         (backup_path, BaselineLoadSource.BACKUP),
     ):
-        loaded = _try_load_file(path)
+        try:
+            loaded = _try_load_file(path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            read_error = exc
+            continue  # A readable backup is still available for review.
         if loaded is not None:
             baseline_id, items, raw = loaded
             return BaselineRead(items, baseline_id, source, path, _digest(raw))
 
-    if not primary_path.exists() and not backup_path.exists():
+    if read_error is not None:
+        raise read_error
+    if not _occupied(primary_path) and not _occupied(backup_path):
         return BaselineRead((), "", BaselineLoadSource.NO_BASELINE)
 
     # Both exist but neither is valid.

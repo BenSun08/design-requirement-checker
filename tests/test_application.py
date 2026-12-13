@@ -1848,6 +1848,36 @@ def test_f11_concurrent_first_saves_share_the_market_baseline_identity(
     assert _pair_snapshot(uk) == (None, None)
 
 
+@pytest.mark.parametrize("role", ["primary", "backup"])
+@pytest.mark.parametrize("fault", [PermissionError, OSError, FileNotFoundError])
+def test_market_save_refuses_unreadable_member(f11_legacy_root, monkeypatch, role, fault):
+    from pathlib import Path
+
+    from design_requirement_checker import application as app
+
+    _, _, _, primary, raw = f11_legacy_root
+    app.initialize_market_catalog()
+    app.save_market_baseline("UK", ())
+    backup = primary.with_suffix(".json.bak")
+    backup.write_bytes(raw)
+    protected = primary if role == "primary" else backup
+    original = _pair_snapshot(primary)
+    read = Path.read_bytes
+
+    def deny(path):
+        if path == protected:
+            raise fault("read denied")
+        return read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", deny)
+        with pytest.raises(OSError, match="read denied"):
+            app.save_market_baseline("UK", (), replace_damaged=True)
+    assert _pair_snapshot(primary) == original
+    assert app.save_market_baseline("UK", ())
+    assert backup.read_bytes() == original[0]
+
+
 def test_market_save_preserves_backup_with_unsupported_schema(f11_legacy_root):
     from design_requirement_checker import application as app
     from design_requirement_checker.baseline_store import UnsupportedBaselineSchemaError

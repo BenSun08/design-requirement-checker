@@ -322,6 +322,11 @@ record. It also uses schema version 1. See the two-temp-file save,
 backup and upgrade contract:
 [constitution.md §9](constitution.md).
 
+Before replacing either member, saving checks both existing files for
+readability and schema compatibility. Failure to establish their state
+blocks the write and retains the draft for retry. A readable but corrupt
+primary is never rotated over a usable backup.
+
 The application directory can be replaced by a newer build at any time; the
 user data directory survives replacement. The single-baseline v1
 application reads only the root `baseline.json` and `baseline.json.bak`.
