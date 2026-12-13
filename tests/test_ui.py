@@ -4455,3 +4455,147 @@ def test_only_market_failed_reload_invalidates_completed_run(
     primary.write_bytes(original)
     reload.click()
     assert window._run_button.isEnabled() and not window.results
+
+
+def _busy_reload(window, qapp):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import baseline_store as store
+
+    messages = []
+
+    def respond():
+        box = qapp.activeModalWidget()
+        if isinstance(box, QMessageBox):
+            messages.append(box.text())
+            if yes := box.button(QMessageBox.StandardButton.Yes):
+                QTimer.singleShot(0, respond)
+                yes.click()
+            else:
+                box.accept()
+
+    reload = _market_action(window, "重新加载基准")
+    with store.market_transaction():
+        QTimer.singleShot(0, respond)
+        reload.click()
+    qapp.processEvents()
+    assert messages and "重试" in messages[-1]
+    assert window.state is UiState.READY
+    assert not window.results and window._result_list.count() == 0
+    assert not window._detail_view.toPlainText() and window._summary_cards_row.isHidden()
+    assert not window._run_button.isEnabled() and not window._cancel_button.isEnabled()
+    assert reload.isVisible() and reload.isEnabled()
+    assert window._scope_label.isVisible() and "重新加载" in window._scope_label.text()
+    assert "无法确认" in window._doc_state_label.text()
+    assert (
+        "变化" not in window._scope_label.text() and "已变更" not in window._doc_state_label.text()
+    )
+    assert window._market_selector.count() == 1 and window._current_market_id() == "UK"
+    return reload
+
+
+@pytest.mark.parametrize("changed,dirty", [(False, False), (True, False), (True, True)])
+def test_only_market_busy_reload_invalidates_results_and_keeps_draft(
+    f12_window, qapp, tmp_path, monkeypatch, changed, dirty
+):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    from design_requirement_checker import application as app
+
+    window, _ = f12_window
+    window.apply_market_catalog(app.delete_market(app.prepare_market_deletion("IT")).catalog)
+    path = fixtures.build_normal(tmp_path / "reload.docx")
+    original = path.read_bytes()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(path), ""))
+    window._empty_import_button.click()
+    assert _process_until(
+        qapp, lambda: window.state is UiState.READY and not window._active_threads
+    )
+    document = window._document
+    window._run_button.click()
+    assert _process_until(
+        qapp, lambda: window.state is UiState.COMPLETED and not window._active_threads
+    )
+    assert window._result_list.count() == 1 and window._summary_cards_row.isVisible()
+    assert window._detail_view.toPlainText() and window.results[0].status is CheckStatus.MISSING
+    if dirty:
+        window._nav_tabs.setCurrentIndex(1)
+        _market_action(window._management_page, "禁用").click()
+        draft = window._management_page.current_items()
+        window._nav_tabs.setCurrentIndex(0)
+    if changed:
+        app.save_market_baseline("UK", (_item("new", "plain"),))
+    reload = _busy_reload(window, qapp)
+    assert window._document is document and window._has_pending_draft() is dirty
+    if dirty:
+        _answer_market_delete(QMessageBox.StandardButton.No, [])
+        reload.click()
+        assert window._management_page.current_items() == draft
+        assert window._has_pending_draft() and not window._run_button.isEnabled()
+        _answer_market_delete(QMessageBox.StandardButton.Yes, [])
+    reload.click()
+    assert window._run_button.isEnabled() and not window.results and not window._has_pending_draft()
+    assert "请重新加载" not in window.statusBar().currentMessage()
+    window._run_button.click()
+    assert _process_until(
+        qapp, lambda: window.state is UiState.COMPLETED and not window._active_threads
+    )
+    (result,) = window.results
+    assert result.check_item == (_item("new", "plain") if changed else _item("uk"))
+    assert result.status is (CheckStatus.CONFIGURED if changed else CheckStatus.MISSING)
+    assert window._document is document and path.read_bytes() == original
+
+
+@pytest.mark.parametrize("terminal", ["success", "cancelled", "error"])
+def test_only_market_busy_reload_retires_late_worker_after_fresh_run(
+    f12_window, qapp, monkeypatch, terminal
+):
+    from design_requirement_checker import application as app
+
+    window, _ = f12_window
+    window.apply_market_catalog(app.delete_market(app.prepare_market_deletion("IT")).catalog)
+    document = _document(_block("body:p0", "功能"))
+    window.set_document(document)
+    entered, release = threading.Event(), threading.Event()
+
+    def hold(doc, items, *, cancel_check):
+        if items != (_item("uk"),):
+            return verify_document(doc, items, cancel_check=cancel_check)
+        outcome = verify_document(doc, items)
+        entered.set()
+        assert release.wait(10)
+        if terminal == "error":
+            raise RuntimeError("late worker")
+        if terminal == "cancelled":
+            return verify_document(doc, items, cancel_check=cancel_check)
+        return outcome
+
+    monkeypatch.setattr(app, "verify_document", hold)
+    window._run_button.click()
+    try:
+        assert entered.wait(5)
+        old_thread = window._thread
+        cancel = window._cancel_event
+        app.save_market_baseline("UK", (_item("new", "其他"),))
+        reload = _busy_reload(window, qapp)
+        assert cancel.is_set() and window._active_threads == [old_thread]
+        reload.click()
+        window._run_button.click()
+        assert _process_until(
+            qapp,
+            lambda: window.state is UiState.COMPLETED and window._active_threads == [old_thread],
+        )
+        fresh = window.results
+        assert fresh[0].check_item == _item("new", "其他")
+        assert fresh[0].status is CheckStatus.MISSING
+        detail = window._detail_view.toPlainText()
+        assert detail
+    finally:
+        release.set()
+    assert _process_until(qapp, lambda: not window._active_threads)
+    assert not window._worker_for_thread and not window._thread_for_generation
+    assert window.state is UiState.COMPLETED and window.results == fresh
+    assert window._document is document and window._detail_view.toPlainText() == detail
+    assert window._result_list.count() == 1 and window._summary_cards_row.isVisible()
+    assert window._run_button.isEnabled() and not window._cancel_button.isEnabled()

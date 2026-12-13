@@ -1093,7 +1093,8 @@ class MainWindow(QMainWindow):
         try:
             loaded = application.load_market_baseline(market)
         except application.MarketLockBusy:
-            QMessageBox.critical(self, "市场存储正被使用", "请稍后重试重新加载基准。")
+            self._require_market_reload()
+            QMessageBox.critical(self, "市场存储正被使用", "无法确认已保存的基准，请稍后重试。")
             return
         if not loaded.ok:
             self._require_market_reload()
@@ -1114,6 +1115,8 @@ class MainWindow(QMainWindow):
                 loaded = BaselineLoadResult(
                     None, None, "load-error", "市场存储正被使用，请重新加载。"
                 )
+        if self._market_reload_required and loaded.ok:
+            self.statusBar().clearMessage()
         self._market_baseline = None if busy else loaded
         self._market_reload_required = busy
         if self._retired_draft:
@@ -2124,7 +2127,8 @@ class MainWindow(QMainWindow):
         if self._retired_draft:
             items = ["当前市场已移除。请保留所需草稿内容，然后切换到可用市场。"]
         elif self._market_reload_required:
-            items = ["当前市场的已保存基准发生变化。请重新加载市场后再核查。"]
+            heading = f"本次核查范围 · {self._market_names[self._market]}市场 · 待确认"
+            items = ["请重新加载基准，确认核查范围后再核查。"]
         elif self._has_pending_draft():
             items.insert(0, "当前市场有未保存的更改，请保存后再核查。")
         elif not items:
@@ -2490,13 +2494,14 @@ class MainWindow(QMainWindow):
             return False
         if current == saved:
             return True
-        self._require_market_reload()
+        self._require_market_reload(changed=current.ok and not current.snapshot_unconfirmed)
         return False
 
-    def _require_market_reload(self) -> None:
+    def _require_market_reload(self, *, changed: bool = False) -> None:
         self._market_reload_required = True
         self._invalidate_verification()
-        self._set_doc_state("市场基准已变更 · 需要重新加载")
+        reason = "市场基准已变更" if changed else "无法确认市场基准"
+        self._set_doc_state(f"{reason} · 需要重新加载")
         self.statusBar().showMessage("请重新加载当前市场的已保存基准")
         self._update_actions()
 
