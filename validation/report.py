@@ -34,12 +34,13 @@ def render_report(results: dict[str, Any], metrics: Metrics) -> str:
 
     Raises ValueError for non-historical runs.
     """
+    # Recompute first so all recorded digests are checked before any cohort lookup.
+    historical = compute_metrics(results, cohort="historical")
     if not is_historical_run(results):
         raise ValueError(
             "refusing to render a historical validation report from a purely "
             "synthetic corpus — synthetic fixtures are not historical evidence"
         )
-    historical = compute_metrics(results, cohort="historical")
     if metrics != historical:
         raise ValueError("metrics must describe this run's historical cohort")
     payload = historical.as_dict()

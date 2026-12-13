@@ -448,3 +448,60 @@ def test_equal_subnormal_medians_report_zero_change():
     assert timing["changeSeconds"] == timing["changePercent"] == 0
     assert "+0 s (+0.0%)" in render_report(results, metrics)
     json.dumps(metrics.as_dict(), allow_nan=False)
+
+
+def test_render_rejects_duplicate_before_reading_cohort():
+    from validation.report import render_report
+
+    class Record(dict):
+        def get(self, key, default=None):
+            if key == "sanitizationState":
+                pytest.fail("cohort read before duplicate rejection")
+            return super().get(key, default)
+
+    saved = {
+        "metadata": {"validationSchemaVersion": 1},
+        "documents": [
+            Record(documentId="a", sanitizationState="local-only", documentSha256="ab" * 32),
+            Record(documentId="legacy", sanitizationState="sanitized"),
+            Record(documentId="b", sanitizationState="synthetic", documentSha256="ab" * 32),
+        ],
+    }
+    prior = compute_metrics({"documents": []})
+    with pytest.raises(ValueError, match="duplicate DOCX content .*'a'.*'b'"):
+        render_report(saved, prior)
+
+
+def test_render_duplicate_error_takes_precedence_over_synthetic_only():
+    from validation.report import render_report
+
+    records = [
+        {"documentId": key, "sanitizationState": "synthetic", "documentSha256": "ba" * 32}
+        for key in ("a", "b")
+    ]
+    saved = {"metadata": {"validationSchemaVersion": 1}, "documents": records}
+    prior = compute_metrics({"documents": records[:1]})
+    with pytest.raises(ValueError, match="duplicate DOCX content .*'a'.*'b'"):
+        render_report(saved, prior)
+    records[1]["documentSha256"] = "cd" * 32
+    with pytest.raises(ValueError, match="purely synthetic"):
+        render_report(saved, prior)
+
+
+@pytest.mark.parametrize("recorded", [0, 1, 3])
+def test_saved_report_retains_distinct_records_with_missing_digests(recorded):
+    from validation.report import render_report
+
+    records = [
+        {"documentId": "a", "sanitizationState": "local-only", "coverage": "COMPLETE"},
+        {"documentId": "b", "sanitizationState": "sanitized", "coverage": "LIMITED"},
+        {"documentId": "c", "sanitizationState": "synthetic", "coverage": "COMPLETE"},
+    ]
+    for i, record in enumerate(records[:recorded]):
+        record["documentSha256"] = f"{i:064x}"
+    saved = {"metadata": {"validationSchemaVersion": 1}, "documents": records}
+    historical = compute_metrics(saved)
+    synthetic = compute_metrics(saved, cohort="synthetic")
+    assert historical.as_dict()["coverage"]["limitedDocuments"]["display"] == "1/2 = 50.0%"
+    assert synthetic.as_dict()["coverage"]["limitedDocuments"]["display"] == "0/1 = 0.0%"
+    assert "Historical documents: 2" in render_report(saved, historical)
