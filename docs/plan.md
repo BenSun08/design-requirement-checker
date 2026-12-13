@@ -422,7 +422,8 @@ existing selection and draft available and asks for a retry. Locked
 transactions re-read the current catalog and pair before using them.
 Legacy publication uses a no-replace hard link to a flushed staged copy.
 For new assignments the intent also binds the physical file identity
-to the source digest and destination before the staging name is published. The staged copy can be removed after completion. Local
+to the source digest and destination before the staging name is published.
+The staged copy can be removed after completion. Local
 tests on macOS exercised interruption before and after publication.
 One subprocess exited immediately after publication before the completion
 record. The next production startup reconciled the assignment without
@@ -580,6 +581,18 @@ Cleanup accepts a single owned name or the exact completed target link.
 Redirected entries, including Windows reparse points, are refused.
 An independent ordinary save can clear a pre-fix intent only when it is
 unrelated to the witness and cleanup is safe.
+
+Each new intent also persists an `installToken` (32 lowercase hex digits).
+On Windows, publication creates a second hard link at the corresponding
+sibling `.install-<token>` and renames it to the target with write-through
+and no replacement. If the process exits before rename, cleanup or an
+explicit retry can remove that one link only when the recorded physical
+identity, digest and exact two-name relationship all agree. Cleanup leaves
+the pending decision intact. Explicit reassignment checks the source again.
+Ordinary saving abandons the uninstalled intent only after safe cleanup.
+After rename, the verified target and stage can complete the receipt on
+restart. After receipt commit, retry only removes the validated witness,
+including after retirement. Cleanup never scans old `.install-*` directories.
 
 Older records remain readable. A pending operation without residue can
 be retried. An older receipt stays authoritative. With no recorded physical

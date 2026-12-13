@@ -513,6 +513,7 @@ class LegacyAssignmentResult:
     detail: str | None = None
     destination_name: str | None = None
     stage_identity: tuple[int, int, int] | None = None
+    install_token: str | None = None
 
 
 @dataclass(frozen=True)
@@ -684,12 +685,18 @@ def _read_assignment(record: object, *, catalog: bool) -> LegacyAssignmentResult
         ):
             raise ValueError("Invalid legacy staging identity")
         identity = (fields[0], fields[1], fields[2])
+    token = record.get("installToken")
+    if "installToken" in record and (
+        identity is None or not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token)
+    ):
+        raise ValueError("Invalid legacy installation token")
     return LegacyAssignmentResult(
         status,
         destination,
         LegacyInspection(source, baseline_id, item_count, digest),
         destination_name=name,
         stage_identity=identity,
+        install_token=token,
     )
 
 
@@ -752,6 +759,8 @@ def _workspace_payload(workspace: MarketWorkspace) -> dict[str, Any]:
         }
         if assignment.stage_identity is not None:
             record["stageIdentity"] = list(assignment.stage_identity)
+        if assignment.install_token is not None:
+            record["installToken"] = assignment.install_token
         if assignment.destination_name is not None:
             record["displayName"] = assignment.destination_name
     payload = {
@@ -1067,7 +1076,9 @@ def _clean_retired_pair(legacy_path: Path, market: str) -> None:
         _sync_directory(primary.parent)
 
 
-def _pending_stage_error(legacy_path: Path, intent: LegacyAssignmentResult) -> str | None:
+def _pending_stage_error(
+    legacy_path: Path, intent: LegacyAssignmentResult, *, retry: bool = False
+) -> str | None:
     """Report unowned residue without cancelling or publishing a pending assignment."""
     assert intent.destination is not None
     target = market_baseline_path(legacy_path, intent.destination)
@@ -1075,7 +1086,7 @@ def _pending_stage_error(legacy_path: Path, intent: LegacyAssignmentResult) -> s
         if _redirected(target.parent):
             raise ValueError(f"Redirected legacy staging directory: {target.parent}")
         if not _verified_legacy_copy(target, intent):
-            _check_stage(target, intent)
+            _check_stage(target, intent, remove_install=retry)
     except (OSError, ValueError) as exc:
         return f"{intent.destination}: {exc}"
     return None
@@ -1108,7 +1119,7 @@ def clean_retired_markets(legacy_path: Path, catalog: MarketCatalog) -> MarketCl
     assignment = catalog.legacy_assignment
     if assignment is not None:
         if assignment.status is LegacyAssignmentStatus.PENDING:
-            error = _pending_stage_error(legacy_path, assignment)
+            error = _pending_stage_error(legacy_path, assignment, retry=True)
         else:
             error = _cleanup_legacy_stage(legacy_path, assignment)
         if error is not None:
@@ -1212,7 +1223,7 @@ def _prepare_legacy_copy(
             if _stage_identity(temp.lstat()) == identity:
                 temp.unlink()
             raise
-    intent = replace(intent, stage_identity=identity)
+    intent = replace(intent, stage_identity=identity, install_token=uuid4().hex)
     workspace = replace(workspace, legacy_assignment=intent)
     try:
         save_market_workspace(legacy_path, workspace)
@@ -1225,6 +1236,12 @@ def _prepare_legacy_copy(
     return workspace
 
 
+def _install_link(target: Path, intent: LegacyAssignmentResult) -> Path | None:
+    if intent.install_token is None:
+        return None
+    return target.with_name(f".install-{intent.install_token}")
+
+
 def _publish_legacy_copy(target: Path, intent: LegacyAssignmentResult) -> None:
     stage = _staged_legacy_path(target)
     if not _check_stage(target, intent) or _occupied(_backup_path(target)):
@@ -1232,10 +1249,10 @@ def _publish_legacy_copy(target: Path, intent: LegacyAssignmentResult) -> None:
     if sys.platform == "win32":
         # Retain the hard-link witness while publishing the target name
         # with a no-replace, write-through rename on the same volume.
-        with tempfile.TemporaryDirectory(dir=target.parent, prefix=".install-") as directory:
-            staged_link = Path(directory) / target.name
-            os.link(stage, staged_link)
-            _rename_durably(staged_link, target, replace_existing=False)
+        staged_link = _install_link(target, intent)
+        assert staged_link is not None
+        os.link(stage, staged_link)
+        _rename_durably(staged_link, target, replace_existing=False)
     else:
         os.link(stage, target)
         _sync_directory(target.parent)
@@ -1246,6 +1263,9 @@ def _verified_legacy_copy(target: Path, intent: LegacyAssignmentResult) -> bool:
     assert candidate is not None
     stage = _staged_legacy_path(target)
     if _redirected(target) or _redirected(stage) or _occupied(_backup_path(target)):
+        return False
+    link = _install_link(target, intent)
+    if link is not None and _occupied(link):
         return False
     if not stage.is_file() or not target.is_file() or not target.samefile(stage):
         return False
@@ -1259,27 +1279,46 @@ def _verified_legacy_copy(target: Path, intent: LegacyAssignmentResult) -> bool:
     return baseline_id == candidate.baseline_id and len(items) == candidate.item_count
 
 
-def _check_stage(target: Path, assignment: LegacyAssignmentResult) -> bool:
+def _check_stage(
+    target: Path, assignment: LegacyAssignmentResult, *, remove_install: bool = False
+) -> bool:
     """Return False for absence. Refuse to publish or unlink an unproven copy."""
     assert assignment.candidate is not None
     stage = _staged_legacy_path(target)
     if _redirected(stage.parent) or _redirected(stage):
         raise ValueError(f"Redirected legacy staging path: {stage}")
+    link = _install_link(target, assignment)
+    if link is not None and not _occupied(link):
+        link = None
     try:
         entry = stage.lstat()
     except FileNotFoundError:
+        if link is not None:
+            raise ValueError(f"Missing staging file for legacy install: {link}") from None
         return False
     if _stage_identity(entry) != assignment.stage_identity:
         raise ValueError(f"Cannot confirm legacy staging identity: {stage}")
-    if entry.st_nlink != 1 and not (
+    if _digest(stage.read_bytes()) != assignment.candidate.digest:
+        raise ValueError(f"Cannot confirm legacy staging bytes: {stage}")
+    if link is not None:
+        # Only the exact private name bound to this durable intent may be removed.
+        if not (
+            remove_install
+            and assignment.status is LegacyAssignmentStatus.PENDING
+            and entry.st_nlink == 2
+            and not _redirected(link)
+            and os.path.samestat(entry, link.lstat())
+        ):
+            raise ValueError(f"Cannot confirm legacy installation link: {link}")
+        link.unlink()
+        _sync_directory(stage.parent)
+    elif entry.st_nlink != 1 and not (
         assignment.status is LegacyAssignmentStatus.COMPLETED
         and entry.st_nlink == 2
         and not _redirected(target)
         and os.path.samestat(entry, target.lstat())
     ):
         raise ValueError(f"Cannot confirm legacy staging links: {stage}")
-    if _digest(stage.read_bytes()) != assignment.candidate.digest:
-        raise ValueError(f"Cannot confirm legacy staging bytes: {stage}")
     return True
 
 
@@ -1288,7 +1327,7 @@ def _cleanup_legacy_stage(legacy_path: Path, assignment: LegacyAssignmentResult)
     target = market_baseline_path(legacy_path, assignment.destination)
     stage = _staged_legacy_path(target)
     try:
-        if not _check_stage(target, assignment):
+        if not _check_stage(target, assignment, remove_install=True):
             if stage.parent.is_dir():
                 _sync_directory(stage.parent)
             return None
