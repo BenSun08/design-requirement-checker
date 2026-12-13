@@ -283,6 +283,9 @@ boundaries, inherited strike and GN heading confidence. Revision
 source spans and independent status and comparison outputs. Revision
 `omission-boundary-v10` uses the visible text before each omission to
 distinguish a complete sentence from a requirement truncated after layout whitespace.
+Revision `omission-search-v11` maps omission boundaries to normalized
+offsets and bounds each search before consuming a match. A prefix before
+an omission cannot hide an intact occurrence after it.
 
 Rule revision `active-description-v5` merged in PR #23. It covers
 exact inline replacements and complete, consistent live descriptions

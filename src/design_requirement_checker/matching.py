@@ -10,7 +10,7 @@ Inputs and outputs are domain values only.
 from __future__ import annotations
 
 import re
-from bisect import bisect_right
+from bisect import bisect_left
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from itertools import pairwise
@@ -75,9 +75,10 @@ class NormalizedText:
 
     text: str
     char_sources: tuple[tuple[int, int], ...]
+    gaps: tuple[int, ...] = ()  # Omission boundaries in normalized coordinates.
 
 
-def normalize(raw: str) -> NormalizedText:
+def normalize(raw: str, *, gaps: tuple[int, ...] = ()) -> NormalizedText:
     """Apply the S6 allowlist to text.
 
     N1/N2 collapse runs of spaces/tabs/ideographic spaces/line breaks to one
@@ -86,6 +87,8 @@ def normalize(raw: str) -> NormalizedText:
     letter case, negation, operators, ideographic punctuation — is preserved
     verbatim. The stored source text is never replaced.
     """
+    # One normalized space must never represent characters on both sides of a gap.
+    boundaries = frozenset(gaps)
     out: list[str] = []
     sources: list[tuple[int, int]] = []
     i = 0
@@ -93,8 +96,8 @@ def normalize(raw: str) -> NormalizedText:
     while i < n:
         ch = raw[i]
         if ch in _WS_CHARS or ch in _BREAK_CHARS:
-            j = i
-            while j < n and (raw[j] in _WS_CHARS or raw[j] in _BREAK_CHARS):
+            j = i + 1
+            while j < n and j not in boundaries and (raw[j] in _WS_CHARS or raw[j] in _BREAK_CHARS):
                 j += 1
             out.append(" ")
             sources.append((i, j))
@@ -107,7 +110,8 @@ def normalize(raw: str) -> NormalizedText:
             out.append(ch)
             sources.append((i, i + 1))
             i += 1
-    return NormalizedText("".join(out), tuple(sources))
+    normalized_gaps = tuple(bisect_left(sources, gap, key=lambda span: span[0]) for gap in gaps)
+    return NormalizedText("".join(out), tuple(sources), normalized_gaps)
 
 
 def map_span(norm: NormalizedText, start: int, end: int) -> tuple[int, int]:
@@ -198,18 +202,18 @@ class _Occurrence:
     additional_cell_paragraphs: tuple[DocumentBlock, ...] = ()
 
 
-def _find_all(haystack: str, needle: str) -> list[tuple[int, int]]:
-    """Non-overlapping left-to-right occurrences of needle in haystack."""
+def _find_all(norm: NormalizedText, needle: str) -> list[tuple[int, int]]:
+    """Search each visible segment independently, consuming only non-overlapping hits."""
     if not needle:
         return []
     hits: list[tuple[int, int]] = []
     start = 0
-    while True:
-        idx = haystack.find(needle, start)
-        if idx < 0:
-            return hits
-        hits.append((idx, idx + len(needle)))
-        start = idx + len(needle)
+    for end in (*norm.gaps, len(norm.text)):
+        while (idx := norm.text.find(needle, start, end)) >= 0:
+            start = idx + len(needle)
+            hits.append((idx, start))
+        start = end
+    return hits
 
 
 def _is_boundary(norm_text: str, k: int) -> bool:
@@ -428,10 +432,8 @@ def _collect_candidates(
     """
     best: dict[tuple[MatchType, tuple[int, int]], _Candidate] = {}
     for term, alias_id, configured_type, term_norm in terms:
-        for norm_start, norm_end in _find_all(norm.text, term_norm):
+        for norm_start, norm_end in _find_all(norm, term_norm):
             raw_span = map_span(norm, norm_start, norm_end)
-            if any(raw_span[0] < gap < raw_span[1] for gap in block.text_gaps):
-                continue
             match_type = configured_type
             if match_type is MatchType.EXACT and block.text[raw_span[0] : raw_span[1]] != term:
                 match_type = MatchType.NORMALIZED
@@ -493,11 +495,10 @@ def _associate_candidates(
         raw_span = map_span(norm, norm_start, norm_end)
         description_hit = candidate.match_type is MatchType.EXPECTED_DESCRIPTION
         end = norm_end
-        gap_end = len(norm.text)
-        next_gap = next((gap for gap in block.text_gaps if gap >= raw_span[1]), None)
+        gap_index = bisect_left(norm.gaps, norm_end)
+        has_gap = gap_index < len(norm.gaps)
+        gap_end = norm.gaps[gap_index] if has_gap else len(norm.text)
         if not description_hit:
-            if next_gap is not None:
-                gap_end = bisect_right(norm.char_sources, next_gap, lo=norm_end, key=lambda p: p[1])
             end = gap_end
             for k in range(norm_end, gap_end):
                 if _is_boundary(norm.text, k):
@@ -536,7 +537,7 @@ def _associate_candidates(
             # The same occurrence can report both identity fields. Compare
             # the configured phrase span once to avoid conflicting slices.
             blocker = _OVERLAPPING_IDENTITY
-        elif next_gap is not None and _omission_truncates_requirement(norm.text, end, gap_end):
+        elif has_gap and _omission_truncates_requirement(norm.text, end, gap_end):
             blocker = "requirement-span-association-uncertain"
         else:
             blocker = _association_blocker(candidate.item, norm.text, candidate.norm_span, end)
@@ -980,7 +981,7 @@ def verify(
     item_terms = [(item, _search_terms(item)) for item in check_items]
     heading_owners: dict[int, set[str]] = {}
     for block_index, block in enumerate(document.blocks):
-        norm = normalize(block.text)
+        norm = normalize(block.text, gaps=block.text_gaps)
         candidates: list[_Candidate] = []
         for item, terms in item_terms:
             checkpoint()

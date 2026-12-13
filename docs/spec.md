@@ -234,7 +234,10 @@ explicitly with categorized errors — never a fabricated all-missing report.
 Ingestion keeps paragraphs as separate blocks. Unsupported inline content
 leaves a visible boundary at its original position, including the start or
 end of a reconstructed paragraph. Identity and requirement spans cannot
-cross the omission. A forward requirement span truncated by an omission
+cross the omission. Search each visible segment independently for all
+four fields, retaining non-overlapping matches per term within that segment.
+Normalize whitespace separately on either side. A forward requirement span
+truncated by an omission
 before its delimiter cannot establish a description comparison. Trailing
 layout whitespace alone does not close a sentence before an omission. Table
 coordinates retain excluded revision positions when numbering subsequent

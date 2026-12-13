@@ -651,3 +651,20 @@ def build_review_strike_inheritance(path: Path, layer: str, strike_tag: str, val
         )
     doc.save(path)
     return path
+
+
+def build_review_segments(path: Path, segments: tuple[tuple[str, bool], ...]) -> Path:
+    """Insert an excluded tracked revision between each pair of visible runs."""
+    doc = Document()
+    paragraph = doc.add_paragraph()
+    for index, (text, struck) in enumerate(segments):
+        if index:
+            paragraph._p.append(
+                _raw(
+                    f'<w:ins {NSDECL} w:id="{index}" w:author="Fixture">'
+                    "<w:r><w:t>未检查</w:t></w:r></w:ins>"
+                )
+            )
+        paragraph.add_run(text).font.strike = struck
+    doc.save(path)
+    return path
