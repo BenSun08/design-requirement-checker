@@ -2404,10 +2404,9 @@ def test_review_interrupted_legacy_intent_does_not_strand_ordinary_save(
     app.initialize_market_catalog()
     candidate = app.inspect_legacy_baseline()
 
-    def interrupt(target, raw):
+    def interrupt(target, intent):
         # Crash after durable staging, before the no-replace target install.
-        target.parent.mkdir(parents=True, exist_ok=True)
-        store._staged_legacy_path(target).write_bytes(raw)
+        assert store._staged_legacy_path(target).read_bytes() == raw
         raise _SimulatedInterruption
 
     with monkeypatch.context() as patch:
@@ -2571,7 +2570,7 @@ def test_ordinary_save_preserves_pending_legacy_intent_until_stage_cleanup(
             stage.hardlink_to(legacy)
             assert stage.samefile(legacy) and not stage.samefile(stage.with_name("original-stage"))
         else:
-            stage.unlink()
+            stage.rename(stage.with_name("original-stage"))
             try:
                 stage.symlink_to(legacy)  # same digest, different owner
             except OSError:
@@ -2592,7 +2591,8 @@ def test_ordinary_save_preserves_pending_legacy_intent_until_stage_cleanup(
         stage.with_name("original-stage").replace(stage)
     if obstacle == "redirected":
         stage.unlink()
-    if obstacle in ("unrecognized-bytes", "redirected"):
+        stage.with_name("original-stage").rename(stage)
+    if obstacle == "unrecognized-bytes":
         stage.write_bytes(raw)  # restore the candidate the durable intent identifies
     app.save_market_baseline("IT", (item,))
     assert app.load_market_baseline("IT").items == (item,)
@@ -2618,3 +2618,113 @@ def test_fresh_assignment_preserves_unowned_legacy_stage(f11_legacy_root):
     assert result.status.value == "conflict" and str(stage) in result.detail
     assert stage.read_bytes() == raw and not italy.exists()
     assert app.current_market_catalog() == catalog
+
+
+@pytest.mark.parametrize("operation", ["save", "reassign", "recover", "active", "retired"])
+def test_legacy_stage_requires_original_physical_file(f11_legacy_root, monkeypatch, operation):
+    from pathlib import Path
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    legacy, backup, italy, uk, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    backup.write_bytes(raw.replace(b"keep", b"previous"))
+    original = _pair_snapshot(legacy)
+    stage = italy.with_name(".legacy-copy")
+    app.initialize_market_catalog()
+    candidate = app.inspect_legacy_baseline()
+    unlink = Path.unlink
+
+    def deny_unlink(path, *args, **kwargs):
+        if path == stage:
+            raise PermissionError("held")
+        return unlink(path, *args, **kwargs)
+
+    def deny_install(*args, **kwargs):
+        raise OSError("install blocked")
+
+    completed = operation in ("active", "retired")
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", deny_unlink)
+        if not completed:
+            patch.setattr(store.os, "link", deny_install)
+        result = app.assign_legacy_baseline(candidate, "IT")
+        assert result.status.value == ("completed" if completed else "error")
+        if not completed:
+            with pytest.raises(OSError, match="held"):
+                app.save_market_baseline("IT", ())
+    recorded = app.current_market_catalog().legacy_assignment
+    kept = stage.rename(stage.with_name("kept"))
+    stage.write_bytes(raw)
+    assert not stage.samefile(kept) and stage.stat().st_nlink == 1
+    foreign = stage.stat()
+    if operation == "recover":
+        italy.hardlink_to(stage)
+        assert app.recover_legacy_assignment().status.value == "conflict"
+    elif operation == "save":
+        with pytest.raises(OSError, match="Cannot confirm"):
+            app.save_market_baseline("IT", ())
+    elif operation == "reassign":
+        assert app.assign_legacy_baseline(candidate, "UK").status.value == "error"
+    else:
+        if operation == "retired":
+            app.delete_market(app.prepare_market_deletion("IT"))
+        assert app.retry_market_cleanup().cleanup_errors
+    assert stage.read_bytes() == kept.read_bytes() == raw
+    assert store.os.path.samestat(foreign, stage.stat())
+    assert app.initialize_market_catalog().legacy_assignment == recorded
+    assert _pair_snapshot(legacy) == original and _pair_snapshot(uk) == (None, None)
+    assert _pair_snapshot(italy) == ((raw if operation in ("active", "recover") else None), None)
+
+
+@pytest.mark.parametrize("state", ["empty", "staged", "installed", "completed"])
+def test_legacy_assignment_without_stage_identity(f11_legacy_root, state):
+    import hashlib
+    import json
+
+    from design_requirement_checker import application as app
+
+    legacy, _, italy, uk, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    italy.parent.mkdir(parents=True)
+    stage = italy.with_name(".legacy-copy")
+    if state != "empty":
+        stage.write_bytes(raw)
+    if state in ("installed", "completed"):
+        italy.hardlink_to(stage)
+    old = {
+        "schemaVersion": 1,
+        "selectedMarketId": "UK",
+        "legacyAssignment": {
+            "status": "completed" if state == "completed" else "pending",
+            "marketId": "IT",
+            "source": "primary",
+            "baselineId": "legacy-baseline",
+            "itemCount": 1,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        },
+    }
+    workspace = italy.parent.parent / "workspace.json"
+    workspace.write_text(json.dumps(old))
+    original = workspace.read_bytes()
+    record = app.initialize_market_catalog().legacy_assignment
+    result = app.recover_legacy_assignment()
+    if state == "empty":
+        assert result.status.value == "pending"
+        assert app.assign_legacy_baseline(app.inspect_legacy_baseline(), "IT").status.value == (
+            "completed"
+        )
+    else:
+        expected = {"staged": "pending", "installed": "conflict", "completed": "completed"}
+        assert result.status.value == expected[state]
+        assert app.inspect_market_cleanup()[1]
+        assert app.retry_market_cleanup().cleanup_errors
+        assert app.current_market_catalog().legacy_assignment == record
+        assert stage.read_bytes() == raw
+        if state == "staged":
+            with pytest.raises(OSError, match="Cannot confirm"):
+                app.save_market_baseline("IT", ())
+        else:
+            assert stage.samefile(italy)
+    assert workspace.read_bytes() == original and legacy.read_bytes() == raw and not uk.exists()

@@ -421,8 +421,8 @@ nonblocking attempt to acquire the same OS lock. Contention leaves the
 existing selection and draft available and asks for a retry. Locked
 transactions re-read the current catalog and pair before using them.
 Legacy publication uses a no-replace hard link to a flushed staged copy.
-While the intent is pending, the link and digest together identify the
-installed copy. The staged copy can be removed after completion. Local
+For new assignments the intent also binds the physical file identity
+to the source digest and destination before the staging name is published. The staged copy can be removed after completion. Local
 tests on macOS exercised interruption before and after publication.
 One subprocess exited immediately after publication before the completion
 record. The next production startup reconciled the assignment without
@@ -569,14 +569,33 @@ verifying the destination, commit the completed receipt and selected
 market together in the catalog. Startup reconciliation of a pending
 intent uses its recorded destination and digest. A normal save can clear an
 uninstalled pending intent under the same lock before occupying its empty
-destination. Before clearing or replacing the intent, remove its staging
-copy after checking the recorded digest and link count. An uninstalled copy
-has one name. A completed copy may also be linked to its installed target;
-any other hard link requires explicit recovery. A cleanup failure retains the
-intent for retry and leaves the ordinary save unpublished. Recovery can clear a pre-fix abandoned intent when the
-occupied pair is independently identifiable and is not linked to the
-witness. Cleanup of a completed receipt’s validated witness remains
-retryable after retirement.
+destination. New schema 1 workspace and catalog
+records carry an optional `stageIdentity` array. Before exposing the
+flushed copy as `.legacy-copy`, the store records its device, file ID
+and birth time in nanoseconds (zero if unavailable) in the pending intent.
+It retains these fields in the completed receipt. Recovery requires that
+identity, the confirmed digest, and the prescribed link relationship.
+Completion requires a verified target linked to the copy and no backup.
+Cleanup accepts a single owned name or the exact completed target link.
+Redirected entries, including Windows reparse points, are refused.
+An independent ordinary save can clear a pre-fix intent only when it is
+unrelated to the witness and cleanup is safe.
+
+Older records remain readable. A pending operation without residue can
+be retried. An older receipt stays authoritative. With no recorded physical
+identity, preserve any remaining witness and report recovery for manual
+inspection. Keep the intent if an old installation cannot be proved.
+After preserving the affected files and resolving the conflict outside
+the app, retry cleanup or assignment. Never infer ownership from the digest.
+
+These checks assume a trusted workspace and cooperating writers using
+the market lock. They detect ordinary file substitution across restarts,
+not forged metadata, reuse of the complete identity tuple or adversarial
+path swaps during system calls. On Windows the file ID and volume come
+from Python filesystem metadata. Unavailable IDs or identity changes fail
+closed. Native Windows and power-loss durability remain unverified.
+An abrupt exit during private temporary writes may leave unreferenced
+temporary files. Their names do not authorize later deletion.
 
 #### Required validation before desktop delivery
 

@@ -512,6 +512,7 @@ class LegacyAssignmentResult:
     candidate: LegacyInspection | None = None
     detail: str | None = None
     destination_name: str | None = None
+    stage_identity: tuple[int, int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -590,7 +591,11 @@ def _backup_path(path: Path) -> Path:
 
 
 def _occupied(path: Path) -> bool:
-    return os.path.lexists(path)
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def read_legacy_candidate(legacy_path: Path) -> tuple[LegacyInspection, bytes | None]:
@@ -668,11 +673,23 @@ def _read_assignment(record: object, *, catalog: bool) -> LegacyAssignmentResult
             raise ValueError("Missing historical market name")
     elif name is not None:
         raise ValueError("Unexpected historical market name")
+    identity = None
+    if "stageIdentity" in record:
+        fields = record["stageIdentity"]
+        if (
+            not isinstance(fields, list)
+            or len(fields) != 3
+            or any(type(value) is not int or value < 0 for value in fields)
+            or not fields[1]
+        ):
+            raise ValueError("Invalid legacy staging identity")
+        identity = (fields[0], fields[1], fields[2])
     return LegacyAssignmentResult(
         status,
         destination,
         LegacyInspection(source, baseline_id, item_count, digest),
         destination_name=name,
+        stage_identity=identity,
     )
 
 
@@ -722,7 +739,7 @@ def _atomic_write_bytes(path: Path, content: bytes) -> None:
 
 def _workspace_payload(workspace: MarketWorkspace) -> dict[str, Any]:
     assignment = workspace.legacy_assignment
-    record = None
+    record: dict[str, Any] | None = None
     if assignment is not None:
         assert assignment.candidate is not None and assignment.destination is not None
         record = {
@@ -733,6 +750,8 @@ def _workspace_payload(workspace: MarketWorkspace) -> dict[str, Any]:
             "itemCount": assignment.candidate.item_count,
             "sha256": assignment.candidate.digest,
         }
+        if assignment.stage_identity is not None:
+            record["stageIdentity"] = list(assignment.stage_identity)
         if assignment.destination_name is not None:
             record["displayName"] = assignment.destination_name
     payload = {
@@ -757,7 +776,13 @@ def _catalog_dir(legacy_path: Path) -> Path:
 
 
 def _redirected(path: Path) -> bool:
-    return path.is_symlink() or path.is_junction()
+    try:
+        entry = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(entry.st_mode) or bool(
+        getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
 
 
 def _read_catalog(directory: Path) -> MarketCatalog:
@@ -1042,12 +1067,28 @@ def _clean_retired_pair(legacy_path: Path, market: str) -> None:
         _sync_directory(primary.parent)
 
 
+def _pending_stage_error(legacy_path: Path, intent: LegacyAssignmentResult) -> str | None:
+    """Report unowned residue without cancelling or publishing a pending assignment."""
+    assert intent.destination is not None
+    target = market_baseline_path(legacy_path, intent.destination)
+    try:
+        if _redirected(target.parent):
+            raise ValueError(f"Redirected legacy staging directory: {target.parent}")
+        if not _verified_legacy_copy(target, intent):
+            _check_stage(target, intent)
+    except (OSError, ValueError) as exc:
+        return f"{intent.destination}: {exc}"
+    return None
+
+
 def market_cleanup_pending(legacy_path: Path, catalog: MarketCatalog) -> bool:
     if any(entry.cleanup_state == "pending" for entry in catalog.retired_markets):
         return True
     receipt = catalog.legacy_assignment
-    if receipt is None or receipt.status is not LegacyAssignmentStatus.COMPLETED:
+    if receipt is None:
         return False
+    if receipt.status is LegacyAssignmentStatus.PENDING:
+        return _pending_stage_error(legacy_path, receipt) is not None
     assert receipt.destination is not None
     stage = _staged_legacy_path(market_baseline_path(legacy_path, receipt.destination))
     try:
@@ -1065,8 +1106,11 @@ def clean_retired_markets(legacy_path: Path, catalog: MarketCatalog) -> MarketCl
     retired = list(catalog.retired_markets)
     errors: list[str] = []
     assignment = catalog.legacy_assignment
-    if assignment is not None and assignment.status is LegacyAssignmentStatus.COMPLETED:
-        error = _cleanup_legacy_stage(legacy_path, assignment)
+    if assignment is not None:
+        if assignment.status is LegacyAssignmentStatus.PENDING:
+            error = _pending_stage_error(legacy_path, assignment)
+        else:
+            error = _cleanup_legacy_stage(legacy_path, assignment)
         if error is not None:
             errors.append(error)
     for index, entry in enumerate(retired):
@@ -1141,13 +1185,50 @@ def _staged_legacy_path(target: Path) -> Path:
     return target.with_name(".legacy-copy")
 
 
-def _publish_legacy_copy(target: Path, raw: bytes) -> None:
+def _stage_identity(entry: os.stat_result) -> tuple[int, int, int]:
+    if not stat.S_ISREG(entry.st_mode) or not entry.st_ino:
+        raise ValueError("Cannot confirm physical identity of staging file")
+    return entry.st_dev, entry.st_ino, getattr(entry, "st_birthtime_ns", 0)
+
+
+def _prepare_legacy_copy(
+    legacy_path: Path, workspace: MarketWorkspace, target: Path, raw: bytes
+) -> MarketWorkspace:
+    """Persist the flushed copy's identity before exposing it at the shared stage path."""
     target.parent.mkdir(parents=True, exist_ok=True)
     _sync_directory(target.parent.parent)
     stage = _staged_legacy_path(target)
-    # Keep an inode witness until completion. A coincidentally identical
-    # pre-existing file cannot satisfy recovery after durable intent.
-    _atomic_write_bytes(stage, raw)
+    intent = workspace.legacy_assignment
+    assert intent is not None
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".write-", delete=False) as handle:
+        temp = Path(handle.name)
+        identity = _stage_identity(temp.lstat())
+        try:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        except OSError:
+            handle.close()
+            if _stage_identity(temp.lstat()) == identity:
+                temp.unlink()
+            raise
+    intent = replace(intent, stage_identity=identity)
+    workspace = replace(workspace, legacy_assignment=intent)
+    try:
+        save_market_workspace(legacy_path, workspace)
+        if _occupied(stage) or _stage_identity(temp.lstat()) != identity:
+            raise ValueError(f"Cannot confirm legacy staging path: {stage}")
+        _rename_durably(temp, stage, replace_existing=False)
+    finally:
+        if _occupied(temp) and _stage_identity(temp.lstat()) == identity:
+            temp.unlink()
+    return workspace
+
+
+def _publish_legacy_copy(target: Path, intent: LegacyAssignmentResult) -> None:
+    stage = _staged_legacy_path(target)
+    if not _check_stage(target, intent) or _occupied(_backup_path(target)):
+        raise ValueError(f"Cannot confirm legacy installation: {target}")
     if sys.platform == "win32":
         # Retain the hard-link witness while publishing the target name
         # with a no-replace, write-through rename on the same volume.
@@ -1160,13 +1241,16 @@ def _publish_legacy_copy(target: Path, raw: bytes) -> None:
         _sync_directory(target.parent)
 
 
-def _verified_legacy_copy(target: Path, candidate: LegacyInspection) -> bool:
+def _verified_legacy_copy(target: Path, intent: LegacyAssignmentResult) -> bool:
+    candidate = intent.candidate
+    assert candidate is not None
     stage = _staged_legacy_path(target)
-    if target.is_symlink() or stage.is_symlink() or _occupied(_backup_path(target)):
+    if _redirected(target) or _redirected(stage) or _occupied(_backup_path(target)):
         return False
     if not stage.is_file() or not target.is_file() or not target.samefile(stage):
         return False
-    if stage.stat().st_nlink != 2:
+    entry = stage.lstat()
+    if entry.st_nlink != 2 or _stage_identity(entry) != intent.stage_identity:
         return False
     raw = target.read_bytes()
     if _digest(raw) != candidate.digest:
@@ -1175,31 +1259,39 @@ def _verified_legacy_copy(target: Path, candidate: LegacyInspection) -> bool:
     return baseline_id == candidate.baseline_id and len(items) == candidate.item_count
 
 
+def _check_stage(target: Path, assignment: LegacyAssignmentResult) -> bool:
+    """Return False for absence. Refuse to publish or unlink an unproven copy."""
+    assert assignment.candidate is not None
+    stage = _staged_legacy_path(target)
+    if _redirected(stage.parent) or _redirected(stage):
+        raise ValueError(f"Redirected legacy staging path: {stage}")
+    try:
+        entry = stage.lstat()
+    except FileNotFoundError:
+        return False
+    if _stage_identity(entry) != assignment.stage_identity:
+        raise ValueError(f"Cannot confirm legacy staging identity: {stage}")
+    if entry.st_nlink != 1 and not (
+        assignment.status is LegacyAssignmentStatus.COMPLETED
+        and entry.st_nlink == 2
+        and not _redirected(target)
+        and os.path.samestat(entry, target.lstat())
+    ):
+        raise ValueError(f"Cannot confirm legacy staging links: {stage}")
+    if _digest(stage.read_bytes()) != assignment.candidate.digest:
+        raise ValueError(f"Cannot confirm legacy staging bytes: {stage}")
+    return True
+
+
 def _cleanup_legacy_stage(legacy_path: Path, assignment: LegacyAssignmentResult) -> str | None:
-    assert assignment.destination is not None and assignment.candidate is not None
+    assert assignment.destination is not None
     target = market_baseline_path(legacy_path, assignment.destination)
     stage = _staged_legacy_path(target)
     try:
-        if any(_redirected(path) for path in (stage.parent, stage)):
-            raise ValueError(f"Redirected legacy staging path: {stage}")
-        try:
-            stage_stat = stage.lstat()
-        except FileNotFoundError:
+        if not _check_stage(target, assignment):
             if stage.parent.is_dir():
                 _sync_directory(stage.parent)
             return None
-        if not stat.S_ISREG(stage_stat.st_mode):
-            raise ValueError(f"Unexpected legacy staging file type: {stage}")
-        if stage_stat.st_nlink != 1:
-            # Publication creates exactly one additional name: the installed target.
-            if not (
-                assignment.status is LegacyAssignmentStatus.COMPLETED
-                and stage_stat.st_nlink == 2
-                and os.path.samestat(stage_stat, target.lstat())
-            ):
-                raise ValueError(f"Cannot confirm legacy staging links: {stage}")
-        if _digest(stage.read_bytes()) != assignment.candidate.digest:
-            raise ValueError(f"Cannot confirm legacy staging bytes: {stage}")
         stage.unlink()
         _sync_directory(stage.parent)
     except (OSError, ValueError) as exc:
@@ -1260,7 +1352,7 @@ def recover_legacy_copy(legacy_path: Path, workspace: MarketWorkspace) -> Legacy
     target = managed_market_path(legacy_path, workspace, intent.destination)
     if not any(_occupied(path) for path in (target, _backup_path(target))):
         return intent
-    if not _verified_legacy_copy(target, intent.candidate):
+    if not _verified_legacy_copy(target, intent):
         if _independent_baseline_pair(target, intent.candidate):
             _abandon_uninstalled_assignment(legacy_path, workspace)
             return LegacyAssignmentResult(LegacyAssignmentStatus.NONE)
@@ -1323,9 +1415,10 @@ def assign_legacy_copy(
             )
         phase = "record intent"
         workspace = replace(workspace, legacy_assignment=intent)
-        save_market_workspace(legacy_path, workspace)
+        workspace = _prepare_legacy_copy(legacy_path, workspace, target, raw)
         phase = "install copy"
-        _publish_legacy_copy(target, raw)
+        assert workspace.legacy_assignment is not None
+        _publish_legacy_copy(target, workspace.legacy_assignment)
         phase = "verify and commit assignment"
         return recover_legacy_copy(legacy_path, workspace)
     except (OSError, ValueError) as exc:
