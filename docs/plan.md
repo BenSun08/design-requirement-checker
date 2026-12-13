@@ -286,6 +286,9 @@ distinguish a complete sentence from a requirement truncated after layout whites
 Revision `omission-search-v11` maps omission boundaries to normalized
 offsets and bounds each search before consuming a match. A prefix before
 an omission cannot hide an intact occurrence after it.
+Revision `shared-heading-v12` exposes joint GN heading ownership on
+individual evidence records independently of literal overlap. This
+diagnostic retains the existing uncertain-section classification.
 
 Rule revision `active-description-v5` merged in PR #23. It covers
 exact inline replacements and complete, consistent live descriptions

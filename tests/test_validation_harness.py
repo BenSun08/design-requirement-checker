@@ -176,7 +176,7 @@ def test_harness_records_discrepancy(corpus: Path) -> None:
 
 def test_harness_reproducibility_metadata(corpus: Path) -> None:
     metadata = run_validation(corpus)["metadata"]
-    assert metadata["ruleRevision"] == "omission-search-v11"
+    assert metadata["ruleRevision"] == "shared-heading-v12"
     assert metadata["validationSchemaVersion"] == 1
     assert metadata["documentCount"] == 1
     assert metadata["labelledCaseCount"] == 3
@@ -705,3 +705,151 @@ def test_strike_score_keeps_ambiguous_full_hit_for_diagnosis(corpus, prefix, sta
         for row in observed["strikeEvidence"]
     ] == [([0, 4], "NONE", False), (span, "FULL", True)]
     assert len({row["blockId"] for row in observed["strikeEvidence"]}) == 2
+
+
+@pytest.mark.parametrize(
+    ("heading", "spans"),
+    [
+        ("GN13：液压控制；应急项目", [(5, 9), (10, 14)]),
+        ("GN13：主泵启动", [(6, 9), (5, 9)]),
+    ],
+)
+@pytest.mark.parametrize("alias", [None, False, True])
+def test_shared_heading_diagnostics_are_never_scored(corpus, heading, spans, alias):
+    from design_requirement_checker.application import import_document, verify_document
+    from design_requirement_checker.domain import (
+        CheckItemAlias,
+        ComparisonState,
+        Resolution,
+        StrikeCoverage,
+    )
+    from validation.metrics import compute_metrics
+
+    items = (
+        CheckItem("x", "X", "液压控制", "泵启动", aliases=(CheckItemAlias("a", "供油动作"),)),
+        CheckItem("y", "Y", "应急项目", "主泵启动"),
+    )
+    root = corpus.parent
+    path = root / "corpus/hist-001.docx"
+    doc = Document()
+    if alias is not None:
+        doc.add_paragraph().add_run("供油动作").font.strike = alias
+    doc.add_paragraph().add_run(heading).font.strike = True
+    table = doc.add_table(rows=2, cols=1)
+    table.cell(0, 0).text = "功能描述"
+    table.cell(1, 0).text = "节温"
+    doc.save(path)
+    original = path.read_bytes()
+    save_baseline(root / "corpus/baseline.json", items, "synthetic-shared")
+    label_path = root / "labels/hist-001.json"
+    labels = json.loads(label_path.read_bytes())
+    labels["documentSha256"] = hashlib.sha256(original).hexdigest()
+    labels["labels"] = [
+        {
+            "itemId": key,
+            "expectedResolution": "UNRESOLVED",
+            "expectedStatus": None,
+            "expectedStrike": "FULL",
+        }
+        for key in ("x", "y")
+    ]
+    label_path.write_text(json.dumps(labels), encoding="utf-8")
+
+    results = verify_document(import_document(path), items).results
+    output = root / "machine.json"
+    run_validation(corpus, out_path=output)
+    data = json.loads(output.read_bytes())
+    accuracy = compute_metrics(data, cohort="synthetic").as_dict()["strike"]["accuracy"]
+    assert (accuracy["numerator"], accuracy["denominator"]) == (
+        int(alias is True),
+        int(alias is not None),
+    )
+    assert path.read_bytes() == original
+
+    block_id = "body:p0" if alias is None else "body:p1"
+    for result, span, case in zip(results, spans, data["cases"], strict=True):
+        assert result.status is None and result.resolution is Resolution.UNRESOLVED
+        assert result.review_reasons == ("uncertain-function-table",)
+        assert result.comparison_state is ComparisonState.NOT_COMPARED
+        (locator,) = [e for e in result.evidence if e.block_id == block_id]
+        assert locator.raw_text == heading
+        assert locator.matched_span == locator.requirement_span == span
+        assert locator.strike_coverage is StrikeCoverage.FULL
+        assert locator.comparison_blocker == "function-table-locator"
+        assert locator.ambiguous and locator.shared_heading
+        observed = case["observed"]
+        rows = observed["strikeEvidence"]
+        assert rows[-1] == {
+            "blockId": block_id,
+            "requirementSpan": list(span),
+            "matchedSpan": list(span),
+            "coverage": "FULL",
+            "ambiguous": True,
+            "sharedHeading": True,
+        }
+        if case["itemId"] == "x" and alias is not None:
+            expected = "FULL" if alias else "NONE"
+            assert observed["strike"] == expected
+            assert rows[:-1] == [
+                {
+                    "blockId": "body:p0",
+                    "requirementSpan": [0, 4],
+                    "coverage": expected,
+                    "ambiguous": False,
+                }
+            ]
+        else:
+            assert observed["strike"] == "NOT_EVALUATED"
+            assert len(rows) == 1
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_gn_repeated_fields_preserve_distinct_spans_at_one_location(corpus, shared):
+    from design_requirement_checker.application import import_document, verify_document
+    from design_requirement_checker.domain import CheckItemAlias
+    from validation.metrics import compute_metrics
+
+    root = corpus.parent
+    path = root / "corpus/hist-001.docx"
+    doc = Document()
+    doc.add_paragraph("GN13：液压控制系统" + ("；应急项目" if shared else ""))
+    table = doc.add_table(rows=2, cols=1)
+    table.cell(0, 0).text = "功能描述"
+    table.cell(1, 0).text = "节温"
+    doc.save(path)
+    items = (
+        CheckItem("x", "X", "液压", "液压", aliases=(CheckItemAlias("a", "液压控制"),)),
+        CheckItem("y", "Y", "应急项目", "主泵启动"),
+    )
+    save_baseline(root / "corpus/baseline.json", items, "synthetic-fields")
+    label_path = root / "labels/hist-001.json"
+    labels = json.loads(label_path.read_bytes())
+    labels["documentSha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    labels["labels"] = [
+        {
+            "itemId": "x",
+            "expectedResolution": "UNRESOLVED" if shared else "RESOLVED",
+            "expectedStatus": None if shared else "CONFIGURED",
+            "expectedStrike": "NONE",
+        }
+    ]
+    label_path.write_text(json.dumps(labels), encoding="utf-8")
+    result = verify_document(import_document(path), items).results[0]
+    locators = [e for e in result.evidence if e.block_id == "body:p0"]
+    assert [e.matched_span for e in locators] == [(5, 7), (5, 7), (5, 9)]
+    assert all(e.requirement_span == (5, 11) and e.shared_heading is shared for e in locators)
+    data = run_validation(corpus)
+    observed = data["cases"][0]["observed"]
+    rows = observed["strikeEvidence"]
+    accuracy = compute_metrics(data, cohort="synthetic").as_dict()["strike"]["accuracy"]
+    if shared:
+        assert [row["matchedSpan"] for row in rows] == [[5, 7], [5, 9]]
+        assert all(row["ambiguous"] and row["requirementSpan"] == [5, 11] for row in rows)
+        assert observed["strike"] == "NOT_EVALUATED"
+        assert (accuracy["numerator"], accuracy["denominator"]) == (0, 0)
+    else:
+        (description,) = rows
+        assert description["blockId"] == "t0r1c0:table-cell:p0"
+        assert description["requirementSpan"] == [0, 2] and not description["ambiguous"]
+        assert observed["status"] == "CONFIGURED" and observed["strike"] == "NONE"
+        assert (accuracy["numerator"], accuracy["denominator"]) == (1, 1)

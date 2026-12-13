@@ -173,6 +173,9 @@ separators. Preserve the source paragraphs and runs for inspection.
 Identity hits remain available as location evidence. An unknown or fully
 struck heading cannot supply the sole identity for an active description.
 Keep both locations available for review.
+When multiple items claim one GN heading, mark each heading identity hit
+as ambiguous even when the matched spans do not overlap. Preserve its
+original spans and strike coverage as diagnostic evidence.
 Another item claiming the heading, an uncertain column or continuation,
 or excluded content in the linked table requires manual review.
 The review pane opens on a linked description when available, preserves

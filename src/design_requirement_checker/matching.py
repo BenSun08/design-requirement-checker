@@ -197,7 +197,8 @@ class _Occurrence:
     requirement_text: str
     strike_coverage: StrikeCoverage
     comparison_blocker: str
-    ambiguous: bool
+    ambiguous: bool  # Literal overlap, used for classification.
+    shared_heading: bool = False  # Diagnostic only.
     active_table_heading: bool = False
     additional_cell_paragraphs: tuple[DocumentBlock, ...] = ()
 
@@ -801,7 +802,8 @@ def _classify(
             transformations=occurrence.transformations,
             strike_coverage=occurrence.strike_coverage,
             alias_id=occurrence.alias_id,
-            ambiguous=occurrence.ambiguous,
+            ambiguous=occurrence.ambiguous or occurrence.shared_heading,
+            shared_heading=occurrence.shared_heading,
             comparison_blocker=occurrence.comparison_blocker,
             active_description_spans=_active_description_spans(
                 document.blocks[occurrence.block_index], occurrence, expected_norm
@@ -993,7 +995,10 @@ def verify(
                 for candidate in candidates
                 if candidate.match_type is not MatchType.EXPECTED_DESCRIPTION
             }
+        shared_heading = len(heading_owners.get(block_index, ())) > 1
         for occurrence in _associate_candidates(candidates, norm, block, block_index):
+            if shared_heading and occurrence.match_type is not MatchType.EXPECTED_DESCRIPTION:
+                occurrence = replace(occurrence, shared_heading=True)
             by_item[occurrence.item.item_id].append(occurrence)
     sections: dict[str, list[tuple[int, int, bool]]] = {}
     for start, end in pairwise([*heading_owners, len(document.blocks)]):

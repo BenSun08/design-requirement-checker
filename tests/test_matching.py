@@ -690,7 +690,7 @@ class TestTruthTable:
         result = verify_one(item, *blocks)
         assert result.resolution is expected_resolution
         assert result.status is expected_status
-        assert result.rule_revision == "omission-search-v11"
+        assert result.rule_revision == "shared-heading-v12"
 
 
 class TestDeterminismAndOrdering:

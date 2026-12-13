@@ -91,12 +91,17 @@ def _observed_strike(result: CheckResult) -> tuple[str, tuple[dict[str, Any], ..
             "overlapping-identity-hit",
         ):
             continue
-        locations[(evidence.block_id, evidence.requirement_span, evidence.ambiguous)] = {
+        # Shared heading terms can have distinct raw hits within one forward span.
+        hit = evidence.matched_span if evidence.shared_heading else None
+        row = {
             "blockId": evidence.block_id,
             "requirementSpan": list(evidence.requirement_span),
             "coverage": _token(evidence.strike_coverage.value),
             "ambiguous": evidence.ambiguous,
         }
+        if hit is not None:
+            row.update(sharedHeading=True, matchedSpan=list(hit))
+        locations[(evidence.block_id, evidence.requirement_span, evidence.ambiguous, hit)] = row
     source = tuple(locations.values())
     coverages = {row["coverage"] for row in source if not row["ambiguous"]}
     if not coverages:

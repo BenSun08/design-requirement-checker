@@ -205,8 +205,11 @@ also included in case correctness and the discrepancy table.
 Strike accuracy scores one labelled document-item pair. The machine report
 lists requirement locations and their observed strike coverage. Ambiguous
 identity hits, including shared GN heading locators, remain visible with
-`ambiguous: true` and do not contribute
-to the score. A configured occurrence can still be `PARTIAL`. Use
+`ambiguous: true` and do not contribute to the score. Shared heading rows
+add `sharedHeading: true` and the original half-open `matchedSpan` alongside
+`requirementSpan`. Two items may claim disjoint terms in the same heading.
+Repeated fields at the same hit and requirement span appear once.
+A configured occurrence can still be `PARTIAL`. Use
 `UNKNOWN` if any contributing span is unknown. Use `PARTIAL` for a partially
 struck occurrence or mixed active and struck locations. Uniform locations
 retain their common coverage. Heading locators and redundant overlap hits

@@ -15,7 +15,7 @@ Part = Literal["body", "table-cell"]
 
 #: Identifier of the deterministic rule set carried by every CheckResult.
 #: Bump it whenever the verified rule behavior changes (docs/spec.md §5).
-RULE_REVISION = "omission-search-v11"
+RULE_REVISION = "shared-heading-v12"
 
 #: Declared extraction scope of the current slice; COMPLETE/LIMITED coverage
 #: is relative to this scope, not to every Word feature.
@@ -300,8 +300,9 @@ class MatchEvidence:
     All spans are raw half-open code-point ranges into the identified block's
     stored (unnormalized) text. ``comparison_blocker`` carries a stable reason
     token when this occurrence cannot safely take part in description
-    comparison; ``ambiguous`` marks spans claimed by different configured term
-    texts across items. ``active_description_spans`` records the source
+    comparison. ``ambiguous`` marks cross-item overlap or shared GN heading
+    ownership. ``shared_heading`` identifies the latter even for disjoint hits.
+    ``active_description_spans`` records the source
     fragments used for a comparison after safe removal of struck clauses.
     For a whole description cell, the span fields identify the first
     paragraph and subsequent paragraphs retain their own locations and runs.
@@ -330,6 +331,7 @@ class MatchEvidence:
     additional_cell_paragraphs: tuple[DocumentBlock, ...] = ()
     comparison_state: ComparisonState = ComparisonState.NOT_COMPARED
     conflicting_parameters: tuple[str, ...] = ()
+    shared_heading: bool = False
 
     def __post_init__(self) -> None:
         if not self.evidence_id:
