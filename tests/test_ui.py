@@ -735,6 +735,41 @@ class TestBackgroundVerification:
         assert len(window.results) == 1
         window.close()
 
+    @pytest.mark.parametrize(
+        ("operation", "state", "message"),
+        [
+            ("complete", UiState.COMPLETED, "核查完成"),
+            ("cancel", UiState.CANCELLED, "已取消核查 — 可重新核查"),
+            ("invalidate", UiState.READY, "已导入 · 尚未核查"),
+        ],
+    )
+    def test_footer_follows_current_run(self, qapp, worker_window, operation, state, message):
+        window = worker_window(check_items=(_item(),))
+        window.set_document(_document(_block("body:p0", "功能")))
+        window._run_button.click()
+        assert window.statusBar().currentMessage() == "正在核查…"
+        # No GUI events have been dispatched since the thread was launched.
+        if operation == "cancel":
+            window._cancel_button.click()
+        elif operation == "invalidate":
+            window.set_check_items(())
+        assert _process_until(qapp, lambda: window.state is state and not window._active_threads)
+        assert window._doc_state_label.text() == message
+        assert window.statusBar().currentMessage() == message
+        assert not window._cancel_button.isEnabled()
+        window.set_check_items(())
+        assert window.statusBar().currentMessage() == "已导入 · 尚未核查"
+        window.close()
+
+    def test_footer_preserves_newer_market_feedback(self, qapp, worker_window):
+        window = worker_window(check_items=(_item(),))
+        window.set_document(_document(_block("body:p0", "功能")))
+        window._run_button.click()
+        window.statusBar().showMessage("市场文件清理待重试，请打开市场管理。")
+        assert _process_until(qapp, lambda: window.state is UiState.COMPLETED)
+        assert window.statusBar().currentMessage() == "市场文件清理待重试，请打开市场管理。"
+        window.close()
+
     def test_cancel_then_new_run_ignores_late_first_run(self, qapp) -> None:
         document = _document(_block("body:p0", "功能"))
         window = MainWindow(check_items=(_item(),))

@@ -383,6 +383,8 @@ default window is 1440 × 900 with a 1024 × 600 minimum.
   location; NOT_COMPARED shows the human-readable reason.
 - A persistent 检查范围受限 notice marks LIMITED runs and survives
   filtering/navigation.
+- A footer showing run progress follows completion, cancellation and
+  invalidation. Preserve newer market and checklist feedback.
 - Selection highlight must never resemble engineering approval; no "passed"
   language.
 - Keyboard: Up/Down/Enter row navigation, Ctrl+F search focus, dialog focus

@@ -2149,6 +2149,11 @@ class MainWindow(QMainWindow):
 
     def _set_doc_state(self, text: str) -> None:
         """Update the document-bar run-state line (导入/核查 lifecycle)."""
+        # Keep a mirrored run message current without replacing newer feedback
+        # about market data, saving a checklist or recovering a baseline.
+        previous = self._doc_state_label.text()
+        if previous and self.statusBar().currentMessage() == previous:
+            self.statusBar().showMessage(text)
         self._doc_state_label.setText(text)
 
     # --- background import --------------------------------------------------
