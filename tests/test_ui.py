@@ -12,7 +12,7 @@ import weakref
 import fixture_factory as fixtures
 import pytest
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import QTextDocument
+from PySide6.QtGui import QTextCursor, QTextDocument
 from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QPushButton
 
@@ -1303,6 +1303,19 @@ class TestFiltersAndSearch:
         window.close()
 
 
+def _rendered_characters(document: QTextDocument, text: str):
+    """Inspect Qt's actual per-character formatting for a BMP text sample."""
+    cursor = document.find(text)
+    assert not cursor.isNull(), text
+    start = cursor.selectionStart()
+    result = []
+    for offset in range(len(text)):
+        cursor.setPosition(start + offset)
+        cursor.setPosition(start + offset + 1, QTextCursor.MoveMode.KeepAnchor)
+        result.append(cursor.charFormat())
+    return result
+
+
 class TestDescriptionDiff:
     """Presentation-only diff rendering for 描述有差异 results."""
 
@@ -1315,22 +1328,37 @@ class TestDescriptionDiff:
         # Character-level: only the differing digit is struck/marked; the
         # shared unit "s" stays plain — the swap is visible in place.
         assert 'text-decoration: line-through">2<' in diff
-        assert "<mark>3</mark>" in diff
+        assert '<span style="background-color: #ffdc73; color: #243247">3</span>' in diff
         assert "s功能" in diff
 
     def test_identical_texts_render_without_marks(self) -> None:
         diff = _description_diff_html("延时3s输出", "延时3s输出")
-        assert "<mark>" not in diff
+        assert diff == "延时3s输出"
         assert "line-through" not in diff
         assert "延时3s输出" in diff
 
     def test_insertions_and_deletions_are_both_shown(self) -> None:
         diff = _description_diff_html("车门打开时点亮", "车门打开时室内灯点亮")
-        assert "<mark>室内灯</mark>" in diff
+        assert '<span style="background-color: #ffdc73; color: #243247">室内灯</span>' in diff
 
     def test_html_special_characters_are_escaped(self) -> None:
         assert 'line-through">&lt;b&gt;</span>' in _description_diff_html("<b>", "")
-        assert "<mark>&lt;i&gt;</mark>" in _description_diff_html("", "<i>")
+        assert _description_diff_html("", "<i>") == (
+            '<span style="background-color: #ffdc73; color: #243247">&lt;i&gt;</span>'
+        )
+
+    def test_qt_renders_only_replaced_characters_with_emphasis(self, qapp) -> None:
+        document = QTextDocument()
+        document.setHtml(_description_diff_html("延时2s", "延时3s"))
+        formats = _rendered_characters(document, "延时23s")
+        assert [x.fontStrikeOut() for x in formats] == [False, False, True, False, False]
+        assert [x.background().color().name() == "#ffdc73" for x in formats] == [
+            False,
+            False,
+            False,
+            True,
+            False,
+        ]
 
 
 class TestResultDetail:
@@ -1962,9 +1990,47 @@ class TestSourceContext:
         window = MainWindow(check_items=(_item(),))
         window.set_document(document)
         window._show_detail(result)
-        html = window._detail_view.toHtml()
-        assert "background" in html or "mark" in html
-        window.close()
+        try:
+            formats = _rendered_characters(window._detail_view.document(), "门控延时功能已配置")
+            assert all(x.background().color().name() == "#ffdc73" for x in formats[:4])
+            assert all(x.background().color().name() != "#ffdc73" for x in formats[4:])
+        finally:
+            window.close()
+
+    @pytest.mark.parametrize("strike", [False, True])
+    def test_highlight_follows_each_occurrence_without_covering_gap(self, qapp, tmp_path, strike):
+        from docx import Document as WordDocument
+
+        path = fixtures.build_inline_omission(
+            tmp_path / "selection.docx", "sym", "body", "ALARM。", "ALARM。"
+        )
+        if strike:
+            source = WordDocument(path)
+            for run in source.paragraphs[0].runs:
+                run.font.strike = True
+            source.save(path)
+        original = path.read_bytes()
+        document = import_document(path)
+        item = _item(phrase="ALARM")
+        results = verify_document(document, (item,)).results
+        assert [hit.requirement_span for hit in results[0].evidence] == [(0, 5), (6, 11)]
+        window = MainWindow(check_items=(item,))
+        try:
+            window.set_document(document)
+            assert window.complete_verification(window.start_verification(), results)
+            view = window._detail_view
+            text = "ALARM。〔有内容未检查〕ALARM。"
+            for index, start in ((0, 0), (1, text.rindex("ALARM")), (0, 0)):
+                view.anchorClicked.emit(QUrl(f"evidence-location:{index}"))
+                actual = _rendered_characters(view.document(), text)
+                assert [
+                    i for i, f in enumerate(actual) if f.background().color().name() == "#ffdc73"
+                ] == list(range(start, start + 5))
+                assert all(f.fontStrikeOut() == strike for f in actual[:6] + actual[-6:])
+                assert not any(f.fontStrikeOut() for f in actual[6:-6])
+            assert path.read_bytes() == original
+        finally:
+            window.close()
 
     def test_missing_has_no_source_context(self, qapp) -> None:
         document = self._doc_with_three_blocks()

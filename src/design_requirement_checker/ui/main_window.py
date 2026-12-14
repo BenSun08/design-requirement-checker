@@ -258,6 +258,14 @@ def _format_run_html(run: TextRun) -> str:
     return text
 
 
+def _highlight_html(escaped_html: str) -> str:
+    """Qt rich text supports span backgrounds but ignores HTML5 mark elements."""
+    return (
+        f'<span style="background-color: {style.TEXT_HIGHLIGHT}; color: {style.TEXT}">'
+        f"{escaped_html}</span>"
+    )
+
+
 def _format_block_with_highlight(
     block: DocumentBlock, highlight_span: tuple[int, int] | None
 ) -> str:
@@ -297,7 +305,7 @@ def _format_block_with_highlight(
         elif strike is None:
             piece = f"〔{piece}〕"
         if hl:
-            piece = f"<mark>{piece}</mark>"
+            piece = _highlight_html(piece)
         rendered += piece
     return rendered or "（空段落）"
 
@@ -329,7 +337,7 @@ def _description_diff_html(expected: str, actual: str) -> str:
                 f"{_multiline_html(expected[a_start:a_end])}</span>"
             )
         if tag in ("insert", "replace"):
-            pieces.append(f"<mark>{_multiline_html(actual[b_start:b_end])}</mark>")
+            pieces.append(_highlight_html(_multiline_html(actual[b_start:b_end])))
     return "".join(pieces)
 
 
