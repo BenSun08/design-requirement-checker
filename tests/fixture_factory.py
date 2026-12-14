@@ -846,3 +846,23 @@ def build_nontext_exclusion(path: Path, location: str, kind: str) -> Path:
     paragraph.append(_raw(f"<w:r {NSDECL}>{part}</w:r>"))
     doc.save(path)
     return path
+
+
+def build_gn_body_gap(path: Path, position: str, wrapper: str) -> Path:
+    """Place a hidden second heading around a valid GN section."""
+    doc = Document(build_gn_grid_table(path, "leading-omission"))
+    hidden = _raw(
+        f"<w:{wrapper} {NSDECL}><w:p><w:r><w:t>GN37：Other</w:t></w:r></w:p></w:{wrapper}>"
+    )
+    if wrapper == "sdt":
+        content = _raw(f"<w:sdtContent {NSDECL}/>")
+        content.append(hidden[0])
+        hidden.append(content)
+    if position == "before":
+        doc.paragraphs[0]._p.addprevious(hidden)
+    elif position == "between":
+        doc.paragraphs[0]._p.addnext(hidden)
+    else:
+        doc.tables[0]._tbl.addnext(hidden)
+    doc.save(path)
+    return path

@@ -570,7 +570,8 @@ def _description_cells(
     """Locate the description cells and group their original paragraph indices."""
     blocks = document.blocks
     headers: set[TableCellCoordinates] = set()
-    for block in blocks[start:end]:
+    for index in range(start, end):
+        block = blocks[index]
         location = block.location
         cell = location.cell
         if (
@@ -579,6 +580,9 @@ def _description_cells(
             and cell.row_index == 0
             and block.text.strip() == "功能描述"
         ):
+            # An excluded body block could have started another GN section.
+            if any(start <= gap <= index for gap in document.body_gaps):
+                return [], True
             headers.add(cell)
     if len(headers) != 1:
         return [], True

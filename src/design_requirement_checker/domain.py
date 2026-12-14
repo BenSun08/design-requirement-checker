@@ -15,7 +15,7 @@ Part = Literal["body", "table-cell"]
 
 #: Identifier of the deterministic rule set carried by every CheckResult.
 #: Bump it whenever the verified rule behavior changes (docs/spec.md §5).
-RULE_REVISION = "shared-heading-v12"
+RULE_REVISION = "body-omission-v13"
 
 #: Declared extraction scope of the current slice; COMPLETE/LIMITED coverage
 #: is relative to this scope, not to every Word feature.
@@ -179,6 +179,8 @@ class Document:
     supported_scope: tuple[str, ...] = SUPPORTED_SCOPE
     ingestion_state: IngestionState = IngestionState.READY
     limited_table_indices: frozenset[int] = frozenset()
+    # Number of extracted blocks preceding each excluded body-level structure.
+    body_gaps: frozenset[int] = frozenset()
 
     def __post_init__(self) -> None:
         if not self.document_id or not self.filename or not self.content_fingerprint:

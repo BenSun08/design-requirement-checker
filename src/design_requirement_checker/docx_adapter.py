@@ -528,7 +528,8 @@ def _collect_body(
     resolver: _StyleResolver,
     blocks: list[DocumentBlock],
     warnings: list[str],
-) -> frozenset[int]:
+) -> tuple[frozenset[int], frozenset[int]]:
+    body_gaps: set[int] = set()
     body = doc.element.body
     if body.findall(f".//{qn('w:altChunk')}"):
         # w:altChunk imports external content at render time; it is never
@@ -560,8 +561,11 @@ def _collect_body(
                 limited_tables.add(table_index)
             table_index += 1
         elif child.tag in _BLOCK_WARNINGS:
+            body_gaps.add(len(blocks))
             warnings.append(_BLOCK_WARNINGS[child.tag])
-    return frozenset(limited_tables)
+        elif child.tag == qn("w:altChunk"):
+            body_gaps.add(len(blocks))
+    return frozenset(limited_tables), frozenset(body_gaps)
 
 
 def _collect_header_footer_warnings(doc: Any, warnings: list[str]) -> None:
@@ -616,7 +620,7 @@ def read_document(path: Path) -> Document:
         warnings: list[str] = []
         blocks: list[DocumentBlock] = []
         resolver = _StyleResolver(package)
-        limited_tables = _collect_body(package, document_id, resolver, blocks, warnings)
+        limited_tables, body_gaps = _collect_body(package, document_id, resolver, blocks, warnings)
         _collect_header_footer_warnings(package, warnings)
     except Exception as exc:
         # Boundary guard: an implementation bug in collection must not crash
@@ -634,4 +638,5 @@ def read_document(path: Path) -> Document:
         coverage=coverage,
         warnings=tuple(unique_warnings),
         limited_table_indices=limited_tables,
+        body_gaps=body_gaps,
     )

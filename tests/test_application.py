@@ -3078,3 +3078,19 @@ def test_custom_xml_exclusion_preserves_supported_evidence(tmp_path, level):
     (hit,) = intact.evidence
     assert hit.matched_span == (0, 4)
     assert hit.raw_text == "KEEP"
+
+
+@pytest.mark.parametrize("position", ["before", "between", "after"])
+@pytest.mark.parametrize("wrapper", ["customXml", "sdt"])
+def test_gn_body_gap_only_interrupts_intervening_association(tmp_path, position, wrapper):
+    path = fixtures.build_gn_body_gap(tmp_path / "section.docx", position, wrapper)
+    result = TestGNTableVerification._verify(path)
+    assert any(e.match_type is MatchType.FUNCTION_NAME for e in result.evidence)
+    if position == "between":
+        assert result.resolution is Resolution.UNRESOLVED
+        assert result.review_reasons == ("uncertain-function-table",)
+        assert result.comparison_state is ComparisonState.NOT_COMPARED
+        assert all(e.match_type is not MatchType.TABLE_DESCRIPTION for e in result.evidence)
+    else:
+        assert result.status is CheckStatus.CONFIGURED
+        assert result.comparison_state is ComparisonState.SAME
