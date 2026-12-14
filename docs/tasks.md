@@ -586,7 +586,7 @@ Windows packaging and deployment, and power-loss recovery are **NOT RUN**.
   simulated interruption, process exit and power-loss evidence separately.
   Commit `test(markets): accept desktop catalog and retirement workflows`.
 
-## V0.2 backlog (CANDIDATE — unscheduled, not committed)
+## V0.2 backlog (PROPOSED — unscheduled, not committed)
 
 Feature definitions and constraints: [spec.md §14](spec.md). Phasing:
 [plan.md §8](plan.md). No dates are assigned; each item requires an explicit

@@ -335,7 +335,7 @@ Milestone B — production validation      DEFERRED by owner
               (Task 6 measurement, Task 7 deployment, thresholds)
 Next desktop change — F11 and F12        IMPLEMENTED AND ACCEPTED LOCALLY
               market-specific checklists, catalog adoption and market administration
-V0.2 — usability & review enhancements   CANDIDATE (not scheduled)
+V0.2 — usability & review enhancements   PROPOSED (not scheduled)
               export, enhanced diff, fuzzy candidates, manual confirmation,
               improved preview, drag-and-drop, customer/order templates, versions
 Future — AI / collaboration capabilities UNCOMMITTED
