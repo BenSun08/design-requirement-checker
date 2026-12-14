@@ -693,6 +693,10 @@ def _collect_table(
     # Only the current properties contribute coordinates and searchable text.
     if next(table._tbl.iter(*_REVISION_PROPERTIES), None) is not None:
         warnings.append("tracked-revisions-unsupported")
+    # Include alternatives in tblGrid, tblPr and tblPrEx, even in nested tables.
+    # Property markup limits the containing table without introducing a text gap.
+    if not ancestor_path and next(table._tbl.iter(_ALTERNATE), None) is not None:
+        warnings.append("alternate-content-excluded")
     row_index = 0
     vertical: set[tuple[int, int]] = set()
     for tbl_child in table._tbl:

@@ -36,20 +36,26 @@ def _cell(text, props=""):
     return f"<w:tc><w:tcPr>{props}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
 
 
+def _node(xml):
+    return parse_xml(
+        f"<w:root {fixtures.NSDECL} "
+        'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+        'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">'
+        f"{xml}</w:root>"
+    )[0]
+
+
 def _check(tmp_path, rows, *items, cols=4, heading=False):
     doc = WordDocument()
     if heading:
         doc.add_paragraph("GN36：ALARM")
     table = doc.add_table(rows=0, cols=cols)
     for row in rows:
-        table._tbl.append(
-            parse_xml(
-                f"<w:tr {fixtures.NSDECL} "
-                'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
-                'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">'
-                f"{row}</w:tr>"
-            )
-        )
+        table._tbl.append(_node(f"<w:tr>{row}</w:tr>"))
+    return _check_document(tmp_path, doc, *items)
+
+
+def _check_document(tmp_path, doc, *items):
     path = tmp_path / "table.docx"
     doc.save(path)
     original = path.read_bytes()
@@ -69,6 +75,41 @@ def _assert_unlinked(result):
         MatchType.FUNCTION_NAME,
         MatchType.EXPECTED_DESCRIPTION,
     ]
+
+
+@pytest.mark.parametrize("where", ["grid", "equal", "nested", "properties", "exception", "plain"])
+def test_table_compatibility_properties_limit_only_the_affected_table(tmp_path, where):
+    source = WordDocument()
+    source.add_table(rows=1, cols=1).cell(0, 0).text = "KEEP"
+    source.add_paragraph("GN36：ALARM")
+    table = source.add_table(rows=2, cols=3)
+    for index, text in enumerate(["ID", "功能描述", "备注", "1", "Delay2s", "Remarks"]):
+        table.cell(*divmod(index, 3)).text = text
+
+    if where in ("grid", "equal", "nested"):
+        if where == "nested":
+            table = table.cell(0, 0).add_table(rows=1, cols=1)
+        grid = table._tbl.tblGrid
+        col = '<w:gridCol w:w="1200"/>'
+        grid.replace(grid[0], _node(_alternate(col if where == "equal" else col * 2, fallback=col)))
+    elif where == "properties":
+        table._tbl.tblPr.append(_node(_alternate("<w:bidiVisual/>", fallback="")))
+    elif where == "exception":
+        layout = _alternate('<w:tblLayout w:type="fixed"/>', fallback="")
+        table.rows[1]._tr.insert(0, _node(f"<w:tblPrEx>{layout}</w:tblPrEx>"))
+
+    doc, (result, keep) = _check_document(tmp_path, source, _GN, _KEEP)
+    assert keep.status is CheckStatus.CONFIGURED
+    assert not any(block.text_gaps for block in doc.blocks)
+    if where == "plain":
+        assert doc.coverage is Coverage.COMPLETE
+        assert result.comparison_state is ComparisonState.SAME
+    else:
+        _assert_unlinked(result)
+        assert result.evidence[1].block_id == "t1r1c1:table-cell:p0"
+        assert doc.coverage is Coverage.LIMITED
+        assert doc.limited_table_indices == {1}
+        assert doc.warnings == ("alternate-content-excluded",)
 
 
 @pytest.mark.parametrize(
