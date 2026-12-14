@@ -72,6 +72,14 @@ _BLOCK_WARNINGS = {
 #: supported extraction scope; each maps to one stable LIMITED warning token.
 _STRUCTURE_WARNINGS: tuple[tuple[str, str], ...] = (
     (_ALTERNATE, _BLOCK_WARNINGS[_ALTERNATE]),
+    (qn("w:ruby"), "ruby-content-excluded"),
+    (qn("w:pgNum"), "generated-text-excluded"),
+    (qn("w:dayLong"), "generated-text-excluded"),
+    (qn("w:dayShort"), "generated-text-excluded"),
+    (qn("w:monthLong"), "generated-text-excluded"),
+    (qn("w:monthShort"), "generated-text-excluded"),
+    (qn("w:yearLong"), "generated-text-excluded"),
+    (qn("w:yearShort"), "generated-text-excluded"),
     (qn("w:sym"), "symbol-excluded"),
     (qn("w:drawing"), "drawing-content-excluded"),
     (qn("w:pict"), "drawing-content-excluded"),

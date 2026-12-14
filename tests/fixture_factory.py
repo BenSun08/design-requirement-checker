@@ -709,6 +709,14 @@ def build_inline_omission(
                 '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>X</m:t></m:r></m:oMath>'
             )
         )
+    elif kind == "ruby":
+        parent.append(
+            _raw(
+                f"<w:r {NSDECL}><w:ruby><w:rubyPr/>"
+                "<w:rt><w:r><w:t>Reading</w:t></w:r></w:rt>"
+                "<w:rubyBase><w:r><w:t>X</w:t></w:r></w:rubyBase></w:ruby></w:r>"
+            )
+        )
     elif kind in ("markers", "field"):
         for marker in ("begin", "separate", "end"):
             parent.append(_raw(f'<w:r {NSDECL}><w:fldChar w:fldCharType="{marker}"/></w:r>'))
