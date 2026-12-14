@@ -240,6 +240,9 @@ No fuzzy or semantic matching in v0.1.
 Supported: main-body paragraphs and table/cell paragraphs (including
 nested/merged tables with ancestor coordinates), hyperlink-contained runs,
 effective strike resolved through the full style chain.
+Directional wrappers (`w:dir` and `w:bdo`) preserve runs in logical source
+order, including runs inside a single hyperlink. They do not reset
+hyperlink nesting or remove boundaries around unsupported content.
 
 Excluded and surfaced as `Coverage.LIMITED` when detected: tracked
 revisions, text boxes, content controls, field codes, footnote/endnote
@@ -247,7 +250,10 @@ references, smart tags, custom XML wrappers (`w:customXml`), Word symbols,
 drawings, pictures, Office math, ruby annotations and their base text,
 legacy page-number and date placeholders,
 embedded objects (`w:object`), `altChunk`, nested/invalid hyperlink structures,
-header/footer content. Malformed, protected or unreadable files fail
+subdocument anchors (`w:subDoc`) and header/footer content. The checker
+does not open referenced subdocuments. Office conflict insertions and
+deletions are excluded as tracked revisions. Neither side is accepted.
+Malformed, protected or unreadable files fail
 explicitly with categorized errors — never a fabricated all-missing report.
 Within a supported paragraph or hyperlink, an inline `mc:AlternateContent`
 wrapper between runs or inside a run creates one omission at its position.
