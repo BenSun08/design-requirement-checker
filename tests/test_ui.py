@@ -1016,24 +1016,36 @@ class TestDeferredClose:
         # Clean up the finished thread's bookkeeping as if its handler ran.
         window._on_thread_finished(t_done)
 
-        t_alive = QThread()
-        t_alive.start()
+        quitting = threading.Event()
+        release = threading.Event()
+
+        class RetiringThread(QThread):
+            def run(self):
+                super().run()
+                quitting.set()
+                release.wait()
+
+        t_alive = RetiringThread()
         t_alive.finished.connect(lambda th=t_alive: window._on_thread_finished(th))
         window._active_threads = [t_alive]
-        window._close_requested = True
-
-        # closeEvent should ignore because t_alive is still running.
-        window.close()
-        assert window.isVisible()
-        assert t_alive.isRunning()
-
-        # Now t_alive finishes; its finished signal fires _on_thread_finished.
-        t_alive.quit()
-        assert t_alive.wait(2000)
+        t_alive.start()
+        try:
+            # closeEvent requests quit. Hold the thread between event-loop
+            # exit and finished so the ownership assertions cannot race exit.
+            window.close()
+            assert quitting.wait(2)
+            assert window._close_requested and window.isVisible()
+            assert t_alive.isRunning()
+            assert window._active_threads == [t_alive]
+        finally:
+            release.set()
+            t_alive.quit()
+            assert t_alive.wait(2000)
         qapp.processEvents()
         # With no threads left and close_requested, the deferred retry should
         # accept and the window disappears.
         assert _process_until(qapp, lambda: not window.isVisible(), timeout_ms=2000)
+        assert not window._active_threads
 
     def test_final_cleanup_removes_thread_from_all_ownership_structures(
         self, qapp, tmp_path, monkeypatch
