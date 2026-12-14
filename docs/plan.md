@@ -307,6 +307,10 @@ Revision `body-omission-v13` records excluded body positions as counts of
 preceding extracted blocks. The owner approved withholding a GN table
 association across an intervening excluded body block. This preserves
 source indices without inserting artificial evidence or guessing a heading.
+Revision `gn-prefix-omission-v14` extends that decision to retained body
+paragraphs before the table. The first gap must interrupt a possible
+[GN heading prefix](spec.md#6-matching-semantics). The search still reports
+independent identity and description hits in their original blocks.
 
 Rule revision `active-description-v5` merged in PR #23. It covers
 exact inline replacements and complete, consistent live descriptions

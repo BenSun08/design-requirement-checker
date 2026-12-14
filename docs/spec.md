@@ -182,6 +182,14 @@ An excluded body block between the matched heading and its table can hide
 another section. Require manual review (`uncertain-function-table`), retain
 independent identity and description hits, and skip the table association.
 A gap before the heading or after the table alone does not break that link.
+The same review rule applies to an intervening body paragraph with an
+inline omission if the text before its **first** gap could start a GN heading.
+After N1–N3 and removal of leading spaces, that text must be empty, `G`,
+`GN`, or `GN` followed by ASCII digits and optional spaces. This includes
+a wholly omitted heading, a hidden prefix with a visible title, a hidden
+number and an omitted colon. Do not inspect the omitted text. An omission
+after ordinary prose cannot start a heading. Layout markers without a text
+gap do not interrupt the link. The next visible heading starts its own scope.
 The review pane opens on a linked description when available, preserves
 line breaks in the expected and actual descriptions, and shows the
 coordinates and strike formatting of the original paragraphs.

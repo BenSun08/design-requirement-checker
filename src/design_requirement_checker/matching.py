@@ -50,6 +50,9 @@ _PUNCT_MAP = {
 _BOUNDARY_CHARS = frozenset(";.!? ,、。")
 _SENTENCE_END_CHARS = frozenset(".!?。")
 _GN_HEADING = re.compile(r"^ *GN[0-9]+ *:")
+# A first omission can supply the rest of a GN heading only after one of
+# these prefixes. Later gaps cannot undo ordinary prose before the first.
+_GN_PREFIX = re.compile(r" *(?:G|GN|GN[0-9]+ *)?")
 _TABLE_LOCATOR = "function-table-locator"
 _INACTIVE_HEADING = "inactive-function-table-heading"
 _LEADING_PROHIBITION = "leading-prohibition"
@@ -573,6 +576,10 @@ def _description_cells(
     for index in range(start, end):
         block = blocks[index]
         location = block.location
+        if not headers and location.part == "body" and block.text_gaps:
+            prefix = normalize(block.text[: block.text_gaps[0]]).text
+            if _GN_PREFIX.fullmatch(prefix):
+                return [], True
         cell = location.cell
         if (
             cell is not None

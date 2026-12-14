@@ -866,3 +866,28 @@ def build_gn_body_gap(path: Path, position: str, wrapper: str) -> Path:
         doc.tables[0]._tbl.addnext(hidden)
     doc.save(path)
     return path
+
+
+def add_interrupted_paragraph(doc, left: str, omitted: str, right: str, wrapper: str):
+    """Keep a real body paragraph, wrapping just its middle run in unsupported OOXML."""
+    paragraph = doc.add_paragraph(left)
+    run = f"<w:r><w:t>{omitted}</w:t></w:r>"
+    if wrapper == "sdt":
+        xml = f"<w:sdt {NSDECL}><w:sdtContent>{run}</w:sdtContent></w:sdt>"
+    elif wrapper == "customXml":
+        xml = f'<w:customXml {NSDECL} w:element="section">{run}</w:customXml>'
+    elif wrapper == "alternate":
+        xml = (
+            f"<mc:AlternateContent {NSDECL} "
+            'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+            'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">'
+            f'<mc:Choice Requires="w14">{run}</mc:Choice>'
+            f"<mc:Fallback>{run}</mc:Fallback></mc:AlternateContent>"
+        )
+    elif wrapper == "ins":
+        xml = f'<w:ins {NSDECL} w:id="3" w:author="test">{run}</w:ins>'
+    else:
+        raise ValueError(wrapper)
+    paragraph._p.append(_raw(xml))
+    paragraph.add_run(right)
+    return paragraph
