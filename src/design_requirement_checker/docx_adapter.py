@@ -122,6 +122,7 @@ _INLINE_EXCLUSIONS = {
     *(tag for tag, _ in _STRUCTURE_WARNINGS),
 }
 _REVISION_PROPERTIES = {
+    qn("w:numberingChange"),
     qn("w:rPrChange"),
     qn("w:pPrChange"),
     qn("w:sectPrChange"),
@@ -488,7 +489,7 @@ def _block_id(
 
 def _detect_paragraph_exclusions(p_el: Any, warnings: list[str]) -> None:
     """Warn about paragraph content that stays outside the supported scope."""
-    if next(p_el.iter(*_REVISION_TAGS, qn("w:rPrChange"), qn("w:pPrChange")), None) is not None:
+    if next(p_el.iter(*_REVISION_TAGS, *_REVISION_PROPERTIES), None) is not None:
         warnings.append("tracked-revisions-unsupported")
     if p_el.findall(f".//{qn('w:txbxContent')}"):
         warnings.append("textbox-content-excluded")

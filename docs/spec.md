@@ -342,7 +342,8 @@ before its delimiter cannot establish a description comparison. Trailing
 layout whitespace alone does not close a sentence before an omission. Table
 coordinates retain excluded revision positions when numbering subsequent
 rows. Tracked run, paragraph, section and table property changes also
-produce a coverage warning. Table grid and table property exception
+produce a coverage warning. This includes previous numbering stored in
+`w:numberingChange`, which adds no text gap. Table grid and table property exception
 revisions limit the containing top-level table. Extraction reads the
 current properties and keeps prior property snapshots outside the checked
 scope. Header and footer variants

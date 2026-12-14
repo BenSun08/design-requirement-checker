@@ -234,3 +234,44 @@ def test_prior_grid_or_property_snapshot_is_not_current(tmp_path, change):
     else:
         assert document.limited_table_indices == {0}
         _uncertain(alarm)
+
+
+@pytest.mark.parametrize("location", ["body", "description", "continuation", *PARTS])
+@pytest.mark.parametrize("revised", [True, False])
+def test_numbering_revision_is_metadata_not_a_text_gap(tmp_path, location, revised):
+    region = location if location in PARTS else "continuation"
+    path = fixtures.build_skipped_part(tmp_path / "numbered.docx", region, "empty")
+    doc = Word(path)
+    if location == "body":
+        paragraph = doc.paragraphs[0]._p
+    elif location == "description":
+        paragraph = doc.tables[0].cell(1, 1).paragraphs[0]._p
+    elif location == "continuation":
+        paragraph = doc.tables[0].rows[2]._tr.tc_lst[0].find(qn("w:p"))
+    else:
+        paragraph = getattr(doc.sections[0], location).paragraphs[0]._p
+    previous = '<w:numberingChange w:id="6" w:author="A" w:original="%1:1:0:."/>'
+    paragraph.get_or_add_pPr().append(
+        parse_xml(
+            f'<w:numPr {fixtures.NSDECL}><w:ilvl w:val="0"/><w:numId w:val="1"/>'
+            f"{previous if revised else ''}</w:numPr>"
+        )
+    )
+    doc.save(path)
+    document, alarm = _review(path)
+    assert document.coverage is (Coverage.LIMITED if revised else Coverage.COMPLETE)
+    assert not document.body_gaps and all(not b.text_gaps for b in document.blocks)
+    if revised:
+        if location in PARTS:
+            assert document.warnings == (f"{location.split('_')[-1]}-content-not-checked",)
+        else:
+            assert "tracked-revisions-unsupported" in document.warnings
+        if location == "continuation":
+            assert "merged-cell-continuation-content-excluded" in document.warnings
+    if revised and location in ("description", "continuation"):
+        assert document.limited_table_indices == {0}
+        _uncertain(alarm)
+    else:
+        assert not document.limited_table_indices
+        assert alarm.status is CheckStatus.CONFIGURED
+        assert alarm.comparison_state is ComparisonState.SAME
