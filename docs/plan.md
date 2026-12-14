@@ -20,7 +20,8 @@ The [v0.1 browser mock](../prototype/index.html) and
 [multi-market prototype](../prototype/multi-market/index.html) preserve the
 historical interactions. Qt is the desktop runtime. The
 [whole-repository review matrix](tasks.md#whole-repository-review-remediation)
-tracks the local candidate. Task 6 historical measurement and Task 7
+records the fixes merged in [PR #29](https://github.com/BenSun08/design-requirement-checker/pull/29)
+at `2b91ac4`. Task 6 historical measurement and Task 7
 deployment remain deferred.
 
 ## 2. Technical stack
@@ -179,7 +180,7 @@ whole-repository review matrix records the current candidate separately.
 The owner smoke check recorded no OS version, admin status, network state,
 endpoint-policy state or Python presence, and none may be inferred from it.
 
-**Prototype visual fidelity follow-up (2026-11-03, branch review pending).**
+**Prototype visual fidelity follow-up (2026-11-03, merged in PR #15).**
 The existing Qt architecture is retained. Scoped container styles remove
 unintended child borders, logical layout constraints restore prototype
 proportions, and explicit native-font point sizes remove platform-default
@@ -196,7 +197,7 @@ used the committed HTML/CSS/JavaScript and Qt captures. Windows rendered
 inspection, Windows 100%/125% DPI and Chinese IME operation remain **NOT RUN**.
 Branch CI is a separate required gate; local checks do not establish it.
 
-**Windows pytest regression follow-up (2026-11-03; review pending).**
+**Windows pytest regression follow-up (2026-11-03; merged in PR #16).**
 Pre-fix Windows/Python 3.13 probes independently reproduced the first-launch
 assertion with a populated synthetic baseline, a standalone workflow exit
 `0xC0000409`, and an access violation during import-thread retirement before
@@ -223,7 +224,7 @@ CI is reported separately in the PR. The temporary diagnostic workflow was
 removed after collecting evidence. Windows rendered GUI and formal deployment
 validation remain **NOT RUN**.
 
-**Repository study pack (2026-11-04; branch review pending).**
+**Repository study pack (2026-11-04; merged in PR #18).**
 Local Python 3.13 build and ZIP CRC checks **PASS**; relative-link/anchor and
 external-resource checks **PASS**. Extracted files passed headless Chrome
 checks at 1440 px and 390 px with networking and page JavaScript disabled,
@@ -643,8 +644,8 @@ Power-loss verification is **NOT RUN**.
 ## 9. Release strategy
 
 The v0.1 internal demo closeout had no tag. The existing v1.0.0 GitHub
-Release and source tag are historical release records. This remediation
-branch is the first local v2.0.0 release candidate. Market-scoped storage,
+Release and source tag are historical release records. Main includes the first
+v2.0.0 release candidate from PR #29. Market-scoped storage,
 explicit legacy assignment and single-baseline rollback define the v2
 upgrade boundary. The Git tag identifies source for a
 release, and `pyproject.toml` supplies the Python distribution version

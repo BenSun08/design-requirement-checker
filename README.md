@@ -10,8 +10,8 @@ engineering review.
 The v0.1 internal demo milestone closed on 2026-09-23. The
 [v1.0.0 First Stable Release](https://github.com/BenSun08/design-requirement-checker/releases/tag/v1.0.0)
 preserves the single-baseline desktop release. Current source implements
-market-scoped checklists and market administration. This branch is the
-local v2.0.0 release candidate for review (Python package `2.0.0rc1`).
+market-scoped checklists and market administration. [PR #29](https://github.com/BenSun08/design-requirement-checker/pull/29)
+merged the v2 candidate (Python package `2.0.0rc1`) into main.
 
 Historical accuracy measurement (Task 6) and clean-machine, standard-user,
 offline Windows deployment (Task 7) remain deferred. See the
@@ -188,8 +188,10 @@ historical browser interactions and use sample data.
 - No fuzzy, semantic or LLM matching (deterministic rules only, by design).
 - Whole-cell joining is limited to the paragraphs of one reliably associated
   GN description cell. Other source spans remain inside their paragraph.
-- Unsupported Word structures produce LIMITED coverage and leave only the
-  supported scope available for checking.
+- The checker skips inline custom XML, embedded objects and Word
+  compatibility alternatives. It marks coverage LIMITED and keeps matches
+  on opposite sides separate. Review the skipped content in Word, even
+  when one alternative contains ordinary text.
 - No automatic engineering approval — a human reviewer decides.
 
 Full list in [docs/spec.md §13](docs/spec.md); backlog in

@@ -35,7 +35,7 @@ AUTHORIZED  requires explicit owner authorization before starting
 
 Detailed subtask history and commit SHAs live in Git, not here.
 
-## Prototype visual fidelity follow-up (implemented on branch; review pending)
+## Prototype visual fidelity follow-up (merged in PR #15)
 
 UI.1–UI.5 refine proportions, typography, import/review/management layout and
 structural layout tests. This is presentation polish over the existing
@@ -43,7 +43,7 @@ prototype-parity implementation. Matching, extraction, persistence and
 worker lifecycle are unchanged. Windows screenshot inspection at 100% and
 125% remains NOT RUN; see [plan.md §6](plan.md) for evidence boundaries.
 
-## Windows pytest regression follow-up (implemented on branch; review pending)
+## Windows pytest regression follow-up (merged in PR #16)
 
 First-launch startup tests use temporary baseline storage and visible-action
 assertions. A reproduced worker-retirement ownership gap is fixed for import
@@ -53,7 +53,7 @@ Windows repetition evidence are recorded in [plan.md §6](plan.md); final
 branch CI is reported in the PR. This maintenance slice does not start Task 6
 or Task 7.
 
-## Offline repository study pack (implemented on branch; review pending)
+## Offline repository study pack (merged in PR #18)
 
 Owner-authorized developer tooling: manual Actions build, focused static
 graphs, source-grounded guides, offline source references, learning exercises,
@@ -104,6 +104,39 @@ not start them without explicit owner authorization.
 [ ] long-description layout validation at target window sizes
 [ ] target-desktop screenshots inspection
 ```
+
+## DOCX inline omissions
+
+- [x] Prevent false identity and description matches across inline
+  `w:customXml`. On `2b91ac4`, runs `AL` and `ARM` separated by a wrapper
+  containing `OTHER` incorrectly matched `ALARM` as CONFIGURED.
+- [x] Report LIMITED for an excluded `w:object` while keeping its existing
+  matching boundary. A bare object previously left coverage COMPLETE.
+
+The adapter now uses the same structure list for warning detection and
+inline boundaries. Seven of eight synthetic regression cases failed before
+the repair. All eight passed afterward, including the existing object
+boundary behavior. The cases cover body paragraphs, hyperlinks, table
+cells, source bytes, offsets and intact descriptions on both sides of a
+truncated requirement. The application, adapter and matching suites passed
+335 tests locally. These fixtures exercise the markup, not the contents of
+embedded files.
+
+### PR #30 compatibility wrappers (R1–R3)
+
+- [x] Treat inline `mc:AlternateContent` as one omission. Preserve the
+  warning for the wrapper and any detected custom XML or embedded object.
+- [x] Cover wrappers between runs and inside a run, including hyperlinks
+  and table cells. Keep the eight direct-element cases unchanged.
+- [x] Document the exclusion of both alternatives, including plain text.
+
+On `2d2dad5`, 11 of 14 new synthetic cases failed. Nine joined `AL` and
+`ARM` across alternatives containing custom XML, an object or plain text.
+Two classified an interrupted description as SAME. Three direct same-run
+object controls passed. After repair, all 22 omission cases passed locally.
+The split identity produced MISSING with no evidence and a gap at offset 2.
+The interrupted description ended at offset 10 and was NOT_COMPARED.
+The intact occurrences on both sides remained SAME.
 
 ## Matching follow-up
 
@@ -544,6 +577,27 @@ A task is done when:
    commit messages or green CI;
 5. documentation matches observed behavior — no unverified PASS claims;
 6. the branch/PR is **not** auto-merged; merge requires its own authorization.
+
+## Post-merge review of PR #29
+
+[PR #29](https://github.com/BenSun08/design-requirement-checker/pull/29)
+merged at `2b91ac4` on main. [Post-merge source CI](https://github.com/BenSun08/design-requirement-checker/actions/runs/49282567365)
+passed on macOS and Windows with Python 3.13. The earlier candidate results
+below describe their original revisions. Packaging and deployment remain
+separate gates.
+
+Commit `9f8cc7c` repaired the two direct-element cases. The subsequent
+PR #30 review exposed a separate gap for compatibility wrappers.
+See [DOCX inline omissions](#docx-inline-omissions) for the regression results.
+
+### Worker retirement review (deferred)
+
+- [ ] **Unverified UI latency risk.** In `MainWindow._on_thread_finished`,
+  the GUI calls `thread.wait()` without a timeout after `finished`. The
+  join protects thread ownership, but the code provides no bound for the
+  remaining teardown time. No freeze was reproduced. Exercise delayed
+  teardown with a controlled event and check GUI responsiveness, ownership
+  through actual exit and deferred close before changing this safeguard.
 
 ## Whole-repository review remediation
 
