@@ -36,12 +36,13 @@ def _alternate(choice, fallback=None, *, second=None):
     )
 
 
-def _verify(doc, path):
+def _verify(doc, path, *, expected=""):
     doc.save(path)
     original = path.read_bytes()
     document = import_document(path)
     assert isinstance(document, Document)
-    (result,) = verify_document(document, (CheckItem("a", "A", "AlarmName", "ALARM"),)).results
+    item = CheckItem("a", "A", "AlarmName", "ALARM", expected_description=expected)
+    (result,) = verify_document(document, (item,)).results
     assert path.read_bytes() == original
     return document, result
 
@@ -483,3 +484,53 @@ def test_missing_default_in_one_branch_keeps_the_earlier_candidate(tmp_path, fal
     assert document.coverage is Coverage.LIMITED
     assert document.blocks[0].runs[0].effective_strike is None
     assert result.resolution is Resolution.UNRESOLVED
+
+
+@pytest.mark.parametrize(
+    "note", ["", "<!-- note -->", "<?note value?>"], ids=["plain", "xml", "pi"]
+)
+def test_xml_metadata_in_run_properties_keeps_adjacent_evidence(tmp_path, note):
+    doc = Docx()
+    paragraph = doc.add_paragraph("AL")
+    run = paragraph.add_run("ARM")
+    choice = f"{note}<w:rPr><w:b/></w:rPr>"
+    run._r.insert(0, parse_xml(_alternate(choice, "<w:rPr><w:i/></w:rPr>")))
+    document, result = _verify(doc, tmp_path / "run-metadata.docx")
+    assert not document.blocks[0].text_gaps
+    assert document.coverage is Coverage.LIMITED
+    assert result.status is CheckStatus.CONFIGURED
+    (match,) = result.evidence
+    assert match.matched_span == (0, 5)
+
+
+@pytest.mark.parametrize(
+    "note", ["", "<!-- note -->", "<?note value?>"], ids=["plain", "xml", "pi"]
+)
+def test_xml_metadata_in_paragraph_properties_preserves_gn_association(tmp_path, note):
+    doc = Docx()
+    doc.add_paragraph("GN36：ALARM")
+    paragraph = doc.add_paragraph("Notes")
+    fallback = _alternate("<w:pPr/>", f"<w:pPr><w:keepNext/></w:pPr>{note}")
+    paragraph._p.insert(0, parse_xml(_alternate("<w:pPr/>", fallback)))
+    table = doc.add_table(rows=2, cols=1)
+    table.cell(0, 0).text = "功能描述"
+    table.cell(1, 0).text = "Delay2s"
+    document, result = _verify(doc, tmp_path / "paragraph-metadata.docx", expected="Delay2s")
+    assert not document.blocks[1].text_gaps
+    assert document.coverage is Coverage.LIMITED
+    assert not document.limited_table_indices
+    assert result.status is CheckStatus.CONFIGURED
+    assert result.comparison_state is ComparisonState.SAME
+
+
+def test_xml_metadata_does_not_hide_real_alternate_content(tmp_path):
+    doc = Docx()
+    run = doc.add_paragraph("AL").runs[0]
+    choice = "<!-- note --><w:rPr/><w:t>X</w:t>"
+    run._r.append(parse_xml(_alternate(choice, "<?note value?><w:rPr/>")))
+    run.add_text("ARM")
+    document, result = _verify(doc, tmp_path / "mixed-content.docx")
+    assert document.blocks[0].text_gaps == (2,)
+    assert document.coverage is Coverage.LIMITED
+    assert result.status is CheckStatus.MISSING
+    assert not result.evidence

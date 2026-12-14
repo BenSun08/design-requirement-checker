@@ -170,6 +170,8 @@ def _alternate_members(alternate: Any) -> Iterator[Any]:
     """Inspect the same markup level across branches, including nested alternatives."""
     for branch in alternate.iterchildren(_MC + "Choice", _MC + "Fallback"):
         for child in branch:
+            if child.tag in (etree.Comment, etree.ProcessingInstruction):
+                continue  # XML metadata contributes no Word content.
             if child.tag == _ALTERNATE:
                 yield from _alternate_members(child)
             else:
