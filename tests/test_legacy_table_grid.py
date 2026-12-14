@@ -592,6 +592,34 @@ def test_short_fallback_does_not_establish_a_bound_for_later_rows(tmp_path):
     assert "ambiguous-alternate-grid" in doc.warnings
 
 
+@pytest.mark.parametrize("case", ["empty", "absent", "wrapped", "short", "no-rows"])
+def test_excluded_row_may_expand_the_grid_even_with_zero_fallback_rows(tmp_path, case):
+    source = WordDocument()
+    table = source.add_table(rows=0, cols=3)
+    wide = _cell("ALARM", '<w:gridSpan w:val="6"/>')
+    choice = f"<w:tr>{wide}</w:tr>"
+    short = f"<w:tr>{_cell('ALARM')}</w:tr>"
+    if case == "absent":
+        markup = _alternate(choice, choice + short)
+    elif case == "no-rows":
+        markup = _alternate("", fallback="")
+    else:
+        markup = _alternate(choice, fallback=short if case == "short" else "")
+    if case == "wrapped":
+        markup = f"<w:customXml>{markup}</w:customXml>"
+    table._tbl.append(_node(markup))
+    offset = '<w:trPr><w:gridBefore w:val="5"/></w:trPr>'
+    table._tbl.append(_node(f"<w:tr>{offset}{_cell('KEEP')}</w:tr>"))
+    doc, (alarm, keep) = _check_document(tmp_path, source, _ALARM, _KEEP)
+    assert doc.coverage is Coverage.LIMITED and doc.limited_table_indices == {0}
+    assert alarm.status is CheckStatus.MISSING and not alarm.evidence
+    assert keep.evidence[0].location.cell == TableCellCoordinates(
+        0, 1 if case == "short" else 0, 0 if case == "no-rows" else 5
+    )
+    assert ("invalid-table-grid" in doc.warnings) is (case == "no-rows")
+    assert ("ambiguous-alternate-grid" in doc.warnings) is (case in ("empty", "absent", "wrapped"))
+
+
 @pytest.mark.parametrize("case", ["equal", "absent", "empty", "alternate-grid", "fallback"])
 def test_grid_before_needs_a_known_smaller_bound(tmp_path, case):
     source = WordDocument()

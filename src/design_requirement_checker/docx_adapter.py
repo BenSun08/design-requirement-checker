@@ -825,9 +825,12 @@ def _collect_table(
     vertical: set[tuple[int, int]] = set()
     for tbl_child in table._tbl:
         if tbl_child.tag in _BLOCK_WARNINGS:
+            warning_count = len(warnings)
             skipped = _excluded_units(tbl_child, qn("w:tr"), warnings)
-            if skipped:
+            # Even a zero-row fallback can hide a branch that expands the grid.
+            if skipped or "ambiguous-alternate-grid" in warnings[warning_count:]:
                 grid_bound = None
+            if skipped:
                 vertical.clear()
                 row_index += len(skipped)
             continue

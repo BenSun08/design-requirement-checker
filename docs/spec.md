@@ -315,7 +315,7 @@ Alternatives in the table grid, properties or row property exceptions
 also limit that table without creating text gaps. A direct `gridBefore`
 larger than a known grid width is ignored and reported. Do not infer a
 bound from a missing, ambiguous or potentially expanded grid. A span
-can extend the grid.
+can extend the grid even in a branch whose fallback contains no rows.
 
 Emit a merged cell once at its master. Sum the widths of a legacy
 `w:hMerge` restart and its consecutive continuations, including implicit
