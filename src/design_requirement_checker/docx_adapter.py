@@ -785,6 +785,11 @@ def _row_masters(
     return column, masters
 
 
+def _uncertain_grid_width(warnings: list[str]) -> bool:
+    """Formatting and omitted content do not by themselves change the grid."""
+    return "ambiguous-alternate-grid" in warnings or "invalid-table-grid" in warnings
+
+
 def _collect_table(
     table: Table,
     ancestor_path: tuple[TableCellCoordinates, ...],
@@ -828,7 +833,7 @@ def _collect_table(
             warning_count = len(warnings)
             skipped = _excluded_units(tbl_child, qn("w:tr"), warnings)
             # Even a zero-row fallback can hide a branch that expands the grid.
-            if skipped or "ambiguous-alternate-grid" in warnings[warning_count:]:
+            if skipped or _uncertain_grid_width(warnings[warning_count:]):
                 grid_bound = None
             if skipped:
                 vertical.clear()
@@ -838,18 +843,25 @@ def _collect_table(
             continue
         warning_count = len(warnings)
         row = _grid_properties(tbl_child, warnings)
-        if len(warnings) != warning_count:
+        if row.revised or _uncertain_grid_width(warnings[warning_count:]):
             grid_bound = None
-        if grid_bound is not None and row.extent > grid_bound:
+        if (
+            grid_bound is not None
+            and row.extent > grid_bound
+            and tbl_child.find(f"{qn('w:trPr')}/{qn('w:gridBefore')}") is not None
+        ):
             warnings.append("invalid-table-grid")
             row.extent = 0
         if row.revised:
             vertical.clear()
             row_index += 1
             continue
+        warning_count = len(warnings)
         width, masters = _row_masters(tbl_child, row.extent, vertical, warnings)
         # A short fallback may conceal a wider branch in an earlier row.
-        if grid_bound is not None and (width > grid_bound or len(warnings) != warning_count):
+        if grid_bound is not None and (
+            width > grid_bound or _uncertain_grid_width(warnings[warning_count:])
+        ):
             grid_bound = None
         for tc, column_cursor, grid_span in masters:
             cell = TableCellCoordinates(

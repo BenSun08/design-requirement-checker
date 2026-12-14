@@ -644,3 +644,31 @@ def test_grid_before_needs_a_known_smaller_bound(tmp_path, case):
         assert doc.limited_table_indices == {0}
     else:
         assert doc.coverage is Coverage.COMPLETE
+
+
+@pytest.mark.parametrize("location", ["row", "cell", "same-row", "content", "equal-span"])
+def test_layout_metadata_does_not_expand_a_known_grid(tmp_path, location):
+    layout = _alternate("<w:cantSplit/>", fallback="<w:cantSplit/>")
+    shading = _alternate('<w:shd w:fill="FF0000"/>', fallback="")
+    same = _alternate(_SPAN, fallback=_SPAN)
+    row_props = f"<w:trPr>{layout}</w:trPr>" if location == "row" else ""
+    cell_props = {"cell": shading, "equal-span": same}.get(location, "")
+    previous = row_props + _cell("ID", cell_props)
+    if location == "content":
+        previous += _cell("Notes") + _alternate(_cell("ALARM"), fallback=_cell("Other"))
+    current = layout if location == "same-row" else ""
+    offset = f'<w:trPr><w:gridBefore w:val="5"/>{current}</w:trPr>'
+    doc, (keep, alarm) = _check(tmp_path, [previous, offset + _cell("KEEP")], _KEEP, _ALARM, cols=3)
+    assert keep.evidence[0].location.cell == TableCellCoordinates(0, 1, 0)
+    assert doc.limited_table_indices == {0}
+    assert "alternate-content-excluded" in doc.warnings
+    assert "invalid-table-grid" in doc.warnings
+    assert alarm.status is CheckStatus.MISSING and not alarm.evidence
+
+
+def test_ignored_offset_does_not_expand_the_grid_for_the_next_row(tmp_path):
+    offset = '<w:trPr><w:gridBefore w:val="5"/></w:trPr>'
+    doc, (keep,) = _check(tmp_path, [offset + _cell("ID"), offset + _cell("KEEP")], _KEEP, cols=3)
+    assert doc.blocks[0].location.cell == TableCellCoordinates(0, 0, 0)
+    assert keep.evidence[0].location.cell == TableCellCoordinates(0, 1, 0)
+    assert doc.warnings == ("invalid-table-grid",)
