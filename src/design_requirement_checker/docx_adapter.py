@@ -63,6 +63,11 @@ _REVISION_TAGS = (qn("w:ins"), qn("w:del"), qn("w:moveFrom"), qn("w:moveTo"))
 #: Paragraph-level structures that can hide visible text but stay outside the
 #: supported extraction scope; each maps to one stable LIMITED warning token.
 _STRUCTURE_WARNINGS: tuple[tuple[str, str], ...] = (
+    # Omit the entire inline wrapper without selecting or combining its branches.
+    (
+        "{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent",
+        "alternate-content-excluded",
+    ),
     (qn("w:instrText"), "field-code-content-excluded"),
     (qn("w:fldSimple"), "field-code-content-excluded"),
     (qn("w:footnoteReference"), "footnote-or-endnote-content-excluded"),

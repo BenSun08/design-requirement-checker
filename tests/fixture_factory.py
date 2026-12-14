@@ -702,3 +702,52 @@ def build_inline_omission(
     parent.append(paragraph.add_run(after)._r)
     doc.save(path)
     return path
+
+
+def build_compatibility_gap(
+    path: Path,
+    kind: Literal["customXml", "object", "text", "direct-object"],
+    location: Literal["body", "hyperlink", "cell"],
+    before: str,
+    after: str,
+) -> Path:
+    """Patch compatibility markup between runs or inside one run (objects)."""
+    doc = Document()
+    paragraph = (
+        doc.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+        if location == "cell"
+        else doc.add_paragraph()
+    )
+
+    def branch(label: str) -> str:
+        if kind == "object":
+            return "<w:object/>"
+        run = f"<w:r><w:t>{label}</w:t></w:r>"
+        if kind == "customXml":
+            return f'<w:customXml w:element="test">{run}</w:customXml>'
+        return run
+
+    gap = (
+        _raw(f"<w:object {NSDECL}/>")
+        if kind == "direct-object"
+        else _raw(
+            f"<mc:AlternateContent {NSDECL} "
+            'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+            'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">'
+            f'<mc:Choice Requires="w14">{branch("CHOICE")}</mc:Choice>'
+            f"<mc:Fallback>{branch('FALLBACK')}</mc:Fallback></mc:AlternateContent>"
+        )
+    )
+    first = paragraph.add_run(before)
+    if kind in ("object", "direct-object"):
+        first._r.append(gap)
+        first.add_text(after)
+    else:
+        paragraph._p.append(gap)
+        paragraph.add_run(after)
+    if location == "hyperlink":
+        link = _raw(f'<w:hyperlink {NSDECL} w:anchor="target"/>')
+        link.extend(list(paragraph._p))
+        paragraph._p.append(link)
+    doc.save(path)
+    return path

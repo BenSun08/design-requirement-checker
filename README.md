@@ -188,9 +188,10 @@ historical browser interactions and use sample data.
 - No fuzzy, semantic or LLM matching (deterministic rules only, by design).
 - Whole-cell joining is limited to the paragraphs of one reliably associated
   GN description cell. Other source spans remain inside their paragraph.
-- Inline custom XML and embedded objects are excluded from checking.
-  They trigger LIMITED coverage and interrupt matching. Review their
-  contents in the original Word document.
+- The checker skips inline custom XML, embedded objects and Word
+  compatibility alternatives. It marks coverage LIMITED and keeps matches
+  on opposite sides separate. Review the skipped content in Word, even
+  when one alternative contains ordinary text.
 - No automatic engineering approval — a human reviewer decides.
 
 Full list in [docs/spec.md §13](docs/spec.md); backlog in

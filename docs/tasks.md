@@ -122,6 +122,22 @@ truncated requirement. The application, adapter and matching suites passed
 335 tests locally. These fixtures exercise the markup, not the contents of
 embedded files.
 
+### PR #30 compatibility wrappers (R1–R3)
+
+- [x] Treat inline `mc:AlternateContent` as one omission. Preserve the
+  warning for the wrapper and any detected custom XML or embedded object.
+- [x] Cover wrappers between runs and inside a run, including hyperlinks
+  and table cells. Keep the eight direct-element cases unchanged.
+- [x] Document the exclusion of both alternatives, including plain text.
+
+On `2d2dad5`, 11 of 14 new synthetic cases failed. Nine joined `AL` and
+`ARM` across alternatives containing custom XML, an object or plain text.
+Two classified an interrupted description as SAME. Three direct same-run
+object controls passed. After repair, all 22 omission cases passed locally.
+The split identity produced MISSING with no evidence and a gap at offset 2.
+The interrupted description ended at offset 10 and was NOT_COMPARED.
+The intact occurrences on both sides remained SAME.
+
 ## Matching follow-up
 
 - [x] Add independent function-name and expected-description hits, with
@@ -570,7 +586,8 @@ passed on macOS and Windows with Python 3.13. The earlier candidate results
 below describe their original revisions. Packaging and deployment remain
 separate gates.
 
-Both DOCX findings from this review were repaired in `9f8cc7c`.
+Commit `9f8cc7c` repaired the two direct-element cases. The subsequent
+PR #30 review exposed a separate gap for compatibility wrappers.
 See [DOCX inline omissions](#docx-inline-omissions) for the regression results.
 
 ### Worker retirement review (deferred)

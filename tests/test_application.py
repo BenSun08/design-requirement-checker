@@ -2993,3 +2993,51 @@ def test_inline_omission_splits_description_but_keeps_both_intact_hits(tmp_path,
         ((7, 9), ComparisonState.NOT_COMPARED),
         ((14, 16), ComparisonState.SAME),
     ]
+
+
+@pytest.mark.parametrize("location", ["body", "hyperlink", "cell"])
+@pytest.mark.parametrize("kind", ["customXml", "object", "text", "direct-object"])
+def test_compatibility_gap_blocks_identity_and_preserves_offsets(tmp_path, location, kind):
+    path = fixtures.build_compatibility_gap(tmp_path / "gap.docx", kind, location, "AL", "ARM")
+    original = path.read_bytes()
+    doc = import_document(path)
+    assert isinstance(doc, Document)
+    (result,) = verify_document(doc, (CheckItem("alarm", "A", "Alert", "ALARM"),)).results
+    assert result.status is CheckStatus.MISSING
+    assert not result.evidence
+    assert doc.coverage is Coverage.LIMITED
+    if kind != "direct-object":
+        assert "alternate-content-excluded" in doc.warnings
+    if kind == "customXml":
+        assert "custom-xml-content-excluded" in doc.warnings
+    if kind in ("object", "direct-object"):
+        assert "embedded-object-excluded" in doc.warnings
+    assert doc.limited_table_indices == ({0} if location == "cell" else set())
+    (block,) = doc.blocks
+    assert block.text == "ALARM"
+    assert block.text_gaps == (2,)
+    assert [(r.text, r.start_offset, r.end_offset) for r in block.runs] == [
+        ("AL", 0, 2),
+        ("ARM", 2, 5),
+    ]
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("kind", ["customXml", "object"])
+def test_compatibility_gap_interrupts_only_the_middle_description(tmp_path, kind):
+    path = fixtures.build_compatibility_gap(
+        tmp_path / "descriptions.docx", kind, "body", "开启高压输出。开启高", "压输出。开启高压输出"
+    )
+    doc = import_document(path)
+    assert isinstance(doc, Document)
+    (result,) = verify_document(doc, (_high_voltage_item(),)).results
+    assert result.status is CheckStatus.CONFIGURED
+    assert [
+        (e.matched_span, e.requirement_span, e.comparison_state)
+        for e in result.evidence
+        if e.match_type is MatchType.EXACT
+    ] == [
+        ((0, 2), (0, 6), ComparisonState.SAME),
+        ((7, 9), (7, 10), ComparisonState.NOT_COMPARED),
+        ((14, 16), (14, 20), ComparisonState.SAME),
+    ]
