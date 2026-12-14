@@ -23,8 +23,13 @@ and the unresolved rate *separately*, with denominators.
 
 from __future__ import annotations
 
+import sys
+from collections import Counter
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Any
+
+from validation.schema import register_document_digest
 
 #: Ground-truth / prediction tokens treated as "presence positive".
 POSITIVE_STATUSES = ("CONFIGURED", "STRUCK_OUT")
@@ -90,20 +95,45 @@ class Metrics:
         return "\n".join(lines)
 
 
-def compute_metrics(results: dict[str, Any]) -> Metrics:
+HISTORICAL_SOURCES = frozenset({"local-only", "sanitized"})
+SYNTHETIC_SOURCES = frozenset({"synthetic"})
+
+
+def cohort_documents(results: dict[str, Any], sources: frozenset[str]) -> list[dict[str, Any]]:
+    return [row for row in results.get("documents", []) if row.get("sanitizationState") in sources]
+
+
+def compute_metrics(results: dict[str, Any], *, cohort: str | None = None) -> Metrics:
     """Compute all Task 6 metrics from harness result data.
 
     Only cases with ``includeInMetrics`` true enter the measurements;
     excluded cases are counted but never graded.
     """
-    cases = [c for c in results.get("cases", []) if c.get("includeInMetrics", True)]
-    excluded = [c for c in results.get("cases", []) if not c.get("includeInMetrics", True)]
+    documents = results.get("documents", [])
+    seen: dict[str, str] = {}
+    for document in documents:
+        digest = document.get("documentSha256")
+        if digest is not None:
+            register_document_digest(seen, document["documentId"], digest)
+    run_cases = results.get("cases", [])
+    cohorts = {"historical": HISTORICAL_SOURCES, "synthetic": SYNTHETIC_SOURCES}
+    if cohort is None and any("sanitizationState" in doc for doc in documents):
+        cohort = "historical" if cohort_documents(results, HISTORICAL_SOURCES) else "synthetic"
+    if cohort is not None:
+        if cohort not in cohorts:
+            raise ValueError(f"unknown evaluation cohort: {cohort}")
+        documents = cohort_documents(results, cohorts[cohort])
+        ids = {doc["documentId"] for doc in documents}
+        run_cases = [case for case in run_cases if case["documentId"] in ids]
+    cases = [c for c in run_cases if c.get("includeInMetrics", True)]
+    excluded = [c for c in run_cases if not c.get("includeInMetrics", True)]
 
     tp = tn = fp = fn = 0
     both_resolved = status_correct = 0
     observed_unresolved = expected_unresolved = 0
     strike_labelled = strike_correct = 0
     comparison_labelled = comparison_correct = 0
+    coverage_labelled = coverage_correct = 0
 
     for case in cases:
         expected = case["expected"]
@@ -147,8 +177,12 @@ def compute_metrics(results: dict[str, Any]) -> Metrics:
             if correct["comparison"]:
                 comparison_correct += 1
 
+        if expected.get("coverage") is not None:
+            coverage_labelled += 1
+            if observed.get("coverage") == expected["coverage"]:
+                coverage_correct += 1
+
     # Per-document coverage.
-    documents = results.get("documents", [])
     doc_count = len(documents)
     limited_docs = sum(1 for d in documents if d.get("coverage") == "LIMITED")
     warned_docs = sum(1 for d in documents if d.get("coverageWarnings"))
@@ -183,53 +217,93 @@ def compute_metrics(results: dict[str, Any]) -> Metrics:
         },
         "strike": {
             "accuracy": _count(strike_correct, strike_labelled).as_dict(),
-            "note": "only cases with an independently labelled expectedStrike",
+            "note": "one labelled document-item aggregate across qualifying locations",
         },
         "comparison": {
             "accuracy": _count(comparison_correct, comparison_labelled).as_dict(),
             "note": "only cases with an independently labelled expectedComparison",
         },
         "coverage": {
+            "labelledAccuracy": _count(coverage_correct, coverage_labelled).as_dict(),
             "limitedDocuments": _count(limited_docs, doc_count).as_dict(),
             "limitedCaseRate": _count(limited_cases, case_count).as_dict(),
             "unsupportedWarningDocumentRate": _count(warned_docs, doc_count).as_dict(),
         },
-        "reviewTime": _review_time(results),
+        "reviewTime": _review_time(results.get("reviewTiming"), documents),
     }
     return Metrics(payload)
 
 
-def _review_time(results: dict[str, Any]) -> dict[str, Any]:
-    """Review-time change is reported ONLY from real measurement data.
+def _duration_median(values: list[int | float]) -> Fraction | None:
+    """Keep the exact midpoint of the recorded numbers until changes are calculated."""
+    if not values:
+        return None
+    values.sort()
+    middle = len(values) // 2
+    if len(values) % 2:
+        return Fraction(values[middle])
+    low, high = values[middle - 1 : middle + 1]
+    return (Fraction(low) + Fraction(high)) / 2
 
-    If no timing study has been recorded in the results, the value is
-    explicitly NOT MEASURED — never inferred from subjective impressions.
-    """
-    timing = results.get("reviewTiming")
-    if not timing:
-        return {
-            "status": "NOT MEASURED",
-            "manualOnlySamples": 0,
-            "toolAssistedSamples": 0,
-            "note": "no real review-timing study has been recorded",
-        }
-    manual = timing.get("manualOnlySeconds", [])
-    assisted = timing.get("toolAssistedSeconds", [])
 
-    def _median(values: list[float]) -> float | None:
-        if not values:
-            return None
-        ordered = sorted(values)
-        mid = len(ordered) // 2
-        if len(ordered) % 2:
-            return float(ordered[mid])
-        return (ordered[mid - 1] + ordered[mid]) / 2
+def _review_time(timing: Any, documents: list[dict[str, Any]]) -> dict[str, Any]:
+    """Grade independently recorded human-review samples in the selected cohort."""
+    document_ids = {
+        doc["documentId"]
+        for doc in documents
+        if doc.get("sanitizationState") in HISTORICAL_SOURCES | SYNTHETIC_SOURCES
+    }
+    groups: dict[str, list[int | float]] = {"manual-only": [], "tool-assisted": []}
+    exclusions: Counter[str] = Counter()
+    reason = ""
+    procedure = ""
+    if timing is None:
+        reason = "No review timing was recorded."
+    elif not isinstance(timing, dict) or timing.get("source") != "human-review":
+        reason = "Timing requires a human-review source."
+    elif not isinstance(timing.get("samples"), list):
+        reason = "Timing requires document-linked samples."
+    else:
+        procedure = timing.get("procedure", "")
+        for sample in timing["samples"]:
+            if not isinstance(sample, dict):
+                exclusions["invalid sample record"] += 1
+                continue
+            document_id = sample.get("documentId")
+            group = sample.get("group")
+            seconds = sample.get("seconds")
+            if not isinstance(document_id, str) or document_id not in document_ids:
+                exclusions["document outside selected cohort"] += 1
+            elif group not in ("manual-only", "tool-assisted"):
+                exclusions["unknown timing group"] += 1
+            elif type(seconds) not in (int, float) or not 0 < seconds <= sys.float_info.max:
+                exclusions["invalid duration"] += 1
+            else:
+                groups[group].append(seconds)
+
+    manual = _duration_median(groups["manual-only"])
+    assisted = _duration_median(groups["tool-assisted"])
+    change = percent = None
+    if manual is None or assisted is None:
+        reason = reason or "Valid samples in both groups are required."
+    else:
+        delta = assisted - manual
+        try:
+            percent = float(100 * delta / manual)
+        except OverflowError:
+            reason = "Timing produced a non-finite percentage change."
+        else:
+            change = float(delta)
 
     return {
-        "status": "MEASURED",
-        "manualOnlySamples": len(manual),
-        "toolAssistedSamples": len(assisted),
-        "manualOnlyMedianSeconds": _median(manual),
-        "toolAssistedMedianSeconds": _median(assisted),
-        "procedure": timing.get("procedure", ""),
+        "status": "NOT MEASURED" if reason else "MEASURED",
+        "reason": reason,
+        "excludedSamples": dict(exclusions),
+        "manualOnlySamples": len(groups["manual-only"]),
+        "toolAssistedSamples": len(groups["tool-assisted"]),
+        "manualOnlyMedianSeconds": float(manual) if manual is not None else None,
+        "toolAssistedMedianSeconds": float(assisted) if assisted is not None else None,
+        "changeSeconds": change,
+        "changePercent": percent,
+        "procedure": procedure if isinstance(procedure, str) else "",
     }

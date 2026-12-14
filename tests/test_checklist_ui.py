@@ -367,6 +367,7 @@ class TestCandidatePreservation:
         assert window._check_items == existing  # current baseline unchanged
         assert len(window.results) == 1  # results unchanged
         assert window._op_generation == gen_before  # no invalidation
+        page.load_items(existing)
         window.close()
 
     def test_successful_save_publishes_and_emits_saved(self, qapp, tmp_path) -> None:
@@ -952,6 +953,7 @@ class TestManageSectionWiring:
         window._nav_tabs.setCurrentIndex(0)
         window._on_manage_clicked()
         assert len(window._management_page.current_items()) == 2  # candidate kept
+        window._management_page.load_items(window._check_items)
         window.close()
 
 
@@ -1113,3 +1115,28 @@ class TestPrototypeManagementLayout:
             )
         )
         dlg.close()
+
+
+@pytest.mark.parametrize("edit", ["category", "replace", "delete"])
+def test_review_legacy_alias_survives_unrelated_edit(qapp, edit) -> None:
+    from design_requirement_checker.ui.item_editor_dialog import ItemEditorDialog
+
+    item = _with_alias(_item("a"), text=" 旧别名 ", notes="keep original notes")
+    dialog = ItemEditorDialog(existing=item)
+    if edit == "category":
+        dialog._category_edit.setText("新类别")
+    else:
+        dialog._aliases_edit.setPlainText(" 新内容 " if edit == "replace" else "")
+    dialog._on_save()
+    candidate = dialog.candidate()
+    assert candidate is not None
+    if edit == "category":
+        assert candidate.category == "新类别"
+        assert candidate.aliases == item.aliases
+    elif edit == "replace":
+        (alias,) = candidate.aliases
+        assert alias.text == "新内容"
+        assert alias.alias_id != item.aliases[0].alias_id
+        assert alias.notes == ""
+    else:
+        assert not candidate.aliases

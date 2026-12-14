@@ -7,18 +7,22 @@ engineering review.
 
 ## Status
 
-**v0.1 Internal Demo Ready** (2026-09-23).
+The v0.1 internal demo milestone closed on 2026-09-23. The
+[v1.0.0 First Stable Release](https://github.com/BenSun08/design-requirement-checker/releases/tag/v1.0.0)
+preserves the single-baseline desktop release. Current source implements
+market-scoped checklists and market administration. This branch is the
+local v2.0.0 release candidate for review (Python package `2.0.0rc1`).
 
-This is *not* a production or pilot release: formal historical accuracy
-measurement (Task 6) and clean-machine / no-admin / offline Windows
-deployment validation (Task 7) are **deferred** by the owner. See
-[docs/plan.md](docs/plan.md) and [docs/tasks.md](docs/tasks.md) for the
-exact evidence and deferred items.
+Historical accuracy measurement (Task 6) and clean-machine, standard-user,
+offline Windows deployment (Task 7) remain deferred. See the
+[review matrix](docs/tasks.md#whole-repository-review-remediation) and
+[validation evidence](docs/plan.md#6-validation-evidence-summary).
 
 ## What it does
 
 - Import a local `.docx` (file dialog; source bytes are never modified).
-- Maintain one local checklist baseline: add/edit/disable/delete items with
+- Select the market shared by document review and checklist management. Add,
+  rename or retire local markets. Maintain each market’s checklist with
   code, name, detection phrase, aliases, expected description, category and
   notes; stable IDs survive restarts.
 - Run deterministic verification: exact / normalized (conservative
@@ -30,7 +34,8 @@ exact evidence and deferred items.
 - Review results in a Qt workspace with summary counts, priority ordering,
   filters, search, per-location comparisons, parameter conflict reminders
   and reconstructed source context.
-- Persist the baseline atomically as local JSON with backup recovery.
+- Save each market’s baseline atomically as local JSON with backup recovery.
+  Switching markets retains the imported DOCX and clears the previous run.
 - Honest scope: unsupported Word structures force a visible LIMITED-coverage
   notice; failures never become an all-missing report; a text match is never
   engineering acceptance.
@@ -48,7 +53,7 @@ python3.13 -m venv .venv
 On Windows, substitute `py -3.13 -m venv .venv` and
 `.\.venv\Scripts\python.exe` for the interpreter paths.
 
-Demo workflow: 检查项管理 → add items → 保存基准 → 导入 DOCX → 开始核查 →
+Workflow: 当前市场 → 检查项管理 → save items → 导入 DOCX → 开始核查 →
 review exceptions → inspect evidence and source context → decide.
 
 For the packaged Windows artifact, extract the **whole**
@@ -56,9 +61,19 @@ For the packaged Windows artifact, extract the **whole**
 `DesignRequirementChecker.exe`; no Python installation is required or
 intended for end users.
 
-The baseline is stored at `QStandardPaths.AppDataLocation / baseline.json`
-(per-user AppData on Windows), never beside the executable, and survives
-application replacement.
+Saved checklists live in the per-user
+`QStandardPaths.AppDataLocation/markets/<marketId>/baseline.json` and
+`baseline.json.bak`. The local market catalog lives in
+`markets/catalog/index.json`. Application replacement preserves those
+folders. An existing root-level `baseline.json` and `baseline.json.bak`
+remain available for explicit assignment to an unused market or for
+downgrade. The v1 application reads only that root pair. Edits in a v2
+market stay in its market pair.
+
+The Git tag identifies source for a release. The Python package version
+in `pyproject.toml` identifies this candidate as `2.0.0rc1`. The baseline JSON and market
+catalog each use their own `schemaVersion = 1`. These four identifiers
+serve independent purposes.
 
 ## Architecture
 
@@ -125,8 +140,12 @@ The generated pack is fully static and intended for offline company PCs:
 no Internet, Python, Node.js, LLM/API key, browser extension or local server
 is needed after extraction. It includes source-grounded guides, rendered
 SVG diagrams, exercises and offline source references for the selected commit.
-The workflow becomes available in Actions after it is merged to the default
-branch; no required workflow inputs are needed.
+For a local build, a custom `--output` basename supplies the extracted folder
+and ZIP name. The builder refuses to replace an existing archive.
+
+The committed [.ua graph](.ua/meta.json) describes historical source commit
+`91d4a2138387418e327e66f555b333c905af85af` (2026-11-04). The study pack
+builds its source shelf and diagrams from the current checkout.
 
 ## Windows build
 
@@ -137,8 +156,9 @@ Python 3.13, Qt and native runtime: end users need no Python, Qt, pip,
 administrator privileges or network access. The company's existing Python 3.8
 installation remains untouched.
 
-A built artifact is *not* deployment evidence: clean-machine, standard-user,
-fully offline validation on both Windows families is deferred Task 7 work.
+Source CI, Windows onedir packaging, artifact inspection, native GUI
+acceptance and Task 7 deployment each have their own evidence. See
+[the validation record](docs/plan.md#6-validation-evidence-summary).
 
 ## Documentation
 
@@ -156,9 +176,9 @@ constitution > spec > plan > tasks):
 
 [AGENTS.md](AGENTS.md) is the operating manual for AI coding agents.
 
-`prototype/` is a historical browser UX mock only — not production behavior.
-Open `prototype/index.html` in a current browser; all results there are
-fixtures.
+The [v0.1 prototype](prototype/index.html) and the
+[multi-market prototype](prototype/multi-market/index.html) preserve the
+historical browser interactions and use sample data.
 
 ## Current limitations
 
@@ -166,8 +186,10 @@ fixtures.
 - No formal clean-machine / no-admin / offline Windows deployment matrix.
 - No drag-and-drop import (file dialog only); no report export.
 - No fuzzy, semantic or LLM matching (deterministic rules only, by design).
-- No automatic joining of requirement text across paragraphs or table cells.
-- Unsupported Word structures produce LIMITED coverage rather than results.
+- Whole-cell joining is limited to the paragraphs of one reliably associated
+  GN description cell. Other source spans remain inside their paragraph.
+- Unsupported Word structures produce LIMITED coverage and leave only the
+  supported scope available for checking.
 - No automatic engineering approval — a human reviewer decides.
 
 Full list in [docs/spec.md §13](docs/spec.md); backlog in

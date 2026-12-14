@@ -10,6 +10,7 @@ Inputs and outputs are domain values only.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from itertools import pairwise
@@ -27,6 +28,7 @@ from design_requirement_checker.domain import (
     Resolution,
     StrikeCoverage,
     TableCellCoordinates,
+    require_unique_item_ids,
 )
 
 # --- normalization allowlist (S6: N1/N2/N3 only; nothing else) --------------
@@ -49,6 +51,9 @@ _BOUNDARY_CHARS = frozenset(";.!? ,、。")
 _SENTENCE_END_CHARS = frozenset(".!?。")
 _GN_HEADING = re.compile(r"^ *GN[0-9]+ *:")
 _TABLE_LOCATOR = "function-table-locator"
+_INACTIVE_HEADING = "inactive-function-table-heading"
+_LEADING_PROHIBITION = "leading-prohibition"
+_PROHIBITION_PREFIX = re.compile(r"(?:^|[，,；;。.!！?？\r\n])[ \t　]*禁止\Z")
 _OVERLAPPING_IDENTITY = "overlapping-identity-hit"
 #: Match-method reporting preference: exact → normalized → alias.
 _TYPE_RANK = {
@@ -70,9 +75,10 @@ class NormalizedText:
 
     text: str
     char_sources: tuple[tuple[int, int], ...]
+    gaps: tuple[int, ...] = ()  # Omission boundaries in normalized coordinates.
 
 
-def normalize(raw: str) -> NormalizedText:
+def normalize(raw: str, *, gaps: tuple[int, ...] = ()) -> NormalizedText:
     """Apply the S6 allowlist to text.
 
     N1/N2 collapse runs of spaces/tabs/ideographic spaces/line breaks to one
@@ -81,6 +87,8 @@ def normalize(raw: str) -> NormalizedText:
     letter case, negation, operators, ideographic punctuation — is preserved
     verbatim. The stored source text is never replaced.
     """
+    # One normalized space must never represent characters on both sides of a gap.
+    boundaries = frozenset(gaps)
     out: list[str] = []
     sources: list[tuple[int, int]] = []
     i = 0
@@ -88,8 +96,8 @@ def normalize(raw: str) -> NormalizedText:
     while i < n:
         ch = raw[i]
         if ch in _WS_CHARS or ch in _BREAK_CHARS:
-            j = i
-            while j < n and (raw[j] in _WS_CHARS or raw[j] in _BREAK_CHARS):
+            j = i + 1
+            while j < n and j not in boundaries and (raw[j] in _WS_CHARS or raw[j] in _BREAK_CHARS):
                 j += 1
             out.append(" ")
             sources.append((i, j))
@@ -102,7 +110,8 @@ def normalize(raw: str) -> NormalizedText:
             out.append(ch)
             sources.append((i, i + 1))
             i += 1
-    return NormalizedText("".join(out), tuple(sources))
+    normalized_gaps = tuple(bisect_left(sources, gap, key=lambda span: span[0]) for gap in gaps)
+    return NormalizedText("".join(out), tuple(sources), normalized_gaps)
 
 
 def map_span(norm: NormalizedText, start: int, end: int) -> tuple[int, int]:
@@ -188,23 +197,24 @@ class _Occurrence:
     requirement_text: str
     strike_coverage: StrikeCoverage
     comparison_blocker: str
-    ambiguous: bool
+    ambiguous: bool  # Literal overlap, used for classification.
+    shared_heading: bool = False  # Diagnostic only.
     active_table_heading: bool = False
     additional_cell_paragraphs: tuple[DocumentBlock, ...] = ()
 
 
-def _find_all(haystack: str, needle: str) -> list[tuple[int, int]]:
-    """Non-overlapping left-to-right occurrences of needle in haystack."""
+def _find_all(norm: NormalizedText, needle: str) -> list[tuple[int, int]]:
+    """Search each visible segment independently, consuming only non-overlapping hits."""
     if not needle:
         return []
     hits: list[tuple[int, int]] = []
     start = 0
-    while True:
-        idx = haystack.find(needle, start)
-        if idx < 0:
-            return hits
-        hits.append((idx, idx + len(needle)))
-        start = idx + len(needle)
+    for end in (*norm.gaps, len(norm.text)):
+        while (idx := norm.text.find(needle, start, end)) >= 0:
+            start = idx + len(needle)
+            hits.append((idx, start))
+        start = end
+    return hits
 
 
 def _is_boundary(norm_text: str, k: int) -> bool:
@@ -218,6 +228,14 @@ def _is_boundary(norm_text: str, k: int) -> bool:
         if before and after:
             return False
     return True
+
+
+def _omission_truncates_requirement(text: str, end: int, gap_end: int) -> bool:
+    """Layout padding alone cannot close the requirement before an omission."""
+    if text[end:gap_end].strip(" "):
+        return False
+    last = len(text[:end].rstrip(" ")) - 1
+    return last < 0 or text[last] not in _SENTENCE_END_CHARS or not _is_boundary(text, last)
 
 
 def _strike_coverage(block: DocumentBlock, raw_span: tuple[int, int]) -> StrikeCoverage:
@@ -405,7 +423,7 @@ def _search_terms(item: CheckItem) -> tuple[tuple[str, str, MatchType, str], ...
 def _collect_candidates(
     item: CheckItem,
     norm: NormalizedText,
-    raw_text: str,
+    block: DocumentBlock,
     terms: Sequence[tuple[str, str, MatchType, str]],
 ) -> list[_Candidate]:
     """Search one item and block after its cancellation checkpoint.
@@ -415,10 +433,10 @@ def _collect_candidates(
     """
     best: dict[tuple[MatchType, tuple[int, int]], _Candidate] = {}
     for term, alias_id, configured_type, term_norm in terms:
-        for norm_start, norm_end in _find_all(norm.text, term_norm):
+        for norm_start, norm_end in _find_all(norm, term_norm):
             raw_span = map_span(norm, norm_start, norm_end)
             match_type = configured_type
-            if match_type is MatchType.EXACT and raw_text[raw_span[0] : raw_span[1]] != term:
+            if match_type is MatchType.EXACT and block.text[raw_span[0] : raw_span[1]] != term:
                 match_type = MatchType.NORMALIZED
             candidate = _Candidate(item, term, alias_id, match_type, (norm_start, norm_end))
             field = MatchType.EXACT if configured_type is MatchType.ALIAS else configured_type
@@ -427,6 +445,15 @@ def _collect_candidates(
             if current is None or _TYPE_RANK[match_type] < _TYPE_RANK[current.match_type]:
                 best[key] = candidate
     return list(best.values())
+
+
+def _has_leading_prohibition(block: DocumentBlock, start: int, item: CheckItem) -> bool:
+    if start < 2 or block.text[start - 2 : start] != "禁止":
+        return False
+    if item.expected_description.lstrip().startswith("禁止"):
+        return False
+    match = _PROHIBITION_PREFIX.search(block.text, 0, start)
+    return match is not None and not any(match.start() < gap <= start for gap in block.text_gaps)
 
 
 def _associate_candidates(
@@ -469,9 +496,12 @@ def _associate_candidates(
         raw_span = map_span(norm, norm_start, norm_end)
         description_hit = candidate.match_type is MatchType.EXPECTED_DESCRIPTION
         end = norm_end
+        gap_index = bisect_left(norm.gaps, norm_end)
+        has_gap = gap_index < len(norm.gaps)
+        gap_end = norm.gaps[gap_index] if has_gap else len(norm.text)
         if not description_hit:
-            end = len(norm.text)
-            for k in range(norm_end, len(norm.text)):
+            end = gap_end
+            for k in range(norm_end, gap_end):
                 if _is_boundary(norm.text, k):
                     end = k
                     break
@@ -495,6 +525,8 @@ def _associate_candidates(
         )
         if description_hit:
             blocker = "unassociated-expected-description"
+        elif _has_leading_prohibition(block, raw_span[0], candidate.item):
+            blocker = _LEADING_PROHIBITION
         elif candidate.match_type is MatchType.FUNCTION_NAME and any(
             other.item.item_id == candidate.item.item_id
             and other.match_type is not MatchType.FUNCTION_NAME
@@ -506,6 +538,8 @@ def _associate_candidates(
             # The same occurrence can report both identity fields. Compare
             # the configured phrase span once to avoid conflicting slices.
             blocker = _OVERLAPPING_IDENTITY
+        elif has_gap and _omission_truncates_requirement(norm.text, end, gap_end):
+            blocker = "requirement-span-association-uncertain"
         else:
             blocker = _association_blocker(candidate.item, norm.text, candidate.norm_span, end)
         occurrences.append(
@@ -601,6 +635,7 @@ def _associate_table_descriptions(
     located = [
         replace(occurrence, comparison_blocker=_TABLE_LOCATOR)
         if occurrence.match_type is not MatchType.EXPECTED_DESCRIPTION
+        and occurrence.comparison_blocker != _LEADING_PROHIBITION
         and any(start <= occurrence.block_index < end for start, end, _ in sections)
         else occurrence
         for occurrence in occurrences
@@ -611,13 +646,22 @@ def _associate_table_descriptions(
             uncertain = True
             continue
         cells, uncertain_section = _description_cells(document, start + 1, end)
-        uncertain |= uncertain_section
         heading = document.blocks[start]
+        uncertain_section |= bool(heading.text_gaps)
+        uncertain |= uncertain_section
         heading_active = any(
             occurrence.block_index == start
             and occurrence.match_type is not MatchType.EXPECTED_DESCRIPTION
             and not occurrence.ambiguous
             and _strike_coverage(heading, occurrence.raw_match_span) is StrikeCoverage.NONE
+            for occurrence in occurrences
+        )
+        independent_identity = any(
+            start < occurrence.block_index < end
+            and occurrence.match_type is not MatchType.EXPECTED_DESCRIPTION
+            and not occurrence.ambiguous
+            and _strike_coverage(document.blocks[occurrence.block_index], occurrence.raw_match_span)
+            is StrikeCoverage.NONE
             for occurrence in occurrences
         )
         for index, *following in cells:
@@ -640,8 +684,11 @@ def _associate_table_descriptions(
             blocker = ""
             if uncertain_section:
                 blocker = "uncertain-function-table"
-            elif coverage is StrikeCoverage.PARTIAL and not heading_active:
-                blocker = "inactive-function-table-heading"
+            elif not heading_active and (
+                coverage is StrikeCoverage.PARTIAL
+                or (coverage is StrikeCoverage.NONE and not independent_identity)
+            ):
+                blocker = _INACTIVE_HEADING
             located.append(
                 _Occurrence(
                     block_index=index,
@@ -755,7 +802,8 @@ def _classify(
             transformations=occurrence.transformations,
             strike_coverage=occurrence.strike_coverage,
             alias_id=occurrence.alias_id,
-            ambiguous=occurrence.ambiguous,
+            ambiguous=occurrence.ambiguous or occurrence.shared_heading,
+            shared_heading=occurrence.shared_heading,
             comparison_blocker=occurrence.comparison_blocker,
             active_description_spans=_active_description_spans(
                 document.blocks[occurrence.block_index], occurrence, expected_norm
@@ -831,6 +879,8 @@ def _classify(
             "result-unresolved",
             tuple(reasons),
         )
+    if any(o.comparison_blocker == _LEADING_PROHIBITION for o, _ in clean):
+        reasons.append(_LEADING_PROHIBITION)
     active = [o for o, _ in clean if o.strike_coverage is StrikeCoverage.NONE]
     struck = [o for o, _ in clean if o.strike_coverage is StrikeCoverage.FULL]
     if any(
@@ -862,6 +912,8 @@ def _classify(
             reminders = (*reminders, "struck-with-active-description")
         else:
             reasons.append("active-and-struck-coexist")
+    if not reasons and active and all(o.comparison_blocker == _INACTIVE_HEADING for o in active):
+        reasons.append(_INACTIVE_HEADING)
     if any(e.conflicting_parameters for e in evidence):
         reminders = (*reminders, "conflicting-key-parameters")
     if reasons:
@@ -915,30 +967,38 @@ def verify(
 ) -> tuple[CheckResult, ...]:
     """Run the deterministic rules over the document for the given items.
 
-    A cancellation checkpoint is evaluated once per (item, block) pair
-    immediately before that item's candidate search; a True flag raises
-    VerificationCancelled so no partial result list can masquerade as a
-    completed run. Cross-item ambiguity and requirement-span association run
-    after all items' candidates for a block are collected. Results follow input
+    Check cancellation immediately before each (item, block) candidate search,
+    before association and classification, and before returning the result.
+    Cross-item ambiguity and span association run after collecting all
+    candidates for a block. Results follow input
     item order; evidence keeps stable source order (block, then span).
     """
+
+    def checkpoint() -> None:
+        if cancel_check is not None and cancel_check():
+            raise VerificationCancelled("verification cancelled at a checkpoint")
+
+    require_unique_item_ids(check_items)
     by_item: dict[str, list[_Occurrence]] = {item.item_id: [] for item in check_items}
     item_terms = [(item, _search_terms(item)) for item in check_items]
     heading_owners: dict[int, set[str]] = {}
     for block_index, block in enumerate(document.blocks):
-        norm = normalize(block.text)
+        norm = normalize(block.text, gaps=block.text_gaps)
         candidates: list[_Candidate] = []
         for item, terms in item_terms:
-            if cancel_check is not None and cancel_check():
-                raise VerificationCancelled("verification cancelled at a checkpoint")
-            candidates.extend(_collect_candidates(item, norm, block.text, terms))
+            checkpoint()
+            candidates.extend(_collect_candidates(item, norm, block, terms))
+        checkpoint()
         if block.location.part == "body" and _GN_HEADING.match(norm.text):
             heading_owners[block_index] = {
                 candidate.item.item_id
                 for candidate in candidates
                 if candidate.match_type is not MatchType.EXPECTED_DESCRIPTION
             }
+        shared_heading = len(heading_owners.get(block_index, ())) > 1
         for occurrence in _associate_candidates(candidates, norm, block, block_index):
+            if shared_heading and occurrence.match_type is not MatchType.EXPECTED_DESCRIPTION:
+                occurrence = replace(occurrence, shared_heading=True)
             by_item[occurrence.item.item_id].append(occurrence)
     sections: dict[str, list[tuple[int, int, bool]]] = {}
     for start, end in pairwise([*heading_owners, len(document.blocks)]):
@@ -948,9 +1008,12 @@ def verify(
 
     results: list[CheckResult] = []
     for item in check_items:
+        checkpoint()
         occurrences, uncertain_table = _associate_table_descriptions(
             item, by_item[item.item_id], document, sections.get(item.item_id, ())
         )
         occurrences.sort(key=lambda o: (o.block_index, o.raw_match_span))
+        checkpoint()
         results.append(_classify(item, occurrences, document, uncertain_table))
+    checkpoint()
     return tuple(results)

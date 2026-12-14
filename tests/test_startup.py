@@ -570,6 +570,17 @@ if decision is not None:
     window._confirm_market_switch = lambda destination: decision
     window._market_selector.setCurrentIndex(0)
     assert window._market_selector.currentText() == ("意大利" if decision == "stay" else "英国")
+    if decision == "stay":
+        assert window._has_pending_draft()
+        from PySide6.QtWidgets import QApplication, QMessageBox
+
+        def discard_on_close():
+            box = QApplication.activeModalWidget()
+            assert isinstance(box, QMessageBox)
+            next(button for button in box.buttons()
+                 if box.buttonRole(button) == QMessageBox.ButtonRole.DestructiveRole).click()
+
+        QTimer.singleShot(0, discard_on_close)
 else:
     assert window._baseline_id == "uk-baseline-id"
     assert window._check_items[0].item_id == "uk"
@@ -771,3 +782,95 @@ assert "清理待重试" not in window.statusBar().currentMessage()
     assert not backup.exists()
     assert not list(staging.glob("*"))
     assert_retirement_state("complete")
+
+
+@pytest.mark.parametrize("retry", ["assign", "ordinary", "foreign", "moved", "changed"])
+def test_legacy_install_process_exit_before_windows_rename(tmp_path, monkeypatch, retry):
+    """Exit with the actual hard link present, before entering MoveFileExW."""
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    legacy = tmp_path / "baseline.json"
+    monkeypatch.setattr(store, "default_path", lambda: legacy)
+    save_baseline(legacy, (), "prior")
+    save_baseline(legacy, (_item("legacy"),), "original")
+    backup = legacy.with_suffix(".json.bak")
+    original = legacy.read_bytes(), backup.read_bytes()
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from design_requirement_checker import application as app, baseline_store as store
+root = Path(os.environ["TEST_BASELINE_PATH"])
+store.default_path = lambda: root
+app.initialize_market_catalog()
+target = store.market_baseline_path(root, "IT")
+stage = target.with_name(".legacy-copy")
+publish = store._publish_legacy_copy
+
+def before_rename(src, dst, *, replace_existing):
+    assert dst == target and not replace_existing and not target.exists()
+    assert src.samefile(stage) and stage.stat().st_nlink == 2
+    (root.parent / "link-path").write_text(str(src), encoding="utf-8")
+    os._exit(77)
+
+def windows_publish(*args):
+    store.sys = SimpleNamespace(platform="win32")
+    store._rename_durably = before_rename
+    publish(*args)
+
+store._publish_legacy_copy = windows_publish
+app.assign_legacy_baseline(app.inspect_legacy_baseline(), "IT")
+""",
+        ],
+        env={**os.environ, "TEST_BASELINE_PATH": str(legacy)},
+        capture_output=True,
+        timeout=15,
+    )
+    assert child.returncode == 77, child.stdout + child.stderr
+    target = store.market_baseline_path(legacy, "IT")
+    stage = target.with_name(".legacy-copy")
+    link = Path((tmp_path / "link-path").read_text(encoding="utf-8"))
+    assert link.samefile(stage) and not target.exists()
+    assert (legacy.read_bytes(), backup.read_bytes()) == original
+    intent = app.initialize_market_catalog().legacy_assignment
+    assert app.recover_legacy_assignment() == intent and intent.status.value == "pending"
+    candidate = app.inspect_legacy_baseline()
+    if retry in ("foreign", "moved"):
+        unrelated = link.rename(target.with_name("independent"))
+        if retry == "foreign":
+            link.write_bytes(original[0])
+        assert app.retry_market_cleanup().cleanup_errors
+        assert app.assign_legacy_baseline(candidate, "IT").status.value == "error"
+        assert not target.exists() and app.current_market_catalog().legacy_assignment == intent
+        assert unrelated.samefile(stage) and app.inspect_market_cleanup()[1]
+        if retry == "foreign":
+            assert link.read_bytes() == original[0] and not link.samefile(stage)
+            link.unlink()
+        unrelated.rename(link)
+    if retry == "ordinary":
+        app.save_market_baseline("IT", ())
+        assert app.recover_legacy_assignment().status.value == "none"
+        assert app.load_market_baseline("IT").items == ()
+    else:
+        if retry == "changed":
+            save_baseline(legacy, (), "revised")
+            original = legacy.read_bytes(), backup.read_bytes()
+            assert app.assign_legacy_baseline(candidate, "IT").status.value == "conflict"
+            assert not target.exists()
+            candidate = app.inspect_legacy_baseline()
+        if retry == "assign":
+            assert app.inspect_market_cleanup()[1]
+            assert not app.retry_market_cleanup().cleanup_errors
+            assert not link.exists() and stage.stat().st_nlink == 1
+        receipt = app.assign_legacy_baseline(candidate, "IT")
+        assert receipt.status.value == "completed", receipt.detail
+        assert app.recover_legacy_assignment() == receipt
+        assert target.read_bytes() == original[0]
+    assert not link.exists() and not stage.exists() and not target.with_suffix(".json.bak").exists()
+    assert not app.delete_market(app.prepare_market_deletion("IT")).cleanup_errors
+    assert (legacy.read_bytes(), backup.read_bytes()) == original

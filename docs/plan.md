@@ -9,16 +9,19 @@ requirements live in [spec.md](spec.md); non-negotiable invariants in
 
 ## 1. Current state
 
-The repository is at **v0.1 Internal Demo** (2026-09-23). Production Tasks
-2–5 are implemented and merged to `main`: real DOCX ingestion, deterministic
-verification, the Qt review workspace, and baseline management with local
-persistence. Task 6 exists as evaluation *tooling only* — no historical
-measurement has been performed. Task 7 formal deployment validation is
-deferred.
+The **v0.1 Internal Demo** milestone closed on 2026-09-23 with production
+Tasks 2–5 on main. The later published
+[v1.0.0 First Stable Release](https://github.com/BenSun08/design-requirement-checker/releases/tag/v1.0.0)
+points to single-baseline source `f66b8ef`. Main added market checklists and
+administration in [PR #28](https://github.com/BenSun08/design-requirement-checker/pull/28),
+followed by the save-and-switch draft fix at the review base `6fa004e`.
 
-The [original browser mock](../prototype/index.html) records the v0.1 UX.
-The [approved multi-market prototype](../prototype/multi-market/index.html)
-records the next desktop workflow (F11). The shipped application uses Qt.
+The [v0.1 browser mock](../prototype/index.html) and
+[multi-market prototype](../prototype/multi-market/index.html) preserve the
+historical interactions. Qt is the desktop runtime. The
+[whole-repository review matrix](tasks.md#whole-repository-review-remediation)
+tracks the local candidate. Task 6 historical measurement and Task 7
+deployment remain deferred.
 
 ## 2. Technical stack
 
@@ -59,8 +62,9 @@ For a local tooling build, install `scripts/study_pack/requirements.txt` in a
 separate Python 3.13 environment and run `npm ci --ignore-scripts --prefix
 scripts/study_pack`. Set `PUPPETEER_EXECUTABLE_PATH` to a local Chrome binary,
 then run `python scripts/build_study_pack.py`. Output must be absent or empty;
-the builder never deletes an existing directory. Generated output is ignored
-by Git. These dependencies are only for the build machine, never the reader.
+the builder never deletes an existing directory or replaces a ZIP. A
+custom output basename determines the archive filename, ZIP root and
+transfer instructions. Generated default output is ignored by Git. These dependencies are only for the build machine, never the reader.
 
 ## 3. Architecture
 
@@ -156,6 +160,9 @@ status/evidence/runbook docs written and de-drifted, `pyproject` description
 updated. No tag, no GitHub Release.
 
 ## 6. Validation evidence summary
+
+The following table records the original internal-demo readout. The
+whole-repository review matrix records the current candidate separately.
 
 | Evidence | State |
 |---|---|
@@ -268,6 +275,20 @@ parameter conflicts in the matching engine and exposes each source
 location to the Qt review pane. Synthetic DOCX and matching tests cover
 status aggregation and uncertain source associations. Qt tests cover
 location selection and the exception filter.
+
+Rule revision `source-evidence-v8` corrects exclusions, inline source
+boundaries, inherited strike and GN heading confidence. Revision
+`leading-prohibition-v9` adds the owner-approved narrow rule documented in
+[spec.md §6](spec.md#6-matching-semantics). Both retain their original
+source spans and independent status and comparison outputs. Revision
+`omission-boundary-v10` uses the visible text before each omission to
+distinguish a complete sentence from a requirement truncated after layout whitespace.
+Revision `omission-search-v11` maps omission boundaries to normalized
+offsets and bounds each search before consuming a match. A prefix before
+an omission cannot hide an intact occurrence after it.
+Revision `shared-heading-v12` exposes joint GN heading ownership on
+individual evidence records independently of literal overlap. This
+diagnostic retains the existing uncertain-section classification.
 
 Rule revision `active-description-v5` merged in PR #23. It covers
 exact inline replacements and complete, consistent live descriptions
@@ -399,11 +420,16 @@ replacement fails after backup rotation, the primary remains valid but the
 backup may already contain that same primary. Recovery in either market
 must always use its own pair.
 
-The F11 store coordinates managed access with an OS lock in `markets/`.
-It records selection and assignment together in `markets/workspace.json`.
+The original F11 store coordinated managed access with an OS lock in
+`markets/` and used `markets/workspace.json` for selection and assignment.
+The active F12 catalog adopts those records. Managed desktop actions use a
+nonblocking attempt to acquire the same OS lock. Contention leaves the
+existing selection and draft available and asks for a retry. Locked
+transactions re-read the current catalog and pair before using them.
 Legacy publication uses a no-replace hard link to a flushed staged copy.
-While the intent is pending, the link and digest together identify the
-installed copy. The staged copy can be removed after completion. Local
+For new assignments the intent also binds the physical file identity
+to the source digest and destination before the staging name is published.
+The staged copy can be removed after completion. Local
 tests on macOS exercised interruption before and after publication.
 One subprocess exited immediately after publication before the completion
 record. The next production startup reconciled the assignment without
@@ -548,7 +574,55 @@ a primary nor a backup. Confirmation still identifies an exact source and
 destination. Follow the F11 exact-byte install and restart rules. After
 verifying the destination, commit the completed receipt and selected
 market together in the catalog. Startup reconciliation of a pending
-intent uses its recorded destination and digest.
+intent uses its recorded destination and digest. A normal save can clear an
+uninstalled pending intent under the same lock before occupying its empty
+destination. New schema 1 workspace and catalog
+records carry an optional `stageIdentity` array. Before exposing the
+flushed copy as `.legacy-copy`, the store records its device, file ID
+and birth time in nanoseconds (zero if unavailable or unstable) in the
+pending intent. New Windows records use zero because NTFS can restore
+a previous creation time when a staging name is reused. The volume and
+file ID must still match. An existing nonzero birth time must also match.
+It retains these fields in the completed receipt. Recovery requires that
+identity, the confirmed digest, and the prescribed link relationship.
+Completion requires a verified target linked to the copy and no backup.
+Cleanup accepts a single owned name or the exact completed target link.
+Redirected entries, including Windows reparse points, are refused.
+An occupied pair can clear an abandoned intent only with a recorded
+stage identity and safe cleanup. Each occupied file must be valid, have
+a different baseline ID and be a single-link regular file on the recorded
+volume with a usable file ID distinct from the staged file. A changed
+volume or missing file ID cannot establish independence.
+
+Each new intent also persists an `installToken` (32 lowercase hex digits).
+On Windows, publication creates a second hard link at the corresponding
+sibling `.install-<token>` and renames it to the target with write-through
+and no replacement. If the process exits before rename, cleanup or an
+explicit retry can remove that one link only when the recorded physical
+identity, digest and exact two-name relationship all agree. Cleanup leaves
+the pending decision intact. Explicit reassignment checks the source again.
+Ordinary saving abandons the uninstalled intent only after safe cleanup.
+After rename, the verified target and stage can complete the receipt on
+restart. After receipt commit, retry only removes the validated witness,
+including after retirement. Cleanup never scans old `.install-*` directories.
+
+Older records remain readable. A pending operation without residue can
+be retried. An older receipt stays authoritative. With no recorded physical
+identity, preserve any remaining witness and report recovery for manual
+inspection. Keep an older pending intent when its destination is occupied, even
+with a different baseline ID. Without a physical identity, a prior save
+and an edited installation with a missing witness can look identical.
+After preserving the affected files and resolving the conflict outside
+the app, retry cleanup or assignment. Never infer ownership from the digest.
+
+These checks assume a trusted workspace and cooperating writers using
+the market lock. They detect ordinary file substitution across restarts,
+not forged metadata, reuse of the complete identity tuple or adversarial
+path swaps during system calls. On Windows the file ID and volume come
+from Python filesystem metadata. Unavailable IDs or identity changes fail
+closed. Native Windows and power-loss durability remain unverified.
+An abrupt exit during private temporary writes may leave unreferenced
+temporary files. Their names do not authorize later deletion.
 
 #### Required validation before desktop delivery
 
@@ -568,17 +642,22 @@ Power-loss verification is **NOT RUN**.
 
 ## 9. Release strategy
 
-No release tag, GitHub Release or pilot distribution exists for v0.1. The
-distribution model for the demo is: manually trigger `build-windows.yml`,
-download the onedir artifact, distribute the whole extracted
-`DesignRequirementChecker/` directory.
+The v0.1 internal demo closeout had no tag. The existing v1.0.0 GitHub
+Release and source tag are historical release records. This remediation
+branch is the first local v2.0.0 release candidate. Market-scoped storage,
+explicit legacy assignment and single-baseline rollback define the v2
+upgrade boundary. The Git tag identifies source for a
+release, and `pyproject.toml` supplies the Python distribution version
+(`2.0.0rc1` for this candidate). The previous `0.1.0` metadata dated to the
+internal demo. Baseline schema version 1 and catalog schema version 1
+are independent persistence contracts. The v1 release reads only the root
+baseline primary and backup. v2 normal market saves never write back to
+those files.
 
-Formal release requires, in order: an independently labelled corpus and
-measured metrics, owner-approved thresholds, Task 7 deployment evidence on
-both Windows families, and explicit owner release authorization. Merging,
-publishing and tagging each require their own authorization.
-
-Capacity remains a single developer at roughly eight hours per week; each
-working session should end with one reviewable result or an explicit gap.
-Schedule estimates are made after measuring, never derived from the
-historical mock.
+Build the Windows x64 onedir artifact on Windows. Transfer the complete
+`DesignRequirementChecker/` directory. Track source CI, packaging, artifact
+inspection, native GUI acceptance and offline deployment independently.
+Historical corpus measurement, approved thresholds, pilot scope and formal
+deployment evidence remain separate owner decisions. A push, PR, merge,
+tag, GitHub Release, build dispatch, distribution and deployment each
+require their own authorization.

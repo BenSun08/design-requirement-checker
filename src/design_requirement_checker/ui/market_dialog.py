@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -24,9 +24,12 @@ from design_requirement_checker.ui import style
 
 
 class MarketDialog(QDialog):
+    cleanup_reported = Signal(tuple)
+
     def __init__(
         self,
         catalog: MarketCatalog,
+        cleanup_pending: bool,
         current_market: Callable[[], str],
         current_count: Callable[[], int],
         has_pending_draft: Callable[[], bool],
@@ -37,6 +40,7 @@ class MarketDialog(QDialog):
         self.setWindowTitle("市场管理")
         self.resize(580, 400)
         self._catalog = catalog
+        self._cleanup_pending = cleanup_pending
         self._current_market = current_market
         self._current_count = current_count
         self._has_pending_draft = has_pending_draft
@@ -100,14 +104,15 @@ class MarketDialog(QDialog):
         actions.addWidget(close)
         layout.addLayout(actions)
         self._refresh_catalog(current_market())
-        if any(entry.cleanup_state == "pending" for entry in catalog.retired_markets):
-            self._market_feedback.setText("已退役市场的文件清理待重试。")
+        if cleanup_pending:
+            self._market_feedback.setText("市场文件清理待重试。")
 
     def _selected_id(self) -> str | None:
         item = self._market_table.item(self._market_table.currentRow(), 0)
         data = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
         return data if isinstance(data, str) else None
 
+    @application.market_access_without_wait()
     def _refresh_catalog(self, selected: str | None) -> None:
         self._market_table.blockSignals(True)
         try:
@@ -118,8 +123,12 @@ class MarketDialog(QDialog):
                 if current:
                     count = str(self._current_count())
                 else:
-                    loaded = application.load_market_baseline(entry.market_id)
-                    count = str(len(loaded.items or ())) if loaded.ok else "无法读取"
+                    try:
+                        loaded = application.load_market_baseline(entry.market_id)
+                    except application.MarketLockBusy:
+                        count = "存储使用中"
+                    else:
+                        count = str(len(loaded.items or ())) if loaded.ok else "无法读取"
                 name = QTableWidgetItem(entry.display_name)
                 name.setData(Qt.ItemDataRole.UserRole, entry.market_id)
                 self._market_table.setItem(row, 0, name)
@@ -158,9 +167,7 @@ class MarketDialog(QDialog):
         self._delete.setEnabled(selected is not None and not hint and not editing)
         self._delete_hint.setText(hint)
         self._delete_hint.setVisible(bool(hint))
-        self._retry.setVisible(
-            any(entry.cleanup_state == "pending" for entry in self._catalog.retired_markets)
-        )
+        self._retry.setVisible(self._cleanup_pending)
         self._retry.setEnabled(not editing)
 
     def _edit_name(self, market_id: str | None) -> None:
@@ -184,6 +191,7 @@ class MarketDialog(QDialog):
         else:
             super().reject()
 
+    @application.market_access_without_wait()
     def _save_name(self) -> None:
         if self._name_editor.isHidden():
             return
@@ -197,6 +205,9 @@ class MarketDialog(QDialog):
                 selected = self._renaming_id
                 updated = application.rename_market(selected, text)
                 message = f"已保存市场名称「{text.strip()}」。"
+        except application.MarketLockBusy:
+            self._market_feedback.setText("市场存储正被使用。输入已保留，请稍后重试。")
+            return
         except application.MarketCatalogCommitUnknown as exc:
             self._market_feedback.setText(
                 f"无法确认市场是否已保存。输入已保留，请重新打开市场管理核对后再试。\n{exc}"
@@ -231,6 +242,7 @@ class MarketDialog(QDialog):
         dialog.button(QMessageBox.StandardButton.No).setText("取消")
         return dialog.exec() == QMessageBox.StandardButton.Yes
 
+    @application.market_access_without_wait()
     def _delete_market(self) -> None:
         market = self._selected_id()
         if market is None:
@@ -248,23 +260,34 @@ class MarketDialog(QDialog):
                 has_pending_draft=self._has_pending_draft(),
                 current_market_id=self._current_market(),
             )
+        except application.MarketLockBusy:
+            self._market_feedback.setText("市场存储正被使用，请稍后重新确认删除。")
+            return
         except (OSError, ValueError) as exc:
             self._market_feedback.setText(f"删除市场失败：{exc}")
             return
         message = f"已删除「{confirmation.target.display_name}」。"
+        self._cleanup_pending = bool(result.cleanup_errors)
+        self.cleanup_reported.emit(result.cleanup_errors)
         if result.cleanup_errors:
             message += " 文件清理待重试：" + "；".join(result.cleanup_errors)
         self._publish(result.catalog, result.catalog.selected_market, message)
 
+    @application.market_access_without_wait()
     def _retry_cleanup(self) -> None:
         try:
             result = application.retry_market_cleanup()
+        except application.MarketLockBusy:
+            self._market_feedback.setText("市场存储正被使用，请稍后重试清理。")
+            return
         except (OSError, ValueError) as exc:
             self._market_feedback.setText(f"清理失败：{exc}")
             return
+        self._cleanup_pending = bool(result.cleanup_errors)
+        self.cleanup_reported.emit(result.cleanup_errors)
         message = (
             "文件清理待重试：" + "；".join(result.cleanup_errors)
             if result.cleanup_errors
-            else "已完成退役市场的文件清理。"
+            else "已完成市场文件清理。"
         )
         self._publish(result.catalog, self._selected_id(), message)

@@ -129,13 +129,18 @@ def symbol_index(info: dict, inventory: dict, root: Path) -> str:
 
 def write_archive(pack: Path, destination: Path) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with ZipFile(destination, "w", ZIP_DEFLATED, compresslevel=9) as archive:
-        for path in sorted(pack.rglob("*")):
-            if path.is_symlink():
-                raise ValueError(f"Symlink not allowed: {path}")
-            if path.is_file():
-                archive.write(path, pack.name + "/" + path.relative_to(pack).as_posix())
-    with ZipFile(destination) as archive:
-        if archive.testzip() is not None:
-            raise ValueError("ZIP CRC validation failed")
+    stream = destination.open("xb")
+    try:
+        with stream, ZipFile(stream, "w", ZIP_DEFLATED, compresslevel=9) as archive:
+            for path in sorted(pack.rglob("*")):
+                if path.is_symlink():
+                    raise ValueError(f"Symlink not allowed: {path}")
+                if path.is_file():
+                    archive.write(path, pack.name + "/" + path.relative_to(pack).as_posix())
+        with ZipFile(destination) as archive:
+            if archive.testzip() is not None:
+                raise ValueError("ZIP CRC validation failed")
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
     return destination

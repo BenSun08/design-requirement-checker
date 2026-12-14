@@ -46,6 +46,14 @@ def build(destination: Path, node_tools: Path) -> dict:
     # Avoid deleting or mixing arbitrary caller-owned directories on repeat builds.
     if destination.exists() and any(destination.iterdir()):
         raise ValueError(f"Output must be empty or absent: {destination}")
+    archive_name = (
+        "DesignRequirementChecker-repository.study-pack.zip"
+        if destination.name == "repository-study-pack"
+        else f"{destination.name}.study-pack.zip"
+    )
+    archive = destination.parent / archive_name
+    if archive.exists() or archive.is_symlink():
+        raise FileExistsError(f"Study-pack archive already exists: {archive}")
     destination.mkdir(parents=True, exist_ok=True)
     sha = run(["git", "rev-parse", "HEAD"], ROOT).strip()
     dirty = bool(run(["git", "status", "--porcelain", "--untracked-files=normal"], ROOT).strip())
@@ -140,9 +148,9 @@ def build(destination: Path, node_tools: Path) -> dict:
     )
     page(destination, "index.html", "Home", home, sha)
     (destination / "README.txt").write_text(
-        "HOW TO USE\n\n1. Copy repository-study-pack.zip to the company computer.\n"
-        "   The GitHub download may be named DesignRequirementChecker-repository-study-pack.zip.\n"
-        "2. Extract the whole ZIP.\n3. Open repository-study-pack/index.html.\n"
+        f"HOW TO USE\n\n1. Copy {archive_name} to the company computer.\n"
+        "   The GitHub Actions artifact may have a different ZIP filename.\n"
+        f"2. Extract the whole ZIP.\n3. Open {destination.name}/index.html.\n"
         "4. No Internet connection is required.\n5. No Python/Node.js installation is required.\n\n"
         "Phone: GitHub Actions > Build Repository Study Pack > Run workflow.\n"
         "Download the one artifact ZIP; transfer that ZIP using WeCom / 企业微信.\n"
@@ -157,10 +165,10 @@ def build(destination: Path, node_tools: Path) -> dict:
     info["validation"] = validate_pack(destination, REQUIRED)
     metadata.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
     validate_pack(destination)
-    archive = destination.parent / "DesignRequirementChecker-repository.study-pack.zip"
     write_archive(destination, archive)
     size = archive.stat().st_size
     if size > 10 * 1024 * 1024:
+        archive.unlink()
         largest = sorted(destination.rglob("*"), key=lambda p: p.stat().st_size, reverse=True)[:10]
         raise ValueError(f"Pack exceeds 10 MiB transfer budget; largest files: {largest}")
     return {

@@ -69,6 +69,16 @@ tests/
 - Reports reference cases only by `documentId / itemId`; they must not embed
   confidential source text.
 
+The CLI protects the manifest, labels, DOCX and both baseline paths from
+report output collisions, including an unused backup. Missing baseline
+paths reserve case variants and canonically equivalent Unicode spellings
+of their filenames in the same directory.
+A successful run replaces the report atomically. Machine-readable results
+carry the loaded baseline role and hash, DOCX and label hashes, the
+manifest hash, and checker source provenance. A recovered backup is
+reported as the source of the run. `baselineSource.path` is relative to the
+manifest directory and uses forward slashes on every platform.
+
 ## Schema (schemaVersion 1)
 
 Machine tokens are uppercase and stable; presentation-only Chinese labels
@@ -88,7 +98,8 @@ Per-document labels (`labels/<document-id>.json`):
 |---|---|
 | `schemaVersion` | must be `1` |
 | `documentId` | anonymous ID, must match the manifest entry |
-| `documentFile` | DOCX path relative to the manifest |
+| `documentFile` | DOCX path relative to the manifest, identifying the same file as the manifest entry |
+| `documentSha256` | Lowercase SHA-256 of the exact DOCX bytes independently labelled. Required for evaluation. The example omits it because it has no source document. |
 | `labelledBy` | provenance of the independent labels (person/process, never the checker) |
 | `sanitizationState` | `sanitized` / `synthetic` / `local-only` |
 | `labels[]` | one entry per (document, CheckItem) pair — see below |
@@ -135,11 +146,20 @@ To unblock, follow this workflow:
      `"sanitizationState": "local-only"`; never commit it.
 3. Assign stable anonymous IDs (`hist-001`, `hist-002`, …) and copy the
    sanitized files to `validation/corpus-local/` (or an approved location).
-4. Freeze the baseline JSON used for the run (export via 检查项管理 or copy
-   the production `baseline.json`); record its `baselineId` in the manifest
-   notes. Do not edit the baseline while labels are being produced.
+4. Freeze the saved baseline for the intended market. In the desktop app,
+   save the market's checklist, record its market ID and close all instances
+   before taking the copy. Find the market ID in
+   `<AppDataLocation>/markets/catalog/index.json` and copy the original bytes
+   from `<AppDataLocation>/markets/<marketId>/baseline.json` and, if needed
+   for recovery, its adjacent `baseline.json.bak` into an isolated corpus
+   directory. Confirm the intended saved copy and set `baselineFile` to
+   its primary filename in the corpus. Record the market ID and baseline ID
+   in the manifest notes. The report identifies whether the copied backup
+   supplied the data. Keep the source and frozen copies intact while
+   labelling. The root `baseline.json` is the legacy single-baseline file.
 5. A human reviewer — who has not looked at checker output — fills
    `labels/<id>.json` per the schema above:
+   - hash the final DOCX bytes and record the digest in `documentSha256`;
    - label every (document, item) pair that can be judged from the document;
    - include ambiguous and unsupported cases; anything not safely labelable
      gets `includeInMetrics: false` with an explicit `exclusionReason`;
@@ -168,3 +188,63 @@ To unblock, follow this workflow:
 The harness uses only the production path (`import_document` →
 `verify_document`); it never re-implements matching. Without a real corpus it
 has nothing to measure — see `reports/` for measured results once available.
+
+
+### Metric scopes
+
+The report's historical cohort includes only `local-only` and `sanitized`
+documents and their labelled cases. Use `compute_metrics(results,
+cohort="synthetic")` for fixture diagnostics isolated from history.
+The CLI rejects repeated DOCX byte digests across all manifest IDs and cohorts.
+Metric calculation and Markdown rendering check the recorded digests in saved
+reports before selecting a cohort. Older schema 1 records without a digest
+remain in their original cohort. Content uniqueness cannot be established
+for those records.
+Document coverage rates count each historical document once, including
+documents with excluded item labels. A labelled coverage difference is
+also included in case correctness and the discrepancy table.
+
+Strike accuracy scores one labelled document-item pair. The machine report
+lists requirement locations and their observed strike coverage. Ambiguous
+identity hits, including shared GN heading locators, remain visible with
+`ambiguous: true` and do not contribute to the score. Shared heading rows
+add `sharedHeading: true` and the original half-open `matchedSpan` alongside
+`requirementSpan`. Two items may claim disjoint terms in the same heading.
+Repeated fields at the same hit and requirement span appear once.
+A configured occurrence can still be `PARTIAL`. Use
+`UNKNOWN` if any contributing span is unknown. Use `PARTIAL` for a partially
+struck occurrence or mixed active and struck locations. Uniform locations
+retain their common coverage. Heading locators and redundant overlap hits
+do not stand in for requirement locations.
+
+### Review timing
+
+The CLI does not collect review durations. To render timing, add a
+`reviewTiming` object to a local copy of the machine result before calling
+`compute_metrics` and `render_report`. Each sample identifies a document in
+that run, the review group, and elapsed seconds from an independently
+recorded human review. The following invented example shows the input shape.
+
+```json
+{
+  "reviewTiming": {
+    "source": "human-review",
+    "procedure": "Stopwatch from opening the document until review is recorded.",
+    "samples": [
+      {"documentId": "hist-001", "group": "manual-only", "seconds": 180},
+      {"documentId": "hist-002", "group": "tool-assisted", "seconds": 130}
+    ]
+  }
+}
+```
+
+The historical report uses samples for documents labelled `local-only` or
+`sanitized`. It counts exclusions for unknown or out-of-cohort documents,
+unknown groups, invalid records and durations. Durations must be positive
+finite JSON numbers representable as floats. Both groups need at least one
+eligible sample. The report gives sample counts, medians and the assisted
+median minus the manual median in seconds and as a percentage of the manual
+median. The calculation uses the exact numeric midpoints of the recorded
+samples and rounds each output when producing JSON numbers.
+Missing provenance, legacy unlinked duration arrays, incomplete
+groups and a non-finite derived percentage result in `NOT MEASURED`.

@@ -14,7 +14,9 @@ contains document identity, coverage, lifecycle and results.
 `BaselineValidationIssue` / `BaselineValidationResult` separate errors from
 warnings. `BaselineLoadResult` carries items, identity, provenance and failure.
 Entry points are `import_document`, `verify_document`, `validate_baseline`,
-`load_baseline_from` and `save_baseline_to`.
+`load_market_baseline`, `save_market_baseline` and the market catalog
+operations. Explicit-path validation and legacy clients retain the
+`load_baseline_from` and `save_baseline_to` entry points.
 
 ## Inputs, outputs and data flow
 

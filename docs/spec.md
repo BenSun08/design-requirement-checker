@@ -12,8 +12,8 @@ Commercial-vehicle electrical/software engineers prepare order-specific
 《设计开发要求》 (design and development requirements) documents. The
 first release serves engineers checking UK drive-module requirements. They
 look for expected functions and interpret wording and deletion formatting.
-The approved next-version workflow extends this work to multiple markets
-and to master/slave domain controllers (§14).
+The current workflow covers multiple markets and master/slave domain
+controllers through the same verification entry point.
 
 The Design Requirement Checker is a **local desktop application** that checks
 a selected `.docx` against an engineer-maintained checklist baseline and
@@ -26,7 +26,9 @@ evidence.
 
 ## 2. Current milestone
 
-**v0.1 Internal Demo** (2026-09-23). These three states are distinct:
+**v0.1 Internal Demo** closed on 2026-09-23. The published v1.0.0 release
+uses the single-baseline workflow. The current source implements the
+multi-market desktop workflow. These three validation states are distinct:
 
 ```text
 Internal Demo Ready  ≠  Production Ready  ≠  Pilot Approved
@@ -46,7 +48,8 @@ collaboration features.
 The implemented workflow:
 
 ```text
-maintain baseline (检查项管理)
+select shared market (当前市场)
+→ maintain its checklist (检查项管理)
 → import DOCX (导入 DOCX, file dialog)
 → explicit verification (开始核查, cancellable)
 → review summary counts
@@ -73,8 +76,8 @@ Interface language: simplified Chinese. Documentation: English.
 | F08 | Deterministic offline checking: same document, baseline and rule revision yield equivalent results; no network needed | Implemented |
 | F09 | Explain evidence: raw text, matched term, transformations and all relevant candidates are inspectable | Implemented |
 | F10 | Failures distinct from absence: a failed extraction never produces an all-missing report; partial supported-scope coverage is visibly LIMITED | Implemented |
-| F11 | Select one current market for document review and checklist management. Protect pending edits on switch and verify the retained document against that market's saved, enabled items (§14). | Design approved. Desktop implementation pending. |
-| F12 | Maintain the local market list by adding an empty market, renaming a market and confirming deletion of a market and its saved checklist (§14). | Prototyped. Desktop delivery unscheduled. |
+| F11 | Select one current market for document review and checklist management. Protect pending edits on switch and verify the retained document against that market's saved, enabled items (§14). | Implemented on main. |
+| F12 | Maintain the local market list by adding an empty market, renaming a market and confirming deletion of a market and its saved checklist (§14). | Implemented on main. |
 
 ## 5. Domain model
 
@@ -152,6 +155,13 @@ the configured phrase or alias span used for description and parameter
 comparison when the identity is unambiguous. A name and a phrase from
 different check items claiming the same span are ambiguous.
 
+An owner-approved policy applies when sentence- or clause-leading `禁止`
+immediately precedes a positive identity hit. Keep the raw source and forward
+requirement span, and flag the item for manual review. For example, the
+positive baseline `开启高压输出` requires review against `禁止开启高压输出`.
+`禁止断电；开启高压输出`, `解除禁止后开启高压输出` and an expected
+description beginning with `禁止` are outside this rule.
+
 A matched body heading starting with `GN<number>:` scopes a function section
 up to the next such heading or the document end. A unique top-level table
 with a unique `功能描述` header in its first row identifies the description
@@ -160,7 +170,12 @@ from its first to its last nonblank paragraph with line breaks in document
 order and compare the resulting text to the baseline under N1–N3.
 Existing spaces or line breaks in the baseline can match the paragraph
 separators. Preserve the source paragraphs and runs for inspection.
-Identity hits remain available as location evidence.
+Identity hits remain available as location evidence. An unknown or fully
+struck heading cannot supply the sole identity for an active description.
+Keep both locations available for review.
+When multiple items claim one GN heading, mark each heading identity hit
+as ambiguous even when the matched spans do not overlap. Preserve its
+original spans and strike coverage as diagnostic evidence.
 Another item claiming the heading, an uncertain column or continuation,
 or excluded content in the linked table requires manual review.
 The review pane opens on a linked description when available, preserves
@@ -219,8 +234,21 @@ revisions, text boxes, content controls, field codes, footnote/endnote
 references, smart tags, `altChunk`, nested/invalid hyperlink structures,
 header/footer content. Malformed, protected or unreadable files fail
 explicitly with categorized errors — never a fabricated all-missing report.
-Ingestion keeps paragraphs as separate blocks. Only GN description
-comparison combines paragraphs within a reliably identified cell.
+Ingestion keeps paragraphs as separate blocks. Unsupported inline content
+leaves a visible boundary at its original position, including the start or
+end of a reconstructed paragraph. Identity and requirement spans cannot
+cross the omission. Search each visible segment independently for all
+four fields, retaining non-overlapping matches per term within that segment.
+Normalize whitespace separately on either side. A forward requirement span
+truncated by an omission
+before its delimiter cannot establish a description comparison. Trailing
+layout whitespace alone does not close a sentence before an omission. Table
+coordinates retain excluded revision positions when numbering subsequent
+rows. Tracked run, paragraph and table property changes also produce a
+coverage warning. Extraction reads the current properties and keeps prior
+property snapshots outside the checked scope. Header and footer variants
+containing only block content controls are also excluded and reported. Only GN
+description comparison combines paragraphs within a reliably identified cell.
 
 ## 8. Review workspace UX
 
@@ -262,12 +290,14 @@ default window is 1440 × 900 with a 1024 × 600 minimum.
 
 ## 9. Baseline management
 
-In the implemented release, 检查项管理 opens a checklist workspace over one
-local baseline:
+检查项管理 opens a checklist workspace for the selected market:
 
 - Add/edit dialog: required code (unique), name, detection phrase; optional
   expected description, category, notes; aliases one per line. Stable
-  `item_id`/`alias_id` survive edits and restarts.
+  `item_id`/`alias_id` survive edits and restarts. An unchanged alias retains
+  its original text and notes, including legacy leading or trailing spaces
+  and line endings. When an item has a multiline alias, the dialog shows a
+  field for each existing alias and a separate field for appending new ones.
 - Expected descriptions, aliases and notes use multiline editors. The
   resizable editor defaults to 760 × 640 (minimum 560 × 520); its form
   scrolls at smaller sizes while save/cancel remain reachable. Management
@@ -285,27 +315,42 @@ local baseline:
   saved and retains the pending edits.
 - Saving invalidates current results; rerun required. Baseline edits never
   silently corrupt or discard the saved data (see §10).
-- No multi-baseline, customer/order templates, roles or synchronization in
-  this version.
+- Each market owns a single baseline. Customer/order templates, roles and
+  synchronization remain outside the workspace.
 
 ## 10. Persistence behavior
 
-The implemented release stores one local baseline as UTF-8 JSON (`schemaVersion = 1`) at
-`QStandardPaths.AppDataLocation / baseline.json` (on Windows under the
-per-user AppData directory — never beside the executable), with
-`baseline.json.bak` backup recovery, two-temp-file atomic save and strict
-validation. Full contract:
+Under `QStandardPaths.AppDataLocation`, each market stores a UTF-8 v1 JSON
+baseline at `markets/<marketId>/baseline.json` with adjacent
+`baseline.json.bak`. The independent catalog at `markets/catalog/index.json`
+owns active and retired market IDs, selection and the legacy assignment
+record. It also uses schema version 1. See the two-temp-file save,
+backup and upgrade contract:
 [constitution.md §9](constitution.md).
 
+Before replacing either member, saving checks both existing files for
+readability and schema compatibility. Failure to establish their state
+blocks the write and retains the draft for retry. A readable but corrupt
+primary is never rotated over a usable backup.
+
 The application directory can be replaced by a newer build at any time; the
-user baseline directory survives replacement.
+user data directory survives replacement. The single-baseline v1
+application reads only the root `baseline.json` and `baseline.json.bak`.
+v2 market changes are never copied back automatically.
 
 ## 11. Error / recovery behavior
 
+- Selecting a replacement DOCX clears the previous document, results,
+  selected evidence and result query immediately. Search and filters leave
+  import failure details in place.
 - Import failure: categorized explicit error (file-access / invalid or
   unreadable document / unexpected parser error); state stays consistent;
   never an all-missing success.
 - Cancelled verification: no result set shown; cancelled ≠ completed.
+- Closing with unsaved checklist changes offers save and close, explicit
+  discard, or cancel. A failed save leaves the window open with its draft.
+  If a worker is still active, the window defers the decision until the
+  worker has retired.
 - Stale background outcomes (superseded generation or document) are ignored.
 - Startup baseline conditions are distinct, explicit banners: normal /
   no-baseline / backup-recovered / corrupt-load-error / unsupported-schema.
@@ -319,7 +364,8 @@ user baseline directory survives replacement.
 - Offline: no network dependency at runtime; no telemetry.
 - Source DOCX bytes unchanged (verified by hashing in tests).
 - Responsive: import/verification off the UI thread; cancellation honored
-  per (item, block) checkpoint.
+  before each (item, block) candidate scan, before association and
+  classification, and before result publication.
 - Scale: designed for tens–hundreds of items and hundreds–thousands of
   blocks; demonstrated near 3,000 blocks × 100 items at ~1.1 s in the S6
   spike.
@@ -347,7 +393,7 @@ user baseline directory survives replacement.
 - DPI / Chinese-input / long-description formal validation matrices on
   Windows not executed.
 
-## 14. Future Features
+## 14. Market workflows and future features
 
 Future features are *defined* here, *phased* in
 [plan.md §8](plan.md) and *scheduled* in [tasks.md](tasks.md). None may be
@@ -359,9 +405,9 @@ first required step of the governance rule in
 
 **Status.** The owner approved the market selection workflow demonstrated by
 the [interactive prototype](../prototype/multi-market/index.html).
-The next desktop version is tracked in [issue #26](https://github.com/BenSun08/design-requirement-checker/issues/26).
-Sections 3–13 and 15 describe the implemented single-baseline release, with
-F11 identified separately in the requirements table.
+F11 was tracked in [issue #26](https://github.com/BenSun08/design-requirement-checker/issues/26)
+and is implemented on main with F12 through
+[PR #28](https://github.com/BenSun08/design-requirement-checker/pull/28).
 
 #### Problem statement
 
@@ -414,18 +460,40 @@ the checklist. Both controller families use the same entry point.
   `开始核查` while edits are pending, when there is no ready document, when
   no items are enabled, or while a run is in progress. Explain pending edits
   or an empty scope where the reviewer would start the run.
+- While another process holds the storage lock, market operations return
+  promptly with retry feedback. The existing selection and draft remain
+  available. A retry rechecks the current saved data under the same lock.
 - A clean switch updates both tabs immediately. Keep the imported document.
   Clear the previous results, summary and evidence selection. Show the new
   scope and prompt the engineer to rerun. With no imported document, keep
   the import view and update its market and count.
 - If a catalog refresh reveals that another instance retired the current
   market, keep any unsaved draft attached to its original ID in memory.
-  Mark the selection as retired and refuse saves. Switching away requires
-  explicit discard while the draft is dirty.
+  Mark the selection as retired and block save and verification. Restoring
+  the draft to its original values does not reactivate the retired market.
+  Switching away requires explicit discard while the draft is dirty.
+- Check the saved market snapshot at verification dispatch and before result
+  publication. Catalog refresh also detects a changed snapshot. Invalidate
+  the run, retain the imported document and draft, and require reloading
+  the market before another run. The current market's reload button remains
+  available with a single active market. Reload keeps the imported document
+  and asks before discarding a draft. If an explicit reload encounters
+  a busy lock, an unreadable baseline or an incompatible version, retain
+  the draft, invalidate the previous run and block verification until the
+  saved scope is confirmed. Lock contention prompts a reload retry without
+  claiming the baseline has changed. A readable backup alone does not
+  complete an explicit reload while the primary cannot be checked.
 - Before saving, compare the loaded baseline with the current market
   baseline under the market transaction lock. If the saved baseline has
-  changed, refuse to overwrite it and retain the draft. To resume editing
-  from the latest baseline, record the draft edits before reloading.
+  changed, refuse to overwrite it and retain the draft. A conflicting
+  or unconfirmed saved snapshot invalidates the displayed review even
+  when Save was clicked without editing the checklist. This includes
+  failure to lock or read the catalog and external market retirement.
+  Retain the document and any edits. Retry a contended save or reload
+  the market. Use market management to refresh membership if the market
+  was removed. To resume editing
+  from the latest baseline, record the draft edits and click
+  `重新加载基准`.
 - A readable backup remains available for review when the file pair
   cannot be confirmed. Refuse to save and retain any draft until the
   market is reloaded with a confirmed baseline.
@@ -496,9 +564,9 @@ Changes made in one version after the upgrade stay in that version's files.
 
 ### Market administration (F12)
 
-**Status.** The [interactive prototype](../prototype/multi-market/index.html)
-demonstrates the workflow. Desktop delivery is unscheduled and depends on
-the market-scoped workspace in F11.
+**Status.** Market administration is implemented on main over the F11
+workspace. The [interactive prototype](../prototype/multi-market/index.html)
+preserves the original browser interactions.
 
 #### Problem statement
 
@@ -569,7 +637,9 @@ its saved checklist.
   the visible change after the market catalog commits. A failure before
   commit retains the selection, checklist state and dialog input for
   retry. A file cleanup failure after deletion commits leaves the market
-  removed and reports cleanup pending for retry.
+  removed and reports cleanup pending for retry. Market management also
+  shows a retry action when a completed legacy assignment's staging copy
+  remains, including after its retired destination's file pair is gone.
 - If adding, renaming or switching markets encounters a catalog write
   error, check the previous and intended states against the catalog
   within the same transaction. Apply the change if the intended state
@@ -658,7 +728,7 @@ implementation:
 - Cloud / shared baselines
 - Rule-version management workflows
 
-## 15. Acceptance criteria (implemented baseline)
+## 15. Desktop acceptance criteria
 
 1. A supported local DOCX can be checked offline without modifying its bytes.
 2. Enabled baseline items produce reproducible results or explicit

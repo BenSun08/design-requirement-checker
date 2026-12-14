@@ -327,6 +327,8 @@ def worker_window(qapp, monkeypatch):
 
     yield create
     for window in windows:
+        # Tests that leave an intentional draft explicitly clean it up at teardown.
+        window._management_page.load_items(window._check_items)
         window.close()
         assert _process_until(qapp, lambda: not window._active_threads, timeout_ms=5000)
     qapp.processEvents()
@@ -2234,6 +2236,27 @@ class TestWindowDisplay:
         assert "header-content-not-checked" in window._warnings_label.text()
         window.close()
 
+    @pytest.mark.parametrize("revision", ["rPrChange", "pPrChange", "tblPrChange"])
+    def test_format_revision_is_limited_and_visible(self, qapp, tmp_path, revision) -> None:
+        path = fixtures.build_review_format_revision(tmp_path / "properties.docx", revision)
+        original = path.read_bytes()
+        document = import_document(path)
+        assert isinstance(document, Document)
+        assert document.coverage is Coverage.LIMITED
+        assert document.warnings == ("tracked-revisions-unsupported",)
+        assert document.limited_table_indices == ({0} if revision == "tblPrChange" else set())
+        assert [(b.text, b.block_id) for b in document.blocks] == [
+            ("可见正文", "body:p0"),
+            ("可见表格", "t0r0c0:table-cell:p0"),
+        ]
+        assert all(run.effective_strike is False for block in document.blocks for run in block.runs)
+        window = MainWindow()
+        window.show_import_outcome(document)
+        assert not window._warnings_label.isHidden()
+        assert "tracked-revisions-unsupported" in window._warnings_label.text()
+        window.close()
+        assert path.read_bytes() == original
+
     def test_failure_outcome_shows_explicit_error(self, qapp) -> None:
         window = MainWindow()
         failure = ImportFailure(
@@ -3748,6 +3771,48 @@ def test_f12_stale_market_draft_cannot_overwrite_another_window(
     assert (primary.read_bytes(), backup.read_bytes()) == before
 
 
+def test_market_save_retries_unreadable_backup(f11_window, monkeypatch):
+    from pathlib import Path
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import baseline_store as store
+
+    window, _ = f11_window
+    primary = store.market_baseline_path(store.default_path(), "UK")
+    backup = primary.with_suffix(".json.bak")
+    backup.write_bytes(b'{"schemaVersion":2,"baselineId":"future","items":[]}')
+    original = primary.read_bytes(), backup.read_bytes()
+    saved = window._market_baseline
+    errors, successes = [], []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: errors.append(args[-1]))
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: successes.append(args[-1]))
+    window._nav_tabs.setCurrentIndex(1)
+    page = window._management_page
+    _market_action(page, "禁用").click()
+    draft = page.current_items()
+    read = Path.read_bytes
+
+    def deny(path):
+        if path == backup:
+            raise PermissionError("read denied")
+        return read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", deny)
+        _market_action(page, "保存基准").click()
+    assert not successes and "重试" in errors[-1]
+    assert window._market_baseline == saved and window._has_pending_draft()
+    assert page.current_items() == draft and _market_action(page, "启用").isEnabled()
+    _market_action(page, "保存基准").click()
+    assert not successes and "不兼容" in errors[-1]
+    assert (primary.read_bytes(), backup.read_bytes()) == original
+    backup.write_bytes(original[0])
+    _market_action(page, "保存基准").click()
+    assert len(successes) == 1 and not window._has_pending_draft()
+    assert store.load_baseline(primary)[0] == draft
+
+
 @pytest.mark.parametrize("obstacle", ["unreadable", "directory"])
 def test_f11_unconfirmed_backup_is_viewable_but_cannot_be_saved(f11_window, monkeypatch, obstacle):
     from pathlib import Path
@@ -3817,3 +3882,902 @@ def test_f11_unconfirmed_backup_is_viewable_but_cannot_be_saved(f11_window, monk
     items, _, source = store.load_baseline(primary)
     assert source.value == "primary"
     assert not items[0].enabled
+
+
+def test_review_cancel_rejects_already_queued_completion(qapp) -> None:
+    document = _document(_block("body:p0", "功能"))
+    window = MainWindow(check_items=(_item(),))
+    try:
+        window.set_document(document)
+        generation = window.start_verification()
+        window._verification_scope = window._snapshot_verification_scope(document, generation)
+        window._cancel_event = threading.Event()
+        completed = _completed_outcome(document)
+        window._cancel_button.click()
+        assert window._on_verification_finished(completed, generation)
+        assert window.state is UiState.CANCELLED
+        assert window.results == ()
+    finally:
+        window.close()
+
+
+def test_review_failed_reimport_clears_old_results_and_query(
+    qapp, tmp_path, monkeypatch, worker_window
+):
+    from PySide6.QtWidgets import QFileDialog
+
+    valid = fixtures.build_normal(tmp_path / "valid.docx")
+    invalid = tmp_path / "invalid.docx"
+    invalid.write_bytes(b"not a Word package")
+    files = iter((valid, invalid))
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", lambda *args, **kwargs: (str(next(files)), "")
+    )
+    window = worker_window(check_items=(_item("a", "plain"),))
+    window._empty_import_button.click()
+    assert _process_until(qapp, lambda: window.state is UiState.READY)
+    old_document = window._document
+    old_generation = window._op_generation
+    window._run_button.click()
+    assert _process_until(qapp, lambda: window.state is UiState.COMPLETED)
+    window._filter_buttons["已配置"].click()
+    window._search_input.setText(window.results[0].check_item.code)
+    assert window._result_list.currentItem() is not None
+    assert window._detail_result is not None
+
+    window._import_button.click()
+    assert window.state is UiState.IMPORTING
+    assert window.results == ()
+    assert window._result_list.count() == 0
+    assert window._detail_result is None
+    assert window._search_input.text() == ""
+    assert window._filter_buttons["全部"].isChecked()
+    assert _process_until(qapp, lambda: window.state is UiState.FAILED)
+    assert window._document is None
+    assert window._result_list.count() == 0
+    assert not window._on_import_finished(old_document, old_generation)
+    assert "无法读取所选文件" in window._detail_view.toPlainText()
+    window._search_input.setText("more")
+    window._filter_buttons["仅异常"].click()
+    assert window._result_list.count() == 0
+    assert "无法读取所选文件" in window._detail_view.toPlainText()
+
+
+def test_review_restoring_retired_draft_does_not_enable_verification(f12_window, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application as app
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    document = _document(_block("body:p0", "功能"))
+    window.set_document(document)
+    window._nav_tabs.setCurrentIndex(1)
+    page = window._management_page
+    _market_action(page, "禁用").click()
+    assert window._has_pending_draft()
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: None)
+    window.apply_market_catalog(app.delete_market(app.prepare_market_deletion("UK")).catalog)
+    _market_action(page, "启用").click()
+    assert not window._has_pending_draft()
+    assert window._document is document
+    assert window._current_market_id() == "UK"
+    assert not window._run_button.isEnabled()
+    window._on_run_clicked()
+    assert window._thread is None
+
+
+@pytest.mark.parametrize("refresh_first", [True, False])
+def test_review_new_run_rechecks_baseline_changed_by_another_instance(f12_window, refresh_first):
+    from dataclasses import replace
+
+    from design_requirement_checker import application as app
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    document = _document(_block("body:p0", "功能"))
+    window.set_document(document)
+    assert window._run_button.isEnabled()
+    app.save_market_baseline("UK", (replace(window._check_items[0], enabled=False),))
+    if refresh_first:
+        window.apply_market_catalog(app.current_market_catalog())
+        assert not window._run_button.isEnabled()
+    window._on_run_clicked()
+    assert window._thread is None
+    assert not window._run_button.isEnabled()
+    assert "重新加载" in window._scope_label.text()
+    assert window._document is document and window.results == ()
+
+
+def test_review_verification_publication_rechecks_saved_market_snapshot(
+    qapp, f12_window, monkeypatch
+):
+    from dataclasses import replace
+
+    from design_requirement_checker import application as app
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    document = _document(_block("body:p0", "功能"))
+    window.set_document(document)
+    entered = threading.Event()
+    release = threading.Event()
+    real_verify = app.verify_document
+
+    def held_verification(*args, **kwargs):
+        outcome = real_verify(*args, **kwargs)
+        entered.set()
+        assert release.wait(5)
+        return outcome
+
+    monkeypatch.setattr(app, "verify_document", held_verification)
+    window._run_button.click()
+    try:
+        assert entered.wait(5)
+        app.save_market_baseline("UK", (replace(window._check_items[0], enabled=False),))
+    finally:
+        release.set()
+    assert _process_until(qapp, lambda: not window._active_threads)
+    assert window._document is document
+    assert not window._run_button.isEnabled()
+    assert window.results == ()
+    assert "重新加载" in window._scope_label.text()
+
+
+@pytest.mark.parametrize("decision", ["save", "discard", "cancel", "failed-save"])
+def test_review_close_protects_working_draft(f12_window, monkeypatch, decision):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    window._nav_tabs.setCurrentIndex(1)
+    _market_action(window._management_page, "禁用").click()
+    draft = window._management_page.current_items()
+    observed = []
+    timer = QTimer(window)
+    timer.setSingleShot(True)
+
+    def answer():
+        box = QApplication.activeModalWidget()
+        if isinstance(box, QMessageBox):
+            observed.append(box.text())
+            role = {
+                "save": QMessageBox.ButtonRole.AcceptRole,
+                "failed-save": QMessageBox.ButtonRole.AcceptRole,
+                "discard": QMessageBox.ButtonRole.DestructiveRole,
+                "cancel": QMessageBox.ButtonRole.RejectRole,
+            }[decision]
+            next(button for button in box.buttons() if box.buttonRole(button) == role).click()
+
+    timer.timeout.connect(answer)
+    if decision == "failed-save":
+
+        def denied(*args, **kwargs):
+            raise OSError("injected close-time save failure")
+
+        monkeypatch.setattr(store, "save_baseline", denied)
+        monkeypatch.setattr(QMessageBox, "critical", lambda *args: None)
+
+    timer.start(0)
+    closed = window.close()
+    timer.stop()
+    assert observed == ["当前检查项有未保存的更改。关闭窗口前要保存吗？"]
+    assert closed is (decision in ("save", "discard"))
+    assert window.isVisible() is (not closed)
+    assert app.load_market_baseline("UK").items == (draft if decision == "save" else (_item("uk"),))
+    if not closed:
+        assert window._management_page.current_items() == draft
+        assert window._has_pending_draft()
+        assert not window._close_requested
+
+
+def test_review_delayed_close_prompts_once_after_retiring_worker(qapp, f12_window, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from design_requirement_checker import application as app
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    window._nav_tabs.setCurrentIndex(1)
+    _market_action(window._management_page, "禁用").click()
+    draft = window._management_page.current_items()
+    entered = threading.Event()
+    release = threading.Event()
+    prompts = []
+
+    def held_import(_path):
+        entered.set()
+        assert release.wait(5)
+        return _document(_block("body:p0", "功能"))
+
+    monkeypatch.setattr(app, "import_document", held_import)
+    original_exec = QMessageBox.exec
+
+    def answer_cancel(box):
+        prompts.append(box.text())
+        QTimer.singleShot(0, lambda: QApplication.activeModalWidget().escapeButton().click())
+        return original_exec(box)
+
+    monkeypatch.setattr(QMessageBox, "exec", answer_cancel)
+    window._start_import("held.docx")
+    try:
+        assert entered.wait(5)
+        assert not window.close()
+        assert not prompts and window.isVisible()
+        assert window._management_page.current_items() == draft
+    finally:
+        release.set()
+    assert _process_until(qapp, lambda: not window._close_requested)
+    assert prompts == ["当前检查项有未保存的更改。关闭窗口前要保存吗？"]
+    assert not window._active_threads
+    assert window.state is UiState.EMPTY
+    assert window.isVisible()
+    assert window._management_page.current_items() == draft
+    assert window._import_button.isEnabled()
+
+
+@pytest.mark.parametrize("operation", ["switch", "reload", "save", "open", "rename", "delete"])
+def test_review_gui_returns_while_market_lock_is_held(qapp, f12_window, monkeypatch, operation):
+    from contextlib import contextmanager
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+    from design_requirement_checker.ui.market_dialog import MarketDialog
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: errors.append(args[-1]))
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: None)
+
+    @contextmanager
+    def hold_lock():
+        held = threading.Event()
+        release = threading.Event()
+        released_by_gui = []
+
+        def holder():
+            with store.market_transaction():
+                held.set()
+                # The timeout only bounds failure under the former blocking code.
+                released_by_gui.append(release.wait(2))
+
+        thread = threading.Thread(target=holder)
+        thread.start()
+        try:
+            assert held.wait(5)
+            yield
+            # The holding thread can only release normally when Qt handles this timer.
+            QTimer.singleShot(0, release.set)
+            assert _process_until(qapp, release.is_set)
+        finally:
+            release.set()
+            thread.join(5)
+        assert not thread.is_alive()
+        assert released_by_gui == [True]
+
+    if operation == "switch":
+        with hold_lock():
+            window._market_selector.setCurrentIndex(window._market_selector.findData("IT"))
+        assert window._current_market_id() == "UK"
+        assert errors
+        window._market_selector.setCurrentIndex(window._market_selector.findData("IT"))
+        assert window._current_market_id() == "IT"
+    elif operation == "reload":
+        replacement = (_item("new", "重新加载"),)
+        app.save_market_baseline("UK", replacement)
+        button = _market_action(window, "重新加载基准")
+        with hold_lock():
+            button.click()
+        assert errors and window._check_items == (_item("uk"),)
+        button.click()
+        assert window._check_items == replacement
+    elif operation == "save":
+        window._nav_tabs.setCurrentIndex(1)
+        page = window._management_page
+        _market_action(page, "禁用").click()
+        draft = page.current_items()
+        with hold_lock():
+            _market_action(page, "保存基准").click()
+        assert errors and window._has_pending_draft()
+        assert page.current_items() == draft
+        assert app.load_market_baseline("UK").items == (_item("uk"),)
+        _market_action(page, "保存基准").click()
+        assert app.load_market_baseline("UK").items == draft
+    elif operation == "open":
+        opened = []
+        monkeypatch.setattr(MarketDialog, "exec", lambda self: opened.append(True))
+        with hold_lock():
+            window._manage_markets_button.click()
+        assert not opened and errors
+        window._manage_markets_button.click()
+        assert opened == [True]
+    else:
+
+        def manage(dialog):
+            dialog._market_table.selectRow(1)
+            if operation == "rename":
+                _market_action(dialog, "编辑市场").click()
+                dialog._market_name_input.setText("Italia")
+                button = _market_action(dialog, "保存市场")
+            else:
+                monkeypatch.setattr(dialog, "_confirm_deletion", lambda confirmation: True)
+                button = dialog._delete
+            with hold_lock():
+                button.click()
+            assert "使用" in dialog._market_feedback.text()
+            assert app.current_market_catalog().require_market("IT").display_name == "意大利"
+            if operation == "rename":
+                assert dialog._market_name_input.text() == "Italia"
+                assert not dialog._name_editor.isHidden()
+                button.click()
+                assert app.current_market_catalog().require_market("IT").display_name == "Italia"
+            else:
+                button.click()
+                assert "IT" not in {
+                    entry.market_id for entry in app.current_market_catalog().active_markets
+                }
+
+        _with_market_dialog(window, manage)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ("开", "启高压输出", "开〔有内容未检查〕启高压输出"),
+        ("", "开启高压输出", "〔有内容未检查〕开启高压输出"),
+        ("开启高压输出", "", "开启高压输出〔有内容未检查〕"),
+        ("", "", "〔有内容未检查〕"),
+    ],
+)
+def test_review_preview_marks_hidden_inline_content_without_changing_source_offsets(
+    tmp_path, before, after, expected
+):
+    document = import_document(
+        fixtures.build_review_inline_control(tmp_path / "preview.docx", before, after)
+    )
+    assert isinstance(document, Document)
+    preview = QTextDocument()
+    preview.setHtml(format_blocks_html(document))
+    assert expected in preview.toPlainText()
+    assert "或关" not in preview.toPlainText()
+    assert document.blocks[0].text_gaps == (len(before),)
+    assert [(r.start_offset, r.end_offset) for r in document.blocks[0].runs] == [
+        (start, end)
+        for start, end in [(0, len(before)), (len(before), len(before + after))]
+        if end > start
+    ]
+
+
+def test_only_market_reload_keeps_document_draft_decision_and_rejects_late_run(
+    qapp, f12_window, tmp_path, monkeypatch
+):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    from design_requirement_checker import application as app
+
+    window, _ = f12_window
+    window.apply_market_catalog(app.delete_market(app.prepare_market_deletion("IT")).catalog)
+    assert window._market_selector.count() == 1
+    path = fixtures.build_normal(tmp_path / "one-market.docx")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(path), ""))
+    window._empty_import_button.click()
+    assert _process_until(qapp, lambda: window.state is UiState.READY)
+    document = window._document
+    old_items = window._check_items
+    saved = (_item("new", "plain"),)
+    entered, release = threading.Event(), threading.Event()
+    verify = app.verify_document
+
+    def hold(*args, **kwargs):
+        outcome = verify(*args, **kwargs)
+        entered.set()
+        assert release.wait(5)
+        return outcome
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app, "verify_document", hold)
+        window._run_button.click()
+        try:
+            assert entered.wait(5)
+            app.save_market_baseline("UK", saved)
+            window.apply_market_catalog(app.current_market_catalog())
+            assert not window._run_button.isEnabled()
+            assert "重新加载" in window._scope_label.text()
+            window._nav_tabs.setCurrentIndex(1)
+            _market_action(window._management_page, "禁用").click()
+            draft = window._management_page.current_items()
+            reload = _market_action(window, "重新加载基准")
+            assert reload.isVisible() and reload.isEnabled()
+
+            questions = []
+            _answer_market_delete(QMessageBox.StandardButton.No, questions)
+            reload.click()
+            assert questions and "放弃" in questions[-1]
+            assert window._management_page.current_items() == draft
+            assert window._check_items == old_items and not window._run_button.isEnabled()
+            _answer_market_delete(QMessageBox.StandardButton.Yes, questions)
+            reload.click()
+            assert window._document is document
+            assert window._check_items == window._management_page.current_items() == saved
+            assert app.load_market_baseline("UK").items == saved
+            assert window._run_button.isEnabled()
+        finally:
+            release.set()
+        assert _process_until(qapp, lambda: not window._active_threads)
+    assert window.results == () and window._result_list.count() == 0
+    window._nav_tabs.setCurrentIndex(0)
+    window._run_button.click()
+    assert _process_until(qapp, lambda: window.state is UiState.COMPLETED)
+    (result,) = window.results
+    assert result.check_item == saved[0] and result.status is CheckStatus.CONFIGURED
+    assert window._document is document
+
+
+@pytest.mark.parametrize("retire", [False, True])
+def test_market_manager_retries_only_completed_legacy_copy(
+    qapp, worker_window, tmp_path, monkeypatch, retire
+):
+    from pathlib import Path
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    legacy = tmp_path / "baseline.json"
+    monkeypatch.setattr(store, "default_path", lambda: legacy)
+    backup = legacy.with_suffix(".json.bak")
+    store.save_baseline(legacy, (_item("current"),), "root-id")
+    store.save_baseline(backup, (_item("previous"),), "backup-id")
+    originals = (legacy.read_bytes(), backup.read_bytes())
+    catalog = app.initialize_market_catalog()
+    window = worker_window(
+        market="UK", catalog=catalog, market_baseline=app.load_market_baseline("UK")
+    )
+    window.show()
+    primary = tmp_path / "markets" / "IT" / "baseline.json"
+    stage = primary.with_name(".legacy-copy")
+    unlink = Path.unlink
+
+    def deny_stage(path, *args, **kwargs):
+        if path == stage:
+            raise PermissionError("stage still in use")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", deny_stage)
+        receipt = app.assign_legacy_baseline(app.inspect_legacy_baseline(), "IT")
+        assert receipt.status.value == "completed" and stage.read_bytes() == originals[0]
+        if retire:
+            app.save_market_baseline("IT", (_item("later"),))
+            cleanup = app.delete_market(app.prepare_market_deletion("IT"))
+            assert cleanup.catalog.retired_markets[0].cleanup_state == "complete"
+            assert not primary.exists() and not primary.with_suffix(".json.bak").exists()
+        index = tmp_path / "markets" / "catalog" / "index.json"
+        original_catalog = index.read_bytes()
+
+        def retry_denied(dialog):
+            retry = _market_action(dialog, "重试清理")
+            assert retry.isVisible() and retry.isEnabled()
+            assert "清理待重试" in dialog._market_feedback.text()
+            retry.click()
+            assert "stage still in use" in dialog._market_feedback.text()
+            assert retry.isVisible() and stage.exists()
+
+        _with_market_dialog(window, retry_denied)
+
+    def retry_allowed(dialog):
+        retry = _market_action(dialog, "重试清理")
+        assert retry.isVisible()
+        retry.click()
+        assert retry.isHidden() and "已完成" in dialog._market_feedback.text()
+        assert not stage.exists()
+
+    _with_market_dialog(window, retry_allowed)
+    assert "已完成" in window.statusBar().currentMessage()
+    assert index.read_bytes() == original_catalog
+    assert app.recover_legacy_assignment() == receipt
+    assert (legacy.read_bytes(), backup.read_bytes()) == originals
+    if not retire:
+        assert primary.read_bytes() == originals[0]
+
+
+def test_multiline_legacy_alias_survives_append_and_market_save(f12_window, monkeypatch):
+    from dataclasses import replace
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker.domain import CheckItemAlias
+
+    window, _ = f12_window
+    original = CheckItemAlias("legacy-multi", " 第一行\r\n第二行 ", "原备注")
+    single = CheckItemAlias("old-single", "第三行", "另一条备注")
+    item = replace(_item("legacy"), aliases=(original, single))
+    app.save_market_baseline("UK", (item,))
+    window._activate_market("UK")
+    window._nav_tabs.setCurrentIndex(1)
+    page = window._management_page
+
+    def append_alias():
+        editor = QApplication.activeModalWidget()
+        editor._aliases_edit.append("追加别名")
+        _market_action(editor, "保存检查项").click()
+
+    QTimer.singleShot(0, append_alias)
+    _market_action(page, "编辑").click()
+    assert window._has_pending_draft()
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: None)
+    _market_action(page, "保存基准").click()
+    assert not window._has_pending_draft()
+    (reopened,) = app.load_market_baseline("UK").items
+    assert reopened.aliases[:2] == (original, single)
+    (new,) = reopened.aliases[2:]
+    assert new.text == "追加别名" and new.notes == ""
+    assert new.alias_id not in ("", original.alias_id, single.alias_id)
+
+
+def test_only_market_failed_reload_invalidates_completed_run(
+    f12_window, qapp, tmp_path, monkeypatch
+):
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application as app
+
+    window, _ = f12_window
+    window.apply_market_catalog(app.delete_market(app.prepare_market_deletion("IT")).catalog)
+    document = _document(_block("body:p0", "功能"))
+    window.set_document(document)
+    window._run_button.click()
+    assert _process_until(qapp, lambda: window.state is UiState.COMPLETED)
+    assert window.results and window._result_list.count() == 1
+    primary = tmp_path / "markets/UK/baseline.json"
+    original = primary.read_bytes()
+    primary.write_bytes(b'{"schemaVersion":99}')
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda parent, title, text: errors.append(text))
+
+    reload = _market_action(window, "重新加载基准")
+    reload.click()
+    assert errors and "99" in errors[-1]
+    assert window._document is document and window.state is UiState.READY
+    assert window.results == () and window._result_list.count() == 0
+    assert not window._detail_view.toPlainText() and window._summary_cards_row.isHidden()
+    assert not window._run_button.isEnabled() and reload.isEnabled()
+    primary.write_bytes(original)
+    reload.click()
+    assert window._run_button.isEnabled() and not window.results
+
+
+def _busy_reload(window, qapp):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import baseline_store as store
+
+    messages = []
+
+    def respond():
+        box = qapp.activeModalWidget()
+        if isinstance(box, QMessageBox):
+            messages.append(box.text())
+            if yes := box.button(QMessageBox.StandardButton.Yes):
+                QTimer.singleShot(0, respond)
+                yes.click()
+            else:
+                box.accept()
+
+    reload = _market_action(window, "重新加载基准")
+    with store.market_transaction():
+        QTimer.singleShot(0, respond)
+        reload.click()
+    qapp.processEvents()
+    assert messages and "重试" in messages[-1]
+    assert window.state is UiState.READY
+    assert not window.results and window._result_list.count() == 0
+    assert not window._detail_view.toPlainText() and window._summary_cards_row.isHidden()
+    assert not window._run_button.isEnabled() and not window._cancel_button.isEnabled()
+    assert reload.isVisible() and reload.isEnabled()
+    assert window._scope_label.isVisible() and "重新加载" in window._scope_label.text()
+    assert "无法确认" in window._doc_state_label.text()
+    assert (
+        "变化" not in window._scope_label.text() and "已变更" not in window._doc_state_label.text()
+    )
+    assert window._market_selector.count() == 1 and window._current_market_id() == "UK"
+    return reload
+
+
+@pytest.mark.parametrize("changed,dirty", [(False, False), (True, False), (True, True)])
+def test_only_market_busy_reload_invalidates_results_and_keeps_draft(
+    f12_window, qapp, tmp_path, monkeypatch, changed, dirty
+):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    from design_requirement_checker import application as app
+
+    window, _ = f12_window
+    window.apply_market_catalog(app.delete_market(app.prepare_market_deletion("IT")).catalog)
+    path = fixtures.build_normal(tmp_path / "reload.docx")
+    original = path.read_bytes()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(path), ""))
+    window._empty_import_button.click()
+    assert _process_until(
+        qapp, lambda: window.state is UiState.READY and not window._active_threads
+    )
+    document = window._document
+    window._run_button.click()
+    assert _process_until(
+        qapp, lambda: window.state is UiState.COMPLETED and not window._active_threads
+    )
+    assert window._result_list.count() == 1 and window._summary_cards_row.isVisible()
+    assert window._detail_view.toPlainText() and window.results[0].status is CheckStatus.MISSING
+    if dirty:
+        window._nav_tabs.setCurrentIndex(1)
+        _market_action(window._management_page, "禁用").click()
+        draft = window._management_page.current_items()
+        window._nav_tabs.setCurrentIndex(0)
+    if changed:
+        app.save_market_baseline("UK", (_item("new", "plain"),))
+    reload = _busy_reload(window, qapp)
+    assert window._document is document and window._has_pending_draft() is dirty
+    if dirty:
+        _answer_market_delete(QMessageBox.StandardButton.No, [])
+        reload.click()
+        assert window._management_page.current_items() == draft
+        assert window._has_pending_draft() and not window._run_button.isEnabled()
+        _answer_market_delete(QMessageBox.StandardButton.Yes, [])
+    reload.click()
+    assert window._run_button.isEnabled() and not window.results and not window._has_pending_draft()
+    assert "请重新加载" not in window.statusBar().currentMessage()
+    window._run_button.click()
+    assert _process_until(
+        qapp, lambda: window.state is UiState.COMPLETED and not window._active_threads
+    )
+    (result,) = window.results
+    assert result.check_item == (_item("new", "plain") if changed else _item("uk"))
+    assert result.status is (CheckStatus.CONFIGURED if changed else CheckStatus.MISSING)
+    assert window._document is document and path.read_bytes() == original
+
+
+@pytest.mark.parametrize("terminal", ["success", "cancelled", "error"])
+def test_only_market_busy_reload_retires_late_worker_after_fresh_run(
+    f12_window, qapp, monkeypatch, terminal
+):
+    from design_requirement_checker import application as app
+
+    window, _ = f12_window
+    window.apply_market_catalog(app.delete_market(app.prepare_market_deletion("IT")).catalog)
+    document = _document(_block("body:p0", "功能"))
+    window.set_document(document)
+    entered, release = threading.Event(), threading.Event()
+
+    def hold(doc, items, *, cancel_check):
+        if items != (_item("uk"),):
+            return verify_document(doc, items, cancel_check=cancel_check)
+        outcome = verify_document(doc, items)
+        entered.set()
+        assert release.wait(10)
+        if terminal == "error":
+            raise RuntimeError("late worker")
+        if terminal == "cancelled":
+            return verify_document(doc, items, cancel_check=cancel_check)
+        return outcome
+
+    monkeypatch.setattr(app, "verify_document", hold)
+    window._run_button.click()
+    try:
+        assert entered.wait(5)
+        old_thread = window._thread
+        cancel = window._cancel_event
+        app.save_market_baseline("UK", (_item("new", "其他"),))
+        reload = _busy_reload(window, qapp)
+        assert cancel.is_set() and window._active_threads == [old_thread]
+        reload.click()
+        window._run_button.click()
+        assert _process_until(
+            qapp,
+            lambda: window.state is UiState.COMPLETED and window._active_threads == [old_thread],
+        )
+        fresh = window.results
+        assert fresh[0].check_item == _item("new", "其他")
+        assert fresh[0].status is CheckStatus.MISSING
+        detail = window._detail_view.toPlainText()
+        assert detail
+    finally:
+        release.set()
+    assert _process_until(qapp, lambda: not window._active_threads)
+    assert not window._worker_for_thread and not window._thread_for_generation
+    assert window.state is UiState.COMPLETED and window.results == fresh
+    assert window._document is document and window._detail_view.toPlainText() == detail
+    assert window._result_list.count() == 1 and window._summary_cards_row.isVisible()
+    assert window._run_button.isEnabled() and not window._cancel_button.isEnabled()
+
+
+@pytest.mark.parametrize("transient", [True, False])
+def test_busy_reload_retry_cannot_confirm_an_unreadable_primary(
+    f12_window, qapp, monkeypatch, transient
+):
+    from pathlib import Path
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    window, _ = f12_window
+    window.apply_market_catalog(app.delete_market(app.prepare_market_deletion("IT")).catalog)
+    document = _document(_block("body:p0", "最新"))
+    window.set_document(document)
+    window._nav_tabs.setCurrentIndex(1)
+    _market_action(window._management_page, "禁用").click()
+    draft = window._management_page.current_items()
+    window._nav_tabs.setCurrentIndex(0)
+    latest = (_item("latest", "最新"),)
+    app.save_market_baseline("UK", latest)
+    reload = _busy_reload(window, qapp)
+    path = store.market_baseline_path(store.default_path(), "UK")
+    read = Path.read_bytes
+    denied = False
+
+    def fail(file):
+        nonlocal denied
+        if file == path and (not transient or not denied):
+            denied = True
+            raise PermissionError("primary unavailable")
+        return read(file)
+
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: errors.append(args[-1]))
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", fail)
+        _answer_market_delete(QMessageBox.StandardButton.Yes, [])
+        reload.click()
+        assert denied and errors and "无法确认" in errors[-1]
+        assert window._management_page.current_items() == draft and window._has_pending_draft()
+        assert not window._run_button.isEnabled() and reload.isEnabled()
+        assert window._document is document and not window.results
+    _answer_market_delete(QMessageBox.StandardButton.Yes, [])
+    reload.click()
+    assert window._check_items == latest and not window._has_pending_draft()
+    window._run_button.click()
+    assert _process_until(
+        qapp, lambda: window.state is UiState.COMPLETED and not window._active_threads
+    )
+    assert (
+        window.results[0].check_item == latest[0]
+        and window.results[0].status is CheckStatus.CONFIGURED
+    )
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_market_save_detects_stale_review_even_without_edits(
+    f12_window, qapp, monkeypatch, dirty, unreadable
+):
+    from pathlib import Path
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    window, _ = f12_window
+    window.apply_market_catalog(app.delete_market(app.prepare_market_deletion("IT")).catalog)
+    document = _document(_block("body:p0", "最新"))
+    window.set_document(document)
+    window._run_button.click()
+    assert _process_until(
+        qapp, lambda: window.state is UiState.COMPLETED and not window._active_threads
+    )
+    assert window.results and window._summary_cards_row.isVisible()
+    page = window._management_page
+    window._nav_tabs.setCurrentIndex(1)
+    if dirty:
+        _market_action(page, "禁用").click()
+    draft = page.current_items()
+    latest = (_item("latest", "最新"),)
+    app.save_market_baseline("UK", latest)
+    primary = store.market_baseline_path(store.default_path(), "UK")
+    read = Path.read_bytes
+
+    def deny(file):
+        if file == primary:
+            raise PermissionError("primary unavailable")
+        return read(file)
+
+    messages = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: messages.append(args[-1]))
+    with monkeypatch.context() as patch:
+        if unreadable:
+            patch.setattr(Path, "read_bytes", deny)
+        _market_action(page, "保存基准").click()
+    assert messages and ("无法确认" if unreadable else "另一实例") in messages[-1]
+    window._nav_tabs.setCurrentIndex(0)
+    assert window._market_reload_required and window.state is UiState.READY
+    assert window._document is document and window._has_pending_draft() is dirty
+    assert page.current_items() == draft and not window.results
+    assert window._result_list.count() == 0 and not window._detail_view.toPlainText()
+    assert window._summary_cards_row.isHidden() and not window._run_button.isEnabled()
+    assert "重新加载" in window._scope_label.text()
+    assert ("草稿" in window.statusBar().currentMessage()) is dirty
+    assert app.load_market_baseline("UK").items == latest
+    if dirty:
+        _answer_market_delete(QMessageBox.StandardButton.Yes, [])
+    _market_action(window, "重新加载基准").click()
+    assert window._check_items == latest and window._run_button.isEnabled()
+
+
+@pytest.mark.parametrize("obstacle", ["retired", "catalog", "lock-file", "busy"])
+@pytest.mark.parametrize("dirty", [False, True])
+def test_save_cannot_confirm_market_scope(f12_window, qapp, monkeypatch, obstacle, dirty):
+    from contextlib import nullcontext
+    from pathlib import Path
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    document = _document(_block("body:p0", "文档"))
+    window.set_document(document)
+    window._run_button.click()
+    assert _process_until(
+        qapp, lambda: window.state is UiState.COMPLETED and not window._active_threads
+    )
+    assert window.results and window._summary_cards_row.isVisible()
+    window._nav_tabs.setCurrentIndex(1)
+    page = window._management_page
+    if dirty:
+        _market_action(page, "禁用").click()
+    draft = page.current_items()
+    if obstacle == "retired":
+        app.delete_market(app.prepare_market_deletion("UK"))
+    original = app.load_market_baseline("UK")
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: errors.append(args[-1]))
+    original_open = Path.open
+
+    def deny(path, *args, **kwargs):
+        if path.name == ".lock":
+            raise PermissionError("lock file")
+        return original_open(path, *args, **kwargs)
+
+    def fail(path):
+        raise OSError("catalog unavailable")
+
+    with monkeypatch.context() as patch:
+        if obstacle == "catalog":
+            patch.setattr(store, "load_market_workspace", fail)
+        if obstacle == "lock-file":
+            patch.setattr(Path, "open", deny)
+        with store.market_transaction() if obstacle == "busy" else nullcontext():
+            _market_action(page, "保存基准").click()
+    window._nav_tabs.setCurrentIndex(0)
+    assert window._market_reload_required and not window.results
+    assert errors and "无法确认" in errors[-1] and "磁盘写入错误" not in errors[-1]
+    assert window._document is document and window._current_market_id() == "UK"
+    assert not window._run_button.isEnabled() and not window._cancel_button.isEnabled()
+    assert not window._detail_view.toPlainText() and window._summary_cards_row.isHidden()
+    assert window._result_list.count() == 0 and "重新加载" in window._scope_label.text()
+    assert page.current_items() == draft and window._has_pending_draft() is dirty
+    assert app.load_market_baseline("UK") == original
+    if obstacle == "retired":
+        window.apply_market_catalog(app.current_market_catalog())
+        assert window._current_market_id() == ("UK" if dirty else "IT")
+        assert not app.load_market_baseline("UK").ok
+        assert window._retired_draft is dirty
+    else:
+        if dirty:
+            _answer_market_delete(QMessageBox.StandardButton.Yes, [])
+        _market_action(window, "重新加载基准").click()
+        assert window._run_button.isEnabled() and not window.results

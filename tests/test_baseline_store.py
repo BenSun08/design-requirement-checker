@@ -786,3 +786,101 @@ class TestUnsupportedSchemaSaveProtection:
         assert source is BaselineLoadSource.PRIMARY
         assert bid == "recovery-bid"
         assert [i.item_id for i in items] == ["fresh"]
+
+
+def _review_v1_payload() -> dict:
+    return {
+        "schemaVersion": 1,
+        "baselineId": "v1-original",
+        "items": [
+            {
+                "item_id": "shared",
+                "code": "A",
+                "name": "功能甲",
+                "detection_phrase": "开启甲",
+                "aliases": [{"alias_id": "original", "text": " 旧别名 ", "notes": "原备注"}],
+            },
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        ("schemaVersion", True),
+        ("baselineId", " \t\u3000"),
+        ("item_id", " "),
+        ("code", " "),
+        ("name", " "),
+        ("detection_phrase", " "),
+        ("alias_id", " "),
+        ("text", " "),
+        ("duplicate", None),
+    ],
+)
+def test_review_invalid_payload_is_never_used_as_baseline_or_legacy_candidate(tmp_path, malformed):
+    from design_requirement_checker.baseline_store import read_legacy_candidate
+
+    path = tmp_path / "baseline.json"
+    backup = path.with_suffix(".json.bak")
+    original = _review_v1_payload()
+    backup_bytes = json.dumps(original, ensure_ascii=False).encode()
+    backup.write_bytes(backup_bytes)
+    damaged = _review_v1_payload()
+    key, value = malformed
+    if key == "duplicate":
+        damaged["items"].append(
+            {"item_id": "shared", "code": "B", "name": "功能乙", "detection_phrase": "开启乙"}
+        )
+    elif key in ("schemaVersion", "baselineId"):
+        damaged[key] = value
+    elif key in ("alias_id", "text"):
+        damaged["items"][0]["aliases"][0][key] = value
+    else:
+        damaged["items"][0][key] = value
+    corrupt_bytes = json.dumps(damaged, ensure_ascii=False).encode()
+    path.write_bytes(corrupt_bytes)
+
+    items, baseline_id, source = load_baseline(path)
+    assert source is BaselineLoadSource.BACKUP
+    assert baseline_id == "v1-original"
+    assert items[0].aliases == (CheckItemAlias("original", " 旧别名 ", "原备注"),)
+    assert items[0].enabled and items[0].expected_description == ""
+    candidate, raw = read_legacy_candidate(path)
+    assert candidate.source == "backup"
+    assert raw == backup_bytes
+    assert path.read_bytes() == corrupt_bytes
+    assert backup.read_bytes() == backup_bytes
+
+
+def test_review_duplicate_item_ids_cannot_replace_valid_pair(tmp_path):
+    from dataclasses import replace
+
+    from design_requirement_checker.application import save_baseline_to
+
+    path = tmp_path / "baseline.json"
+    backup = path.with_suffix(".json.bak")
+    first = _item("first", "开启甲")
+    second = replace(first, code="B", name="功能乙", detection_phrase="开启乙")
+    save_baseline(path, (first,), "v1")
+    save_baseline(path, (first,), "v1")
+    before = path.read_bytes(), backup.read_bytes()
+
+    for save in (save_baseline, save_baseline_to):
+        with pytest.raises(ValueError, match="item_id"):
+            save(path, (first, second), "v1")
+        assert (path.read_bytes(), backup.read_bytes()) == before
+
+
+def test_review_save_distinguishes_required_unsupported_backup(tmp_path):
+    from design_requirement_checker.baseline_store import UnsupportedBaselineSchemaError
+
+    path = tmp_path / "baseline.json"
+    backup = path.with_suffix(".json.bak")
+    path.write_bytes(b"{damaged")
+    backup.write_text('{"schemaVersion":2,"baselineId":"future","items":[]}')
+    before = path.read_bytes(), backup.read_bytes()
+
+    with pytest.raises(UnsupportedBaselineSchemaError):
+        save_baseline(path, (_item("replacement"),), "v1")
+    assert (path.read_bytes(), backup.read_bytes()) == before

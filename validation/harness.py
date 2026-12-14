@@ -10,28 +10,34 @@ The harness is pure evaluation tooling (validation/), not product runtime.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import platform
 import subprocess
 import sys
+import tempfile
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from design_requirement_checker import application
 from design_requirement_checker.application import (
     ImportFailure,
     VerificationState,
     import_document,
-    load_baseline_from,
     verify_document,
 )
-from design_requirement_checker.domain import RULE_REVISION, CheckResult
+from design_requirement_checker.baseline_store import load_baseline_with_provenance
+from design_requirement_checker.domain import RULE_REVISION, CheckResult, CheckStatus, MatchType
 from validation.schema import (
     DocumentLabels,
     ValidationManifest,
-    load_document_labels,
-    load_manifest,
+    load_manifest_and_labels,
+    register_document_digest,
+    same_input_file,
 )
 
 #: Sentinel for "this dimension was not evaluated" (not labelled, or not
@@ -62,6 +68,7 @@ class CaseRecord:
     observed_status: str | None
     observed_comparison: str
     observed_strike: str
+    strike_evidence: tuple[dict[str, Any], ...]
     observed_coverage: str
     observed_review_reasons: tuple[str, ...]
     observed_comparison_reason: str
@@ -69,31 +76,41 @@ class CaseRecord:
     correct_status: bool
     correct_comparison: bool
     correct_strike: bool
+    correct_coverage: bool
     notes: str
 
 
-def _observed_strike(result: CheckResult) -> str:
-    """Derive the observed strike condition of a result for comparison.
-
-    This is a presentation of evidence, not a new classification: MISSING has
-    no evidence, STRUCK_OUT means every qualifying occurrence is fully struck,
-    CONFIGURED means active evidence, and UNRESOLVED reports the primary
-    evidence's coverage when available.
-    """
-    if result.status is not None:
-        if result.status.value == "missing":
-            return "NONE"
-        if result.status.value == "struck-out":
-            return "FULL"
-        if result.status.value == "configured":
-            return "NONE"
-    if result.evidence:
-        primary = next(
-            (e for e in result.evidence if e.evidence_id == result.primary_evidence_id),
-            result.evidence[0],
-        )
-        return primary.strike_coverage.value.upper()
-    return NOT_EVALUATED
+def _observed_strike(result: CheckResult) -> tuple[str, tuple[dict[str, Any], ...]]:
+    """Score one (document, item) across its distinct requirement source spans."""
+    locations = {}
+    for evidence in result.evidence:
+        if evidence.match_type is MatchType.EXPECTED_DESCRIPTION:
+            continue
+        if not evidence.ambiguous and evidence.comparison_blocker in (
+            "function-table-locator",
+            "overlapping-identity-hit",
+        ):
+            continue
+        # Shared heading terms can have distinct raw hits within one forward span.
+        hit = evidence.matched_span if evidence.shared_heading else None
+        row = {
+            "blockId": evidence.block_id,
+            "requirementSpan": list(evidence.requirement_span),
+            "coverage": _token(evidence.strike_coverage.value),
+            "ambiguous": evidence.ambiguous,
+        }
+        if hit is not None:
+            row.update(sharedHeading=True, matchedSpan=list(hit))
+        locations[(evidence.block_id, evidence.requirement_span, evidence.ambiguous, hit)] = row
+    source = tuple(locations.values())
+    coverages = {row["coverage"] for row in source if not row["ambiguous"]}
+    if not coverages:
+        return ("NONE" if result.status is CheckStatus.MISSING else NOT_EVALUATED), source
+    if "UNKNOWN" in coverages:
+        return "UNKNOWN", source
+    if len(coverages) == 1:
+        return coverages.pop(), source
+    return "PARTIAL", source
 
 
 def compare_case(
@@ -113,11 +130,12 @@ def compare_case(
         observed_status = None
         observed_comparison = NOT_EVALUATED
         observed_strike = NOT_EVALUATED
+        strike_evidence = ()
     else:
         observed_resolution = _token(result.resolution.value)
         observed_status = _token(result.status.value) if result.status else None
         observed_comparison = _token(result.comparison_state.value)
-        observed_strike = _observed_strike(result)
+        observed_strike, strike_evidence = _observed_strike(result)
 
     correct_resolution = observed_resolution == label.expected_resolution
     # Status is only meaningful when both sides are RESOLVED.
@@ -150,6 +168,7 @@ def compare_case(
         observed_status=observed_status,
         observed_comparison=observed_comparison,
         observed_strike=observed_strike,
+        strike_evidence=strike_evidence,
         observed_coverage=observed_coverage,
         observed_review_reasons=result.review_reasons if result else (),
         observed_comparison_reason=result.comparison_reason if result else "",
@@ -157,22 +176,47 @@ def compare_case(
         correct_status=correct_status,
         correct_comparison=correct_comparison,
         correct_strike=correct_strike,
+        correct_coverage=label.expected_coverage in (None, observed_coverage),
         notes=label.notes,
     )
 
 
-def _git_sha() -> str:
-    try:
-        out = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+def _checker_provenance() -> dict[str, Any]:
+    module = Path(application.__file__).resolve()
+    # Inherited Git settings can redirect discovery, the index and the object database.
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(module.parent), *args],
+            env=env,
             capture_output=True,
             text=True,
             check=True,
             timeout=10,
-        )
-        return out.stdout.strip() or "unknown"
-    except Exception:
-        return "unknown"
+        ).stdout.strip()
+
+    commit, dirty = "unknown", None
+    try:
+        # An installed wheel can sit inside another checkout's virtualenv.
+        # Only use Git when the package source itself is tracked there.
+        root = Path(git("rev-parse", "--show-toplevel")).resolve()
+        if module == root / "src/design_requirement_checker/application.py":
+            git("ls-files", "--error-unmatch", "--", module.name)
+            head = git("rev-parse", "--verify", "HEAD")
+            dirty = bool(git("status", "--porcelain", "--untracked-files=normal"))
+            commit = head
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return {
+        "gitCommit": commit,
+        "gitWorktreeDirty": dirty,
+        "checkerModule": str(module),
+        "checkerSourceSha256": {
+            path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(module.parent.glob("*.py"))
+        },
+    }
 
 
 def reproducibility_metadata(
@@ -182,7 +226,7 @@ def reproducibility_metadata(
 ) -> dict[str, Any]:
     """Run metadata for reproducibility. Never used for pass/fail behavior."""
     return {
-        "gitCommit": _git_sha(),
+        **_checker_provenance(),
         "ruleRevision": RULE_REVISION,
         "validationSchemaVersion": 1,
         "documentCount": len(manifest.documents),
@@ -194,7 +238,7 @@ def reproducibility_metadata(
     }
 
 
-def run_validation(manifest_path: Path) -> dict[str, Any]:
+def run_validation(manifest_path: Path, *, out_path: Path | None = None) -> dict[str, Any]:
     """Evaluate the whole manifest; returns the machine-readable result dict.
 
     Raises ``RuntimeError`` when a referenced document cannot be imported or
@@ -202,24 +246,36 @@ def run_validation(manifest_path: Path) -> dict[str, Any]:
     all-missing measurement.
     """
     manifest_path = Path(manifest_path)
-    manifest = load_manifest(manifest_path)
+    manifest, labelled_documents, manifest_digest = load_manifest_and_labels(manifest_path)
     base = manifest_path.parent
 
-    baseline = load_baseline_from(base / manifest.baseline_file)
-    if not baseline.ok or baseline.items is None:
-        raise RuntimeError(f"baseline load failed: {baseline.error}")
+    primary_path = base / manifest.baseline_file
+    backup_path = primary_path.with_suffix(primary_path.suffix + ".bak")
+    baseline = load_baseline_with_provenance(primary_path)
+    if baseline.path is None:
+        raise RuntimeError(f"baseline load failed: no baseline at {primary_path}")
+    inputs = [manifest_path, primary_path, backup_path]
+    for entry in manifest.documents:
+        inputs.extend((base / entry.document_file, base / entry.labels_file))
+    if out_path is not None:
+        _check_report_destination(out_path, inputs)
     check_items = baseline.items
 
     cases: list[CaseRecord] = []
     document_reports: list[dict[str, Any]] = []
-    for entry in manifest.documents:
-        labels = load_document_labels(base / entry.labels_file)
+    document_ids_by_digest: dict[str, str] = {}
+    for entry, (labels, labels_digest) in zip(manifest.documents, labelled_documents, strict=True):
         doc_result = import_document(base / entry.document_file)
         if isinstance(doc_result, ImportFailure):
             raise RuntimeError(
                 f"document import failed for {entry.document_id}: "
                 f"{doc_result.reason} ({doc_result.detail})"
             )
+        if labels.document_sha256 != doc_result.content_fingerprint:
+            raise ValueError(f"missing or mismatched documentSha256 for {entry.document_id}")
+        register_document_digest(
+            document_ids_by_digest, entry.document_id, doc_result.content_fingerprint
+        )
         outcome = verify_document(doc_result, check_items)
         if outcome.state is not VerificationState.COMPLETED:
             raise RuntimeError(
@@ -255,6 +311,8 @@ def run_validation(manifest_path: Path) -> dict[str, Any]:
         document_reports.append(
             {
                 "documentId": entry.document_id,
+                "documentSha256": doc_result.content_fingerprint,
+                "labelsSha256": labels_digest,
                 "coverage": observed_coverage,
                 "coverageWarnings": list(doc_result.warnings),
                 "sanitizationState": labels.sanitization_state,
@@ -264,12 +322,22 @@ def run_validation(manifest_path: Path) -> dict[str, Any]:
 
     case_count = len(cases)
     excluded_count = sum(1 for c in cases if not c.include_in_metrics)
-    return {
-        "metadata": reproducibility_metadata(manifest, case_count, excluded_count),
+    metadata = reproducibility_metadata(manifest, case_count, excluded_count)
+    metadata["manifestSha256"] = manifest_digest
+    metadata["baselineSource"] = {
+        "role": baseline.source.value,
+        "path": os.path.relpath(baseline.path, base).replace(os.sep, "/"),
+        "sha256": baseline.sha256,
+    }
+    report = {
+        "metadata": metadata,
         "baselineId": baseline.baseline_id,
         "documents": document_reports,
         "cases": [_case_to_dict(c) for c in cases],
     }
+    if out_path is not None:
+        write_results(report, out_path, inputs=tuple(inputs))
+    return report
 
 
 def _case_to_dict(case: CaseRecord) -> dict[str, Any]:
@@ -290,6 +358,7 @@ def _case_to_dict(case: CaseRecord) -> dict[str, Any]:
             "status": case.observed_status,
             "comparison": case.observed_comparison,
             "strike": case.observed_strike,
+            "strikeEvidence": list(case.strike_evidence),
             "coverage": case.observed_coverage,
             "reviewReasons": list(case.observed_review_reasons),
             "comparisonReason": case.observed_comparison_reason,
@@ -299,6 +368,7 @@ def _case_to_dict(case: CaseRecord) -> dict[str, Any]:
             "status": case.correct_status,
             "comparison": case.correct_comparison,
             "strike": case.correct_strike,
+            "coverage": case.correct_coverage,
         },
         # Discrepancy classification is a human review step (T6.6); the
         # harness only leaves the placeholder here.
@@ -307,10 +377,41 @@ def _case_to_dict(case: CaseRecord) -> dict[str, Any]:
     }
 
 
-def write_results(results: dict[str, Any], out_path: Path) -> None:
+def _check_report_destination(out_path: Path, inputs: list[Path] | tuple[Path, ...]) -> None:
+    destination = out_path.resolve()
+
+    def filename_key(name: str) -> str:
+        # A missing file has no inode. Reserve canonical spellings in the same directory.
+        return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+    for path in inputs:
+        if same_input_file(path, out_path):
+            raise ValueError(f"report output collides with an input: {path}")
+        reserved = path.resolve()
+        if (
+            not reserved.exists()
+            and not destination.exists()
+            and filename_key(reserved.name) == filename_key(destination.name)
+            and same_input_file(reserved.parent, destination.parent)
+        ):
+            raise ValueError(f"report output collides with an input: {path}")
+
+
+def write_results(
+    results: dict[str, Any], out_path: Path, *, inputs: tuple[Path, ...] = ()
+) -> None:
     out_path = Path(out_path)
+    _check_report_destination(out_path, inputs)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(
-        json.dumps(results, ensure_ascii=False, indent=2, sort_keys=False) + "\n",
-        encoding="utf-8",
-    )
+    fd, temp_name = tempfile.mkstemp(dir=out_path.parent, prefix=".validation-", suffix=".tmp")
+    staging = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(results, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        _check_report_destination(out_path, inputs)
+        os.replace(staging, out_path)
+    finally:
+        staging.unlink(missing_ok=True)

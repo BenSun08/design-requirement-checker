@@ -1283,22 +1283,21 @@ def test_f11_restart_before_install(f11_legacy_root, monkeypatch, retry):
     assert _pair_snapshot(italy) == (None, None)
     assert app.selected_market() is Market.UK
     if retry == "complete":
-        assert app.assign_legacy_baseline(candidate, Market.IT).status.value == "completed"
+        receipt = app.assign_legacy_baseline(candidate, Market.IT)
+        assert receipt.status.value == "completed", receipt.detail
         assert _pair_snapshot(italy) == (raw, None)
     elif retry == "changed-source":
         changed = raw.replace(b"keep", b"revised")
         legacy.write_bytes(changed)
         assert app.assign_legacy_baseline(candidate, Market.IT).status.value == "conflict"
         assert _pair_snapshot(italy) == (None, None)
-        assert (
-            app.assign_legacy_baseline(app.inspect_legacy_baseline(), Market.IT).status.value
-            == "completed"
-        )
+        receipt = app.assign_legacy_baseline(app.inspect_legacy_baseline(), Market.IT)
+        assert receipt.status.value == "completed", receipt.detail
         assert _pair_snapshot(italy) == (changed, None)
     elif retry == "occupied":
         app.save_market_baseline(Market.IT, ())
         before = _pair_snapshot(italy)
-        assert app.recover_legacy_assignment().status.value == "conflict"
+        assert app.recover_legacy_assignment().status.value == "none"
         assert _pair_snapshot(italy) == before
     else:
         assert app.recover_legacy_assignment().status.value == "pending"
@@ -1306,6 +1305,77 @@ def test_f11_restart_before_install(f11_legacy_root, monkeypatch, retry):
     assert _pair_snapshot(uk) == (None, None)
     if retry != "changed-source":
         assert _pair_snapshot(legacy) == (raw, None)
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_windows_legacy_retry_tolerates_tunneled_creation_time_only_for_original_file(
+    f11_legacy_root, monkeypatch, replacement
+):
+    """NTFS can restore the previous name's creation time during a retry rename."""
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    legacy, backup, italy, uk, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    backup.write_bytes(raw.replace(b"keep", b"prior"))
+    original = _pair_snapshot(legacy)
+    candidate = app.inspect_legacy_baseline()
+    app.initialize_market_catalog()
+    stage = italy.with_name(".legacy-copy")
+
+    def interrupt(*args):
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_publish_legacy_copy", interrupt)
+        with pytest.raises(_SimulatedInterruption):
+            app.assign_legacy_baseline(candidate, "IT")
+
+    rename = store._rename_durably
+    lstat = Path.lstat
+    platform = store.sys
+    renamed = False
+
+    def rename_with_tunneling(source, destination, *, replace_existing):
+        nonlocal renamed
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "sys", platform)
+            rename(source, destination, replace_existing=replace_existing)
+        if destination == stage:
+            renamed = True
+            if replacement:
+                stage.rename(stage.with_name("original"))
+                stage.write_bytes(raw)
+
+    def metadata(path):
+        entry = lstat(path)
+        if path == stage and renamed:
+            return SimpleNamespace(
+                st_mode=entry.st_mode,
+                st_nlink=entry.st_nlink,
+                st_dev=entry.st_dev,
+                st_ino=entry.st_ino,
+                st_birthtime_ns=1,
+            )
+        return entry
+
+    with store.market_transaction(), monkeypatch.context() as patch:
+        patch.setattr(store, "sys", SimpleNamespace(platform="win32"))
+        patch.setattr(store, "_rename_durably", rename_with_tunneling)
+        patch.setattr(Path, "lstat", metadata)
+        result = store.assign_legacy_copy(legacy, candidate, "IT")
+    assert renamed and _pair_snapshot(legacy) == original and _pair_snapshot(uk) == (None, None)
+    if replacement:
+        assert result.status.value == "error" and not italy.exists()
+        assert stage.read_bytes() == raw and not stage.samefile(stage.with_name("original"))
+        assert app.current_market_catalog().legacy_assignment.status.value == "pending"
+    else:
+        assert result.status.value == "completed", result.detail
+        assert app.recover_legacy_assignment() == result
+        assert _pair_snapshot(italy) == (raw, None) and not stage.exists()
 
 
 @pytest.mark.parametrize("damage", ["none", "target", "intent"])
@@ -1848,6 +1918,59 @@ def test_f11_concurrent_first_saves_share_the_market_baseline_identity(
     assert _pair_snapshot(uk) == (None, None)
 
 
+@pytest.mark.parametrize("role", ["primary", "backup"])
+@pytest.mark.parametrize("fault", [PermissionError, OSError, FileNotFoundError])
+def test_market_save_refuses_unreadable_member(f11_legacy_root, monkeypatch, role, fault):
+    from pathlib import Path
+
+    from design_requirement_checker import application as app
+
+    _, _, _, primary, raw = f11_legacy_root
+    app.initialize_market_catalog()
+    app.save_market_baseline("UK", ())
+    backup = primary.with_suffix(".json.bak")
+    backup.write_bytes(raw)
+    protected = primary if role == "primary" else backup
+    original = _pair_snapshot(primary)
+    read = Path.read_bytes
+
+    def deny(path):
+        if path == protected:
+            raise fault("read denied")
+        return read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", deny)
+        with pytest.raises(OSError, match="read denied"):
+            app.save_market_baseline("UK", (), replace_damaged=True)
+    assert _pair_snapshot(primary) == original
+    assert app.save_market_baseline("UK", ())
+    assert backup.read_bytes() == original[0]
+
+
+def test_market_save_preserves_backup_with_unsupported_schema(f11_legacy_root):
+    from design_requirement_checker import application as app
+    from design_requirement_checker.baseline_store import UnsupportedBaselineSchemaError
+
+    legacy, _, _, primary, raw = f11_legacy_root
+    app.initialize_market_catalog()
+    app.save_market_baseline("UK", ())
+    backup = primary.with_suffix(".json.bak")
+    future_backup = raw.replace(b'"schemaVersion": 1', b'"schemaVersion": 2')
+    backup.write_bytes(future_backup)
+    saved = app.load_market_baseline("UK")
+    assert saved.source == "primary"
+    original_primary = primary.read_bytes()
+    replacement = CheckItem("new-item", "GN-2", "Cooling", "Enable cooling")
+
+    with pytest.raises(UnsupportedBaselineSchemaError, match="unsupported schemaVersion: 2"):
+        app.save_market_baseline("UK", (replacement,), expected=saved)
+
+    assert primary.read_bytes() == original_primary
+    assert backup.read_bytes() == future_backup
+    assert not legacy.exists()
+
+
 def test_f11_damaged_market_save_requires_same_files(f11_legacy_root):
     from design_requirement_checker import application as app
     from design_requirement_checker import baseline_store as store
@@ -2041,3 +2164,785 @@ def test_f12_market_lock_across_processes(f12_retirement, market_process, race):
         assert _pair_snapshot(italy) == before
 
     assert (_pair_snapshot(uk), legacy.read_bytes()) == unrelated
+
+
+def _high_voltage_item() -> CheckItem:
+    return CheckItem(
+        item_id="hv",
+        code="HV",
+        name="高压控制",
+        detection_phrase="开启",
+        expected_description="开启高压输出",
+    )
+
+
+@pytest.mark.parametrize(
+    ("revision", "placement"),
+    [
+        ("del", "row-properties"),
+        ("ins", "row-properties"),
+        ("moveFrom", "body"),
+        ("del", "cell"),
+        ("moveTo", "cell"),
+    ],
+)
+def test_review_revision_only_hit_is_excluded(tmp_path, revision, placement) -> None:
+    path = fixtures.build_review_revision(tmp_path / "tracked.docx", revision, placement)
+    source = path.read_bytes()
+    document = import_document(path)
+    assert isinstance(document, Document)
+    (result,) = verify_document(document, (_high_voltage_item(),)).results
+    assert document.coverage is Coverage.LIMITED
+    assert "tracked-revisions-unsupported" in document.warnings
+    assert document.limited_table_indices == (frozenset() if placement == "body" else {0})
+    assert result.status is CheckStatus.MISSING
+    assert not result.evidence
+    assert next(b.block_id for b in document.blocks if b.text == "正常行") == "t0r1c0:table-cell:p0"
+    assert path.read_bytes() == source
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "header",
+        "first_page_header",
+        "even_page_header",
+        "footer",
+        "first_page_footer",
+        "even_page_footer",
+    ],
+)
+def test_review_header_or_footer_containing_only_control(tmp_path, variant) -> None:
+    path = fixtures.build_review_header_footer_control(tmp_path / "part.docx", variant)
+    document = import_document(path)
+    assert isinstance(document, Document)
+    assert document.coverage is Coverage.LIMITED
+    assert document.warnings == (f"{variant.split('_')[-1]}-content-not-checked",)
+    assert [block.text for block in document.blocks] == ["正文"]
+
+
+@pytest.mark.parametrize(("before", "after"), [("开", "启高压输出"), ("开启", "高压输出")])
+def test_review_inline_gap_preserves_offsets_and_prevents_cross_gap_comparison(
+    tmp_path, before, after
+) -> None:
+    path = fixtures.build_review_inline_control(tmp_path / "gap.docx", before, after)
+    document = import_document(path)
+    assert isinstance(document, Document)
+    assert document.coverage is Coverage.LIMITED
+    (result,) = verify_document(document, (_high_voltage_item(),)).results
+    assert result.comparison_state is ComparisonState.NOT_COMPARED
+    if before == "开":
+        assert result.status is CheckStatus.MISSING
+        assert not result.evidence
+    else:
+        (evidence,) = result.evidence
+        assert evidence.requirement_span == (0, 2)
+        assert evidence.raw_text[evidence.matched_span[0] : evidence.matched_span[1]] == "开启"
+    assert [(r.text, r.start_offset, r.end_offset) for r in document.blocks[0].runs] == [
+        (before, 0, len(before)),
+        (after, len(before), len(before) + len(after)),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "comparison"),
+    [
+        ("开启高压输出", "", ComparisonState.NOT_COMPARED),
+        ("开启高压输出 ", "", ComparisonState.NOT_COMPARED),
+        ("开启高压输出　\t", "", ComparisonState.NOT_COMPARED),
+        ("开启高压输出　\t", "。", ComparisonState.NOT_COMPARED),
+        ("开启高压输出。　", "", ComparisonState.SAME),
+        ("开启高压输出。", "", ComparisonState.SAME),
+        ("", "开启高压输出", ComparisonState.SAME),
+    ],
+)
+def test_review_endpoint_gap_preserves_requirement_bounds(tmp_path, before, after, comparison):
+    path = fixtures.build_review_inline_control(tmp_path / "endpoint.docx", before, after)
+    original = path.read_bytes()
+    document = import_document(path)
+    assert isinstance(document, Document)
+    (result,) = verify_document(document, (_high_voltage_item(),)).results
+    assert document.coverage is Coverage.LIMITED
+    assert result.status is CheckStatus.CONFIGURED
+    assert result.comparison_state is comparison
+    phrase = next(e for e in result.evidence if e.match_type is MatchType.EXACT)
+    assert phrase.matched_span == (0, 2)
+    assert phrase.requirement_span == (0, 6)
+    assert phrase.comparison_state is comparison
+    (block,) = document.blocks
+    assert block.text_gaps == (len(before),)
+    assert [(run.text, run.start_offset, run.end_offset) for run in block.runs] == [
+        (text, start, start + len(text))
+        for text, start in ((before, 0), (after, len(before)))
+        if text
+    ]
+    assert path.read_bytes() == original
+
+
+def test_review_endpoint_gap_only_truncates_the_last_requirement(tmp_path):
+    text = "开启高压输出 关闭备用输出 "
+    document = import_document(
+        fixtures.build_review_inline_control(tmp_path / "pair.docx", text, "")
+    )
+    assert isinstance(document, Document)
+    backup = CheckItem(
+        item_id="backup",
+        code="BK",
+        name="备用控制",
+        detection_phrase="关闭",
+        expected_description="关闭备用输出",
+    )
+    first, last = verify_document(document, (_high_voltage_item(), backup)).results
+    assert first.comparison_state is ComparisonState.SAME
+    assert last.comparison_state is ComparisonState.NOT_COMPARED
+    assert first.status is last.status is CheckStatus.CONFIGURED
+    assert [
+        e.requirement_span
+        for result in (first, last)
+        for e in result.evidence
+        if e.match_type is MatchType.EXACT
+    ] == [(0, 6), (7, 13)]
+    assert document.blocks[0].text_gaps == (14,)
+
+
+@pytest.mark.parametrize("following", ["", "下一句"])
+def test_review_endpoint_gap_after_identity_with_sentence_terminator(tmp_path, following):
+    from dataclasses import replace
+
+    requirement = "开启高压输出。"
+    path = fixtures.build_review_inline_control(tmp_path / "complete.docx", requirement, following)
+    document = import_document(path)
+    assert isinstance(document, Document)
+    item = replace(
+        _high_voltage_item(), detection_phrase=requirement, expected_description=requirement
+    )
+    (result,) = verify_document(document, (item,)).results
+    assert result.status is CheckStatus.CONFIGURED
+    assert result.comparison_state is ComparisonState.SAME
+
+
+def test_omission_at_decimal_point_does_not_close_requirement(tmp_path):
+    from dataclasses import replace
+
+    prefix = "设为2."
+    document = import_document(
+        fixtures.build_review_inline_control(tmp_path / "decimal.docx", prefix, "5V")
+    )
+    assert isinstance(document, Document)
+    item = replace(_high_voltage_item(), detection_phrase=prefix, expected_description=prefix)
+    (result,) = verify_document(document, (item,)).results
+    assert result.status is CheckStatus.CONFIGURED
+    assert result.comparison_state is ComparisonState.NOT_COMPARED
+    hit = next(e for e in result.evidence if e.match_type is MatchType.EXACT)
+    assert hit.requirement_span == (0, 4)
+    assert hit.comparison_blocker == "requirement-span-association-uncertain"
+
+
+@pytest.mark.parametrize("leading", [True, False])
+def test_review_endpoint_gap_in_gn_heading_requires_review(tmp_path, leading):
+    heading = "GN36：票机延时退电功能"
+    path = fixtures.build_review_inline_control(
+        tmp_path / "heading.docx",
+        "" if leading else heading,
+        heading if leading else "",
+        gn_heading=True,
+    )
+    original = path.read_bytes()
+    result = TestGNTableVerification._verify(path, "延时30min后允许输出")
+    assert result.resolution is Resolution.UNRESOLVED
+    assert result.review_reasons == ("uncertain-function-table",)
+    assert result.comparison_state is ComparisonState.NOT_COMPARED
+    assert any(e.raw_text == heading for e in result.evidence)
+    assert any(e.block_id == "t0r1c0:table-cell:p0" for e in result.evidence)
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("text", "expected", "requires_review"),
+    [
+        ("禁止开启高压输出", "开启高压输出", True),
+        ("紧急状态； 禁止开启高压输出", "开启高压输出", True),
+        ("禁止断电；开启高压输出", "开启高压输出", False),
+        ("解除禁止后开启高压输出", "开启高压输出", False),
+        ("解除禁止开启高压输出", "开启高压输出", False),
+        ("禁止 开启高压输出", "开启高压输出", False),
+        ("禁止开启高压输出", "禁止开启高压输出", False),
+    ],
+)
+def test_review_leading_prohibition_policy(tmp_path, text, expected, requires_review) -> None:
+    from dataclasses import replace
+
+    document = import_document(fixtures.build_review_prohibition(tmp_path / "negation.docx", text))
+    assert isinstance(document, Document)
+    item = replace(
+        _high_voltage_item(),
+        detection_phrase="禁止开启" if expected.startswith("禁止") else "开启",
+        expected_description=expected,
+    )
+    (result,) = verify_document(document, (item,)).results
+    if requires_review:
+        assert result.status is None
+        assert result.review_reasons == ("leading-prohibition",)
+        assert result.comparison_state is ComparisonState.NOT_COMPARED
+    else:
+        assert result.status is CheckStatus.CONFIGURED
+        assert result.comparison_state is ComparisonState.SAME
+    start = text.index(item.detection_phrase)
+    assert any(
+        e.raw_text == text and e.requirement_span == (start, len(text))
+        for e in result.evidence
+        if e.match_type is MatchType.EXACT
+    )
+
+
+@pytest.mark.parametrize("heading_struck", [True, None])
+def test_review_inactive_heading_cannot_supply_only_identity(tmp_path, heading_struck) -> None:
+    expected = "延时30min后允许输出"
+    path = fixtures.build_gn_description_runs(
+        tmp_path / "gn.docx",
+        ((expected, False),),
+        heading_struck=heading_struck,
+        row_name="无标识",
+    )
+    result = TestGNTableVerification._verify(path, expected)
+    assert result.status is None
+    assert result.resolution is Resolution.UNRESOLVED
+    assert result.comparison_state is ComparisonState.NOT_COMPARED
+    assert any(e.raw_text == "GN36：票机延时退电功能" for e in result.evidence)
+    assert any(e.raw_text == expected for e in result.evidence)
+
+
+@pytest.mark.parametrize("stage", ["_collect_candidates", "_classify"])
+def test_review_cancellation_after_candidate_checkpoint(tmp_path, monkeypatch, stage) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from design_requirement_checker import matching
+
+    document = import_document(fixtures.build_review_prohibition(tmp_path / "cancel.docx"))
+    assert isinstance(document, Document)
+    entered = Event()
+    release = Event()
+    cancelled = Event()
+    original = getattr(matching, stage)
+
+    def hold_stage(*args):
+        returned = original(*args)
+        entered.set()
+        assert release.wait(5)
+        return returned
+
+    monkeypatch.setattr(matching, stage, hold_stage)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(
+            verify_document, document, (_high_voltage_item(),), cancelled.is_set
+        )
+        try:
+            assert entered.wait(5)
+            cancelled.set()
+        finally:
+            release.set()
+        outcome = future.result(timeout=5)
+    assert outcome.state is VerificationState.CANCELLED
+    assert outcome.results == ()
+
+
+def test_review_duplicate_item_identity_fails_verification_without_cross_association(tmp_path):
+    from dataclasses import replace
+
+    document = import_document(fixtures.build_review_prohibition(tmp_path / "same-id.docx"))
+    assert isinstance(document, Document)
+    a = _high_voltage_item()
+    b = replace(a, code="B", name="低压控制", detection_phrase="关闭低压", expected_description="")
+    outcome = verify_document(document, (a, b))
+    assert outcome.state is VerificationState.FAILED
+    assert outcome.results == ()
+
+
+@pytest.mark.parametrize("already_saved", [False, True])
+@pytest.mark.parametrize("next_action", ["reassign", "retire"])
+def test_review_interrupted_legacy_intent_does_not_strand_ordinary_save(
+    f11_legacy_root, monkeypatch, already_saved, next_action
+) -> None:
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    legacy, legacy_backup, italy, uk, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    legacy_backup.write_bytes(raw.replace(b"keep", b"prior"))
+    source_before = _pair_snapshot(legacy)
+    app.initialize_market_catalog()
+    candidate = app.inspect_legacy_baseline()
+
+    def interrupt(target, intent):
+        # Crash after durable staging, before the no-replace target install.
+        assert store._staged_legacy_path(target).read_bytes() == raw
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_publish_legacy_copy", interrupt)
+        with pytest.raises(_SimulatedInterruption):
+            app.assign_legacy_baseline(candidate, "IT")
+    assert app.recover_legacy_assignment().status.value == "pending"
+    assert _pair_snapshot(italy) == (None, None)
+
+    first = CheckItem("it-1", "I1", "Italy", "保存的意大利条款")
+    second = CheckItem("it-2", "I2", "Revision", "独立的意大利条款")
+    if already_saved:
+        # Recreate a workspace left by the previous desktop implementation.
+        store.save_baseline(italy, (first,), "ordinary-italy")
+        pair = _pair_snapshot(italy)
+        assert app.recover_legacy_assignment().status.value == "none"
+        assert _pair_snapshot(italy) == pair
+        first_id = "ordinary-italy"
+    else:
+        first_id = app.save_market_baseline("IT", (first,))
+        assert app.recover_legacy_assignment().status.value == "none"
+    reopened = app.load_market_baseline("IT")
+    assert reopened.items == (first,) and reopened.baseline_id == first_id
+    assert app.save_market_baseline("IT", (second,), expected=reopened) == first_id
+    italy_saved = _pair_snapshot(italy)
+
+    if next_action == "reassign":
+        receipt = app.assign_legacy_baseline(candidate, "UK")
+        assert receipt.status.value == "completed"
+        assert app.recover_legacy_assignment() == receipt
+        assert _pair_snapshot(uk) == (raw, None)
+        assert _pair_snapshot(italy) == italy_saved
+    else:
+        confirmation = app.prepare_market_deletion("IT")
+        result = app.delete_market(confirmation)
+        assert result.catalog.selected_market == "UK"
+        assert _pair_snapshot(italy) == (None, None)
+        assert _pair_snapshot(uk) == (None, None)
+    assert _pair_snapshot(legacy) == source_before
+
+
+@pytest.mark.parametrize("retire_before_retry", [False, True])
+def test_review_completed_legacy_witness_cleanup_is_retryable(
+    f11_legacy_root, monkeypatch, retire_before_retry
+) -> None:
+    from pathlib import Path
+
+    from design_requirement_checker import application as app
+
+    legacy, legacy_backup, italy, _, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    legacy_backup.write_bytes(raw.replace(b"keep", b"prior"))
+    source_before = _pair_snapshot(legacy)
+    app.initialize_market_catalog()
+    witness = italy.with_name(".legacy-copy")
+    unlink = Path.unlink
+
+    def deny_witness(path, *args, **kwargs):
+        if path == witness:
+            raise PermissionError("injected witness unlink failure")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", deny_witness)
+        receipt = app.assign_legacy_baseline(app.inspect_legacy_baseline(), "IT")
+        assert receipt.status.value == "completed"
+        assert witness.read_bytes() == raw
+        if retire_before_retry:
+            cleanup = app.delete_market(app.prepare_market_deletion("IT"))
+            assert cleanup.catalog.legacy_assignment == receipt
+            assert not italy.exists()
+
+    assert app.retry_market_cleanup().cleanup_errors == ()
+    assert not witness.exists()
+    assert app.recover_legacy_assignment() == receipt
+    assert _pair_snapshot(legacy) == source_before
+    assert italy.exists() is not retire_before_retry
+    assert (
+        app.assign_legacy_baseline(app.inspect_legacy_baseline(), "UK").status.value == "conflict"
+    )
+
+
+def test_review_cancel_after_table_association_skips_classification(tmp_path, monkeypatch):
+    from threading import Event
+
+    from design_requirement_checker import matching
+
+    document = import_document(fixtures.build_review_prohibition(tmp_path / "cancel-assoc.docx"))
+    assert isinstance(document, Document)
+    cancelled = Event()
+    original = matching._associate_table_descriptions
+    classified = []
+    classify = matching._classify
+
+    def cancel_after_association(*args):
+        matches = original(*args)
+        cancelled.set()
+        return matches
+
+    def observe_classification(*args):
+        classified.append(True)
+        return classify(*args)
+
+    monkeypatch.setattr(matching, "_associate_table_descriptions", cancel_after_association)
+    monkeypatch.setattr(matching, "_classify", observe_classification)
+    outcome = verify_document(document, (_high_voltage_item(),), cancelled.is_set)
+    assert outcome.state is VerificationState.CANCELLED
+    assert not classified
+
+
+@pytest.mark.parametrize(
+    "obstacle", ["unlink-denied", "unrecognized-bytes", "redirected", "foreign-link"]
+)
+def test_ordinary_save_preserves_pending_legacy_intent_until_stage_cleanup(
+    f11_legacy_root, monkeypatch, obstacle
+):
+    from pathlib import Path
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    legacy, backup, italy, uk, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    backup.write_bytes(raw.replace(b"keep", b"prior"))
+    original = _pair_snapshot(legacy)
+    app.initialize_market_catalog()
+    candidate = app.inspect_legacy_baseline()
+    stage = italy.with_name(".legacy-copy")
+
+    def interrupt_install(*args, **kwargs):
+        assert stage.read_bytes() == raw and not italy.exists()
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.os, "link", interrupt_install)
+        with pytest.raises(_SimulatedInterruption):
+            app.assign_legacy_baseline(candidate, "IT")
+    intent = app.current_market_catalog().legacy_assignment
+    assert intent.status.value == "pending" and intent.candidate == candidate
+    unlink = Path.unlink
+
+    def refuse_unlink(path, *args, **kwargs):
+        if path == stage:
+            raise PermissionError("witness still in use")
+        return unlink(path, *args, **kwargs)
+
+    item = CheckItem("it-1", "I1", "Italy", "已保存条款")
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", refuse_unlink)
+        with pytest.raises(OSError, match="witness still in use"):
+            app.save_market_baseline("IT", (item,))
+    with monkeypatch.context() as patch:
+        expected_stage = raw
+        if obstacle == "unlink-denied":
+            patch.setattr(Path, "unlink", refuse_unlink)
+        elif obstacle == "unrecognized-bytes":
+            expected_stage = b"unrelated bytes"
+            stage.write_bytes(expected_stage)
+        elif obstacle == "foreign-link":
+            stage.rename(stage.with_name("original-stage"))
+            stage.hardlink_to(legacy)
+            assert stage.samefile(legacy) and not stage.samefile(stage.with_name("original-stage"))
+        else:
+            stage.rename(stage.with_name("original-stage"))
+            try:
+                stage.symlink_to(legacy)  # same digest, different owner
+            except OSError:
+                pytest.skip("creating a file symlink requires privileges on this host")
+        with pytest.raises(OSError, match="IT"):
+            app.save_market_baseline("IT", (item,))
+        assert app.initialize_market_catalog().legacy_assignment == intent
+        assert app.recover_legacy_assignment() == intent
+        for destination in ("IT", "UK"):
+            assert app.assign_legacy_baseline(candidate, destination).status.value == "error"
+            assert app.current_market_catalog().legacy_assignment == intent
+        assert stage.is_symlink() is (obstacle == "redirected")
+        assert stage.read_bytes() == expected_stage
+        assert _pair_snapshot(italy) == _pair_snapshot(uk) == (None, None)
+
+    if obstacle == "foreign-link":
+        assert stage.samefile(legacy)
+        stage.with_name("original-stage").replace(stage)
+    if obstacle == "redirected":
+        stage.unlink()
+        stage.with_name("original-stage").rename(stage)
+    if obstacle == "unrecognized-bytes":
+        stage.write_bytes(raw)  # restore the candidate the durable intent identifies
+    app.save_market_baseline("IT", (item,))
+    assert app.load_market_baseline("IT").items == (item,)
+    assert not stage.exists() and app.current_market_catalog().legacy_assignment is None
+    receipt = app.assign_legacy_baseline(candidate, "UK")
+    assert receipt.status.value == "completed" and _pair_snapshot(uk) == (raw, None)
+    retired = app.delete_market(app.prepare_market_deletion("IT"))
+    assert retired.cleanup_errors == () and _pair_snapshot(italy) == (None, None)
+    assert app.recover_legacy_assignment() == receipt
+    assert _pair_snapshot(legacy) == original
+
+
+def test_fresh_assignment_preserves_unowned_legacy_stage(f11_legacy_root):
+    from design_requirement_checker import application as app
+
+    legacy, _, italy, _, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    catalog = app.initialize_market_catalog()
+    stage = italy.with_name(".legacy-copy")
+    stage.parent.mkdir()
+    stage.write_bytes(raw)  # digest alone does not give a fresh intent ownership
+    result = app.assign_legacy_baseline(app.inspect_legacy_baseline(), "IT")
+    assert result.status.value == "conflict" and str(stage) in result.detail
+    assert stage.read_bytes() == raw and not italy.exists()
+    assert app.current_market_catalog() == catalog
+
+
+@pytest.mark.parametrize("operation", ["save", "reassign", "recover", "active", "retired"])
+def test_legacy_stage_requires_original_physical_file(f11_legacy_root, monkeypatch, operation):
+    from pathlib import Path
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    legacy, backup, italy, uk, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    backup.write_bytes(raw.replace(b"keep", b"previous"))
+    original = _pair_snapshot(legacy)
+    stage = italy.with_name(".legacy-copy")
+    app.initialize_market_catalog()
+    candidate = app.inspect_legacy_baseline()
+    unlink = Path.unlink
+
+    def deny_unlink(path, *args, **kwargs):
+        if path == stage:
+            raise PermissionError("held")
+        return unlink(path, *args, **kwargs)
+
+    def deny_install(*args, **kwargs):
+        raise OSError("install blocked")
+
+    completed = operation in ("active", "retired")
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", deny_unlink)
+        if not completed:
+            patch.setattr(store.os, "link", deny_install)
+        result = app.assign_legacy_baseline(candidate, "IT")
+        assert result.status.value == ("completed" if completed else "error")
+        if not completed:
+            with pytest.raises(OSError, match="held"):
+                app.save_market_baseline("IT", ())
+    recorded = app.current_market_catalog().legacy_assignment
+    kept = stage.rename(stage.with_name("kept"))
+    stage.write_bytes(raw)
+    assert not stage.samefile(kept) and stage.stat().st_nlink == 1
+    foreign = stage.stat()
+    if operation == "recover":
+        italy.hardlink_to(stage)
+        assert app.recover_legacy_assignment().status.value == "conflict"
+    elif operation == "save":
+        with pytest.raises(OSError, match="Cannot confirm"):
+            app.save_market_baseline("IT", ())
+    elif operation == "reassign":
+        assert app.assign_legacy_baseline(candidate, "UK").status.value == "error"
+    else:
+        if operation == "retired":
+            app.delete_market(app.prepare_market_deletion("IT"))
+        assert app.retry_market_cleanup().cleanup_errors
+    assert stage.read_bytes() == kept.read_bytes() == raw
+    assert store.os.path.samestat(foreign, stage.stat())
+    assert app.initialize_market_catalog().legacy_assignment == recorded
+    assert _pair_snapshot(legacy) == original and _pair_snapshot(uk) == (None, None)
+    assert _pair_snapshot(italy) == ((raw if operation in ("active", "recover") else None), None)
+
+
+@pytest.mark.parametrize("state", ["empty", "staged", "installed", "completed"])
+def test_legacy_assignment_without_stage_identity(f11_legacy_root, state):
+    import hashlib
+    import json
+
+    from design_requirement_checker import application as app
+
+    legacy, _, italy, uk, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    italy.parent.mkdir(parents=True)
+    stage = italy.with_name(".legacy-copy")
+    if state != "empty":
+        stage.write_bytes(raw)
+    if state in ("installed", "completed"):
+        italy.hardlink_to(stage)
+    old = {
+        "schemaVersion": 1,
+        "selectedMarketId": "UK",
+        "legacyAssignment": {
+            "status": "completed" if state == "completed" else "pending",
+            "marketId": "IT",
+            "source": "primary",
+            "baselineId": "legacy-baseline",
+            "itemCount": 1,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        },
+    }
+    workspace = italy.parent.parent / "workspace.json"
+    workspace.write_text(json.dumps(old))
+    original = workspace.read_bytes()
+    record = app.initialize_market_catalog().legacy_assignment
+    result = app.recover_legacy_assignment()
+    if state == "empty":
+        assert result.status.value == "pending"
+        assert app.assign_legacy_baseline(app.inspect_legacy_baseline(), "IT").status.value == (
+            "completed"
+        )
+    else:
+        expected = {"staged": "pending", "installed": "conflict", "completed": "completed"}
+        assert result.status.value == expected[state]
+        assert app.inspect_market_cleanup()[1]
+        assert app.retry_market_cleanup().cleanup_errors
+        assert app.current_market_catalog().legacy_assignment == record
+        assert stage.read_bytes() == raw
+        if state == "staged":
+            with pytest.raises(OSError, match="Cannot confirm"):
+                app.save_market_baseline("IT", ())
+        else:
+            assert stage.samefile(italy)
+    assert workspace.read_bytes() == original and legacy.read_bytes() == raw and not uk.exists()
+
+
+@pytest.mark.parametrize("fail_at", [1, 2])
+def test_market_save_single_primary_failure_never_adopts_backup_id(
+    f11_legacy_root, monkeypatch, fail_at
+):
+    from pathlib import Path
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    _, _, _, path, _ = f11_legacy_root
+    app.initialize_market_catalog()
+    store.save_baseline(path, (), "previous")
+    store.save_baseline(path, (), "current")
+    before = _pair_snapshot(path)
+    saved = app.load_market_baseline("UK")
+    read = Path.read_bytes
+    calls = 0
+
+    def once(file):
+        nonlocal calls
+        if file == path:
+            calls += 1
+            if calls == fail_at:
+                raise PermissionError("transient read")
+        return read(file)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", once)
+        with pytest.raises((OSError, app.MarketBaselineSnapshotUnconfirmed)):
+            app.save_market_baseline("UK", (), expected=saved)
+    assert calls >= fail_at
+    assert _pair_snapshot(path) == before
+    assert app.save_market_baseline("UK", (), expected=saved) == "current"
+
+
+@pytest.mark.parametrize("moved", [False, True])
+@pytest.mark.parametrize("role", ["primary", "backup"])
+def test_legacy_install_cannot_become_independent_by_losing_stage(
+    f11_legacy_root, monkeypatch, moved, role
+):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    legacy, backup, italy, uk, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    backup.write_bytes(raw.replace(b"keep", b"old"))
+    original = _pair_snapshot(legacy)
+    app.initialize_market_catalog()
+    candidate = app.inspect_legacy_baseline()
+    publish = store._publish_legacy_copy
+
+    def stop(*args):
+        publish(*args)
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_publish_legacy_copy", stop)
+        with pytest.raises(_SimulatedInterruption):
+            app.assign_legacy_baseline(candidate, "IT")
+    intent = app.current_market_catalog().legacy_assignment
+    stage = italy.with_name(".legacy-copy")
+    assert stage.samefile(italy)
+    if moved:
+        stage.rename(stage.with_name("moved"))
+    else:
+        stage.unlink()
+    member = italy if role == "primary" else italy.rename(italy.with_suffix(".json.bak"))
+    member.write_bytes(b'{"schemaVersion":1,"baselineId":"edited","items":[]}')
+    before = _pair_snapshot(italy)
+    assert app.recover_legacy_assignment().status.value == "conflict"
+    assert app.assign_legacy_baseline(candidate, "UK").status.value == "conflict"
+    with pytest.raises(ValueError, match="Occupied destination"):
+        app.save_market_baseline("IT", ())
+    assert app.current_market_catalog().legacy_assignment == intent
+    assert _pair_snapshot(legacy) == original and _pair_snapshot(italy) == before
+    assert _pair_snapshot(uk) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "condition", ["missing-id", "changed-volume", "linked", "old-moved", "old-removed"]
+)
+def test_pending_legacy_needs_positive_evidence_of_independent_save(
+    f11_legacy_root, monkeypatch, condition
+):
+    from dataclasses import replace
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    root, backup, target, uk, raw = f11_legacy_root
+    root.write_bytes(raw)
+    backup.write_bytes(raw.replace(b"keep", b"prior"))
+    original = _pair_snapshot(root)
+    app.initialize_market_catalog()
+    candidate = app.inspect_legacy_baseline()
+    publish = store._publish_legacy_copy
+
+    def interrupt(*args):
+        if condition != "linked":
+            publish(*args)
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_publish_legacy_copy", interrupt)
+        with pytest.raises(_SimulatedInterruption):
+            app.assign_legacy_baseline(candidate, "IT")
+    catalog = app.current_market_catalog()
+    intent = catalog.legacy_assignment
+    stage = target.with_name(".legacy-copy")
+    if condition.startswith("old-"):
+        intent = replace(intent, stage_identity=None, install_token=None)
+        store.commit_market_catalog(root, catalog, replace(catalog, legacy_assignment=intent))
+    if condition == "linked":
+        store.save_baseline(target, (), "other")
+        target.with_name("external").hardlink_to(target)
+    else:
+        if condition == "old-moved":
+            stage.rename(stage.with_name("moved"))
+        else:
+            stage.unlink()
+        target.write_bytes(b'{"schemaVersion":1,"baselineId":"edited","items":[]}')
+    before = _pair_snapshot(target)
+    lstat = Path.lstat
+
+    def uncertain(path):
+        entry = lstat(path)
+        if path == target and condition in ("missing-id", "changed-volume"):
+            return SimpleNamespace(
+                st_dev=entry.st_dev + int(condition == "changed-volume"),
+                st_ino=0 if condition == "missing-id" else entry.st_ino,
+                st_mode=entry.st_mode,
+                st_nlink=entry.st_nlink,
+            )
+        return entry
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", uncertain)
+        assert app.recover_legacy_assignment().status.value == "conflict"
+        assert app.assign_legacy_baseline(candidate, "UK").status.value == "conflict"
+    assert app.current_market_catalog().legacy_assignment == intent
+    assert _pair_snapshot(target) == before and _pair_snapshot(root) == original
+    assert _pair_snapshot(uk) == (None, None)
+    if condition == "linked":
+        assert stage.read_bytes() == raw and target.samefile(target.with_name("external"))

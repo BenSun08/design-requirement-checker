@@ -117,14 +117,11 @@ cancellation checkpoint are contract, not preference. Details:
 
 ## 6. Persistence rules
 
-One local baseline; UTF-8 JSON; `schemaVersion = 1`; stable
-baseline/item/alias IDs (never derived from code/name/phrase);
-`QStandardPaths.AppDataLocation / baseline.json` with `.bak` backup; atomic
-two-temp-file copy-not-move save (never move the primary away before the new
-primary is installed); unsupported schema distinguished from corruption on
-load **and** save; never silently overwrite corrupt data or coerce malformed
-JSON. Full contract:
-[docs/constitution.md §9](docs/constitution.md).
+The catalog and market baseline pairs are governed by
+[docs/constitution.md §9](docs/constitution.md#9-persistence-principles).
+Keep path resolution, transactional updates, backup recovery, legacy
+assignment and retirement inside the persistence boundary. Preserve the
+root legacy primary and backup for the single-baseline release.
 
 Storage validation stays separate from business validation (duplicate code →
 reject; duplicate name / overlapping phrase → flag; empty expected
@@ -230,9 +227,9 @@ Performance: expected scale is tens–hundreds of items and hundreds–a few
 thousand blocks (already demonstrated near 3,000 × 100). Do not prematurely
 optimize with multiprocessing, databases, caches or service processes.
 
-## 12. Current milestone: v0.1 Internal Demo
+## 12. Milestones and authorized maintenance
 
-Tasks 2–5 are implemented on `main`:
+The v0.1 internal demo closed after Tasks 2–5 were implemented on `main`:
 
 ```text
 Task 2 — real DOCX ingestion
@@ -247,7 +244,10 @@ tooling exists under `validation/` but has produced no measured metrics — no
 independently labelled corpus has been supplied. Status and evidence:
 [docs/plan.md §6–§7](docs/plan.md).
 
-Default agent work for this milestone:
+F11 and F12 are implemented on `main`. Current evidence and outstanding
+validation are recorded in [docs/tasks.md](docs/tasks.md).
+
+Default agent maintenance:
 
 ```text
 bug fixes

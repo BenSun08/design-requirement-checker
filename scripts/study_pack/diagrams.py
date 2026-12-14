@@ -17,8 +17,10 @@ DIAGRAMS = {
     ENTRY["__main__.main"] --> QT["QApplication: create or reuse"]
     QT --> STYLE["Application name and local Qt style"]
     STYLE --> PATH["default_path: AppDataLocation"]
-    PATH --> LOAD["load_baseline_from"]
-    LOAD --> WINDOW["MainWindow with items and baseline ID"]
+    PATH --> CATALOG["Adopt or read the market catalog under the lock"]
+    CATALOG --> RECONCILE["Reconcile legacy intent and retry retirement cleanup"]
+    RECONCILE --> LOAD["Load the selected market pair"]
+    LOAD --> WINDOW["MainWindow with catalog and saved market snapshot"]
     WINDOW --> STATE["apply_baseline_load: map source token"]
     STATE --> SHOW["show window"] --> LOOP["app.exec event loop"]
     """,
@@ -39,18 +41,22 @@ DIAGRAMS = {
     WORKER --> APP["application.verify_document: enabled items only"]
     APP --> MATCH["matching.verify"]
     MATCH --> CHECK["Event check before each item/block candidate search"]
-    CHECK --> CLASSIFY["Associate spans, keep evidence, classify"]
-    CLASSIFY --> OUTCOME["COMPLETED with CheckResult tuple"]
+    CHECK --> CLASSIFY["Check cancellation before association and classification"]
+    CLASSIFY --> FINAL["Check cancellation before returning results"]
+    FINAL --> OUTCOME["COMPLETED with CheckResult tuple"]
+    FINAL -. "cancelled" .-> CANCEL
     CHECK -. "cancelled" .-> CANCEL["CANCELLED with empty results"]
     OUTCOME --> SIGNAL["Worker finished signal"]
     CANCEL --> SIGNAL
-    SIGNAL --> GUARD["Current generation AND current document ID"]
+    SIGNAL --> GUARD["Check generation, document, market, saved snapshot and cancellation"]
     GUARD --> VIEW["Update result view or cancellation state"]
     """,
     "assets/baseline-persistence.svg": """flowchart TD
     CAND["Editable candidate baseline"] --> VALIDATE
     VALIDATE["Validation, warnings and damaged-primary confirmation"]
-    VALIDATE --> NEW["temp-new: UTF-8 JSON, flush, fsync"]
+    VALIDATE --> LOCK["Market lock: recheck membership and saved snapshot"]
+    LOCK -- "retired or stale" --> STOP
+    LOCK -- "confirmed" --> NEW["temp-new: UTF-8 JSON, flush, fsync"]
     NEW --> CHECK["Inspect existing primary schema and validity"]
     CHECK -- "valid primary" --> COPY["Copy primary to temp-backup; flush and fsync"]
     COPY --> BAK["os.replace: install backup"]
@@ -80,6 +86,10 @@ DIAGRAMS = {
     FINISH --> CLEAN["Retire exact thread and worker by identity"]
     CLEAN --> TIMER["Last thread: schedule close with QTimer"]
     TIMER --> CLOSE
-    RUNNING -- "no" --> ACCEPT["Accept close"]
+    RUNNING -- "no" --> DRAFT{"Unsaved checklist changes?"}
+    DRAFT -- "no" --> ACCEPT["Accept close"]
+    DRAFT -- "yes" --> PROMPT["Save, discard or cancel"]
+    PROMPT -- "saved or discarded" --> ACCEPT
+    PROMPT -- "cancel or save fails" --> STAY["Keep window and draft open"]
     """,
 }

@@ -6,6 +6,7 @@ stay free of Qt, filesystem, Office and adapter dependencies. Offsets are
 zero-based Unicode code-point indices with half-open ``[start, end)`` ranges.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum, StrEnum
 from typing import Literal
@@ -14,7 +15,7 @@ Part = Literal["body", "table-cell"]
 
 #: Identifier of the deterministic rule set carried by every CheckResult.
 #: Bump it whenever the verified rule behavior changes (docs/spec.md §5).
-RULE_REVISION = "multiple-occurrences-v7"
+RULE_REVISION = "shared-heading-v12"
 
 #: Declared extraction scope of the current slice; COMPLETE/LIMITED coverage
 #: is relative to this scope, not to every Word feature.
@@ -127,7 +128,8 @@ class DocumentBlock:
     """One paragraph block: raw reconstructed text plus its runs.
 
     Text never crosses paragraph or cell boundaries. Runs are contiguous and
-    concatenate exactly to ``text``.
+    concatenate exactly to ``text``. Gaps locate omitted content between visible
+    characters, before the first character or after the last.
     """
 
     block_id: str
@@ -135,6 +137,7 @@ class DocumentBlock:
     text: str
     runs: tuple[TextRun, ...]
     location: DocumentLocation
+    text_gaps: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.block_id:
@@ -152,6 +155,10 @@ class DocumentBlock:
             offset = run.end_offset
         if offset != len(self.text):
             raise ValueError("runs must cover the whole block text")
+        if self.text_gaps != tuple(sorted(set(self.text_gaps))) or any(
+            not 0 <= gap <= offset for gap in self.text_gaps
+        ):
+            raise ValueError("text gaps must be ordered unique offsets within the block")
 
 
 @dataclass(frozen=True)
@@ -245,7 +252,7 @@ class CheckItemAlias:
     notes: str = ""
 
     def __post_init__(self) -> None:
-        if not self.alias_id or not self.text:
+        if not self.alias_id.strip() or not self.text.strip():
             raise ValueError("alias_id and text must be non-empty")
 
 
@@ -268,10 +275,22 @@ class CheckItem:
     notes: str = ""
 
     def __post_init__(self) -> None:
-        if not self.item_id or not self.code or not self.name:
+        if not all(field.strip() for field in (self.item_id, self.code, self.name)):
             raise ValueError("item_id, code and name are required")
-        if not self.detection_phrase:
+        if not self.detection_phrase.strip():
             raise ValueError("detection_phrase is required and engineer-maintained")
+
+
+class DuplicateCheckItemIdError(ValueError):
+    """A baseline contains more than one item with the same identity."""
+
+
+def require_unique_item_ids(items: Sequence[CheckItem]) -> None:
+    seen: set[str] = set()
+    for item in items:
+        if item.item_id in seen:
+            raise DuplicateCheckItemIdError(f"duplicate item_id: {item.item_id}")
+        seen.add(item.item_id)
 
 
 @dataclass(frozen=True)
@@ -281,8 +300,9 @@ class MatchEvidence:
     All spans are raw half-open code-point ranges into the identified block's
     stored (unnormalized) text. ``comparison_blocker`` carries a stable reason
     token when this occurrence cannot safely take part in description
-    comparison; ``ambiguous`` marks spans claimed by different configured term
-    texts across items. ``active_description_spans`` records the source
+    comparison. ``ambiguous`` marks cross-item overlap or shared GN heading
+    ownership. ``shared_heading`` identifies the latter even for disjoint hits.
+    ``active_description_spans`` records the source
     fragments used for a comparison after safe removal of struck clauses.
     For a whole description cell, the span fields identify the first
     paragraph and subsequent paragraphs retain their own locations and runs.
@@ -311,6 +331,7 @@ class MatchEvidence:
     additional_cell_paragraphs: tuple[DocumentBlock, ...] = ()
     comparison_state: ComparisonState = ComparisonState.NOT_COMPARED
     conflicting_parameters: tuple[str, ...] = ()
+    shared_heading: bool = False
 
     def __post_init__(self) -> None:
         if not self.evidence_id:

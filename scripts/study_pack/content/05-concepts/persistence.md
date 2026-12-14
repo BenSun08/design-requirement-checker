@@ -2,14 +2,15 @@
 
 ## Identity and location
 
-The one baseline is UTF-8 JSON with `schemaVersion=1`, stable baseline/item/alias
+Each market baseline is UTF-8 JSON with `schemaVersion=1`, stable baseline/item/alias
 IDs and editable labels. IDs must survive renaming; deriving them from a code or
 phrase would break that property. `QStandardPaths.AppDataLocation` selects
 per-user writable storage rather than a file beside the packaged executable.
 
 ## Atomic save is a sequence, not a magic flag
 
-1. Validate the candidate in the application layer.
+1. Validate the candidate in the application layer. Recheck market membership
+   and the loaded snapshot while holding the market lock.
 2. Write temp-new beside the destination; flush and fsync its contents.
 3. If old primary is valid, copy it into temp-backup, flush/fsync and install `.bak`.
 4. Replace primary atomically with temp-new using `os.replace`.
@@ -28,8 +29,10 @@ Neither usable → explicit failure. Unsupported schema on a consulted file is a
 compatibility problem, not corruption: it stops fallback. Saving over an
 unsupported primary also stops rather than downgrading data.
 
-The implementation syncs file contents, not parent-directory metadata, and does
-not claim a universal power-loss durability guarantee. Failure-injection tests
+The catalog has an independent schema version. Adoption carries forward F11
+metadata, while retirement commits before removing market files. The store
+uses POSIX directory sync or Windows write-through rename where required by
+those catalog transactions. Real power-loss durability remains unverified. Failure-injection tests
 exercise exact replacement phases; actual company filesystem/endpoint behaviour
 remains separate deployment evidence.
 

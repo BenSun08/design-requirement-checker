@@ -11,9 +11,9 @@ ensures the parser sees those same bytes. No source file is written.
 ## Important types and functions
 
 `read_document` is the entry point and `DocxReadError` carries stable failure
-categories. `_StyleResolver.chain_strike` follows style inheritance with cycle
+categories. `_StyleResolver.chain_property` follows style inheritance with cycle
 and broken-reference detection. `_collect_body`, `_collect_table` and
-`_collect_paragraph` traverse structure. `_iter_paragraph_runs` preserves
+`_collect_paragraph` traverse structure. `_iter_paragraph_content` preserves
 hyperlink-contained runs. `_resolve_strike` produces value, origin and reason.
 
 ## Inputs, outputs and data flow

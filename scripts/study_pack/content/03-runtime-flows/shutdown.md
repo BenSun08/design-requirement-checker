@@ -21,3 +21,8 @@ blocked importer can delay window closure; no forceful-kill guarantee exists.
 References: [[src/design_requirement_checker/ui/main_window.py::MainWindow.closeEvent]],
 [[src/design_requirement_checker/ui/main_window.py::MainWindow._finish_operation]],
 [[tests/test_ui.py]]. Next: [Qt concepts](../05-concepts/qt-threading.html).
+
+
+Once the last worker has retired, a pending checklist draft requires a
+decision before close. Save publishes only after persistence succeeds.
+Discard is explicit. Cancel or a save failure leaves the window open.

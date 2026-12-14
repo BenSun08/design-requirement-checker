@@ -99,7 +99,7 @@ def build_gn_requirements(
 def build_gn_description_runs(
     path: Path,
     *rows: tuple[tuple[str, bool], ...],
-    heading_struck: bool = False,
+    heading_struck: bool | None = False,
     row_name: str = "票机延时",
     next_section_rows: tuple[tuple[tuple[str, bool], ...], ...] = (),
 ) -> Path:
@@ -110,7 +110,11 @@ def build_gn_description_runs(
         sections.append(("GN37", next_section_rows))
     for code, section_rows in sections:
         heading = doc.add_paragraph(f"{code}：")
-        heading.add_run("票机延时退电功能").font.strike = heading_struck
+        heading_run = heading.add_run("票机延时退电功能")
+        if heading_struck is None:
+            heading_run._r.get_or_add_rPr().append(_raw(f'<w:strike {NSDECL} w:val="unknown"/>'))
+        else:
+            heading_run.font.strike = heading_struck
         table = doc.add_table(rows=1, cols=2)
         table.cell(0, 0).text = "名称"
         table.cell(0, 1).text = "功能描述"
@@ -528,4 +532,139 @@ def build_empty(path: Path) -> Path:
 def build_malformed(path: Path) -> Path:
     """Bytes that are not an OOXML package at all."""
     path.write_bytes(b"this is not a zip package")
+    return path
+
+
+def build_review_format_revision(path: Path, revision: str) -> Path:
+    """Attach a prior property snapshot without changing the current visible text."""
+    doc = Document()
+    paragraph = doc.add_paragraph("可见正文")
+    table = doc.add_table(rows=1, cols=1)
+    table.cell(0, 0).text = "可见表格"
+    if revision == "rPrChange":
+        properties = paragraph.runs[0]._r.get_or_add_rPr()
+        old_properties = "<w:rPr><w:strike/></w:rPr>"
+    elif revision == "pPrChange":
+        properties = paragraph._p.get_or_add_pPr()
+        old_properties = '<w:pPr><w:jc w:val="right"/></w:pPr>'
+    elif revision == "tblPrChange":
+        properties = table._tbl.tblPr
+        old_properties = '<w:tblPr><w:tblW w:w="5000" w:type="pct"/></w:tblPr>'
+    else:
+        raise ValueError(revision)
+    properties.append(
+        _raw(f'<w:{revision} {NSDECL} w:id="1" w:author="Fixture">{old_properties}</w:{revision}>')
+    )
+    doc.save(path)
+    return path
+
+
+def build_review_revision(path: Path, revision: str, placement: str) -> Path:
+    """Revision markup has no python-docx authoring API."""
+    doc = Document()
+    table = doc.add_table(rows=2, cols=1)
+    table.cell(1, 0).text = "正常行"
+    marker = _raw(f'<w:{revision} {NSDECL} w:id="1"/>')
+    if placement == "row-properties":
+        table.cell(0, 0).text = "开启高压输出"
+        table.rows[0]._tr.get_or_add_trPr().append(marker)
+    else:
+        paragraph = doc.add_paragraph("开启高压输出")
+        if placement == "body":
+            paragraph._p.addprevious(marker)
+        else:
+            table.cell(0, 0)._tc.append(marker)
+        marker.append(paragraph._p)
+    doc.save(path)
+    return path
+
+
+def build_review_inline_control(
+    path: Path, before: str, after: str, *, gn_heading: bool = False
+) -> Path:
+    """python-docx has no public authoring API for an inline content control."""
+    doc = Document()
+    paragraph = doc.add_paragraph(before)
+    paragraph._p.append(
+        _raw(
+            f"<w:sdt {NSDECL}><w:sdtContent><w:r><w:t>或关闭备用输出</w:t></w:r>"
+            "</w:sdtContent></w:sdt>"
+        )
+    )
+    paragraph.add_run(after)
+    if gn_heading:
+        table = doc.add_table(rows=2, cols=1)
+        table.cell(0, 0).text = "功能描述"
+        table.cell(1, 0).text = "延时30min后允许输出"
+    doc.save(path)
+    return path
+
+
+def build_review_header_footer_control(path: Path, variant: str) -> Path:
+    doc = Document()
+    part = getattr(doc.sections[0], variant)
+    part.paragraphs[0]._p.addnext(
+        _raw(
+            f"<w:sdt {NSDECL}><w:sdtContent><w:p><w:r><w:t>页眉页脚文字</w:t></w:r></w:p>"
+            "</w:sdtContent></w:sdt>"
+        )
+    )
+    doc.add_paragraph("正文")
+    doc.save(path)
+    return path
+
+
+def build_review_prohibition(path: Path, text: str = "禁止开启高压输出") -> Path:
+    doc = Document()
+    doc.add_paragraph(text)
+    doc.save(path)
+    return path
+
+
+def build_review_strike_inheritance(path: Path, layer: str, strike_tag: str, value: str) -> Path:
+    """Build an explicit style chain and inject the chosen ST_OnOff value."""
+    doc = Document()
+    styles = doc.styles
+    default_paragraph = styles.default(WD_STYLE_TYPE.PARAGRAPH)
+    assert default_paragraph is not None
+    explicit = styles.add_style("Explicit", WD_STYLE_TYPE.PARAGRAPH)
+    paragraph_base = styles.add_style("ParagraphBase", WD_STYLE_TYPE.PARAGRAPH)
+    explicit.base_style = paragraph_base
+    character = styles.add_style("Character", WD_STYLE_TYPE.CHARACTER)
+    character_base = styles.add_style("CharacterBase", WD_STYLE_TYPE.CHARACTER)
+    character.base_style = character_base
+    run = doc.add_paragraph(style=explicit).add_run("开启高压输出", style=character)
+    defaults = styles.element.find(f"{qn('w:docDefaults')}/{qn('w:rPrDefault')}/{qn('w:rPr')}")
+    targets = {
+        "direct": run._r.get_or_add_rPr(),
+        "character": character_base.element.get_or_add_rPr(),
+        "paragraph": paragraph_base.element.get_or_add_rPr(),
+        "default": default_paragraph.element.get_or_add_rPr(),
+        "doc-defaults": defaults,
+    }
+    assert targets[layer] is not None
+    targets[layer].append(_raw(f'<w:{strike_tag} {NSDECL} w:val="{value}"/>'))
+    if value == "0":
+        # The direct setting is an explicit override, including for dstrike.
+        default_paragraph.element.get_or_add_rPr().append(
+            _raw(f'<w:{strike_tag} {NSDECL} w:val="1"/>')
+        )
+    doc.save(path)
+    return path
+
+
+def build_review_segments(path: Path, segments: tuple[tuple[str, bool], ...]) -> Path:
+    """Insert an excluded tracked revision between each pair of visible runs."""
+    doc = Document()
+    paragraph = doc.add_paragraph()
+    for index, (text, struck) in enumerate(segments):
+        if index:
+            paragraph._p.append(
+                _raw(
+                    f'<w:ins {NSDECL} w:id="{index}" w:author="Fixture">'
+                    "<w:r><w:t>未检查</w:t></w:r></w:ins>"
+                )
+            )
+        paragraph.add_run(text).font.strike = struck
+    doc.save(path)
     return path

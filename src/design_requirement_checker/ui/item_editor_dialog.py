@@ -114,17 +114,29 @@ class ItemEditorDialog(QDialog):
         expected_column.addWidget(hint)
         body.addLayout(expected_column, 2)
 
-        # Aliases — one per line
+        # A line delimiter would erase the boundaries of a legacy multiline alias.
+        # In that case keep each original in its own field, in stored order.
+        self._original_alias_fields: list[tuple[CheckItemAlias, QPlainTextEdit, str]] = []
         alias_text = ""
-        if existing:
+        alias_label = "别名（每行一个）"
+        if existing and any(a.text.splitlines() != [a.text] for a in existing.aliases):
+            for index, alias in enumerate(existing.aliases, 1):
+                editor = QPlainTextEdit(alias.text)
+                editor.setMaximumHeight(72)
+                body.addLayout(self._field(f"已有别名 {index}（清空可删除）", editor))
+                self._original_alias_fields.append((alias, editor, editor.toPlainText()))
+            alias_label = "追加别名（每行一个）"
+        elif existing:
             alias_text = "\n".join(a.text for a in existing.aliases)
-        self._aliases_edit = QTextEdit(alias_text)
+        self._aliases_edit = QTextEdit()
+        self._aliases_edit.setPlainText(alias_text)
+        self._original_alias_editor_text = self._aliases_edit.toPlainText()
         self._aliases_edit.setPlaceholderText("每行一个别名，可留空")
         self._aliases_edit.setMinimumHeight(64)
         self._aliases_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self._aliases_edit.setMaximumHeight(120)
         self._aliases_edit.setAcceptRichText(False)
-        body.addLayout(self._field("别名（每行一个）", self._aliases_edit), 1)
+        body.addLayout(self._field(alias_label, self._aliases_edit), 1)
 
         # Prototype 备注 is a small textarea — notes can span lines.
         self._notes_edit = QPlainTextEdit(existing.notes if existing else "")
@@ -193,25 +205,41 @@ class ItemEditorDialog(QDialog):
         self._error_label.setText("")
         self._error_label.setVisible(False)
 
-        # --- Build candidate aliases ---
-        raw_aliases = [
-            line.strip() for line in self._aliases_edit.toPlainText().splitlines() if line.strip()
-        ]
-        aliases = self._build_aliases(raw_aliases)
-
         # --- Build candidate item ---
         self._candidate = CheckItem(
             item_id=self._item_id,
             code=self._code_edit.text().strip(),
             name=self._name_edit.text().strip(),
             detection_phrase=self._phrase_edit.text().strip(),
-            aliases=aliases,
+            aliases=self._edited_aliases(),
             category=self._category_edit.text().strip(),
             expected_description=self._expected_edit.toPlainText().strip(),
             enabled=self._enabled_check.isChecked(),
             notes=self._notes_edit.toPlainText().strip(),
         )
         self.accept()
+
+    def _edited_aliases(self) -> tuple[CheckItemAlias, ...]:
+        text = self._aliases_edit.toPlainText()
+        if not self._original_alias_fields:
+            if self._existing is not None and text == self._original_alias_editor_text:
+                return self._existing.aliases
+            return self._build_aliases([line for line in text.splitlines() if line.strip()])
+
+        aliases = []
+        for original, editor, displayed in self._original_alias_fields:
+            edited = editor.toPlainText()
+            if edited == displayed:
+                # Qt normalizes some line breaks on display. Keep the original bytes' text.
+                aliases.append(original)
+            elif edited.strip():
+                aliases.append(CheckItemAlias(uuid.uuid4().hex, edited.strip()))
+        aliases.extend(
+            CheckItemAlias(uuid.uuid4().hex, line.strip())
+            for line in text.splitlines()
+            if line.strip()
+        )
+        return tuple(aliases)
 
     def _build_aliases(self, new_texts: Sequence[str]) -> tuple[CheckItemAlias, ...]:
         """Preserve ``alias_id`` *and* ``notes`` for aliases whose text is unchanged.
@@ -232,7 +260,8 @@ class ItemEditorDialog(QDialog):
         """
         if self._existing is None:
             return tuple(
-                CheckItemAlias(alias_id=uuid.uuid4().hex, text=t, notes="") for t in new_texts
+                CheckItemAlias(alias_id=uuid.uuid4().hex, text=t.strip(), notes="")
+                for t in new_texts
             )
 
         # text → pending existing aliases in source order; one occurrence
@@ -244,9 +273,9 @@ class ItemEditorDialog(QDialog):
 
         result: list[CheckItemAlias] = []
         for t in new_texts:
-            pending = existing_by_text.get(t)
+            pending = existing_by_text.get(t) or existing_by_text.get(t.strip())
             if pending:
                 result.append(pending.popleft())
             else:
-                result.append(CheckItemAlias(alias_id=uuid.uuid4().hex, text=t, notes=""))
+                result.append(CheckItemAlias(alias_id=uuid.uuid4().hex, text=t.strip(), notes=""))
         return tuple(result)

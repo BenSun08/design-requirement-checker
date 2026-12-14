@@ -15,8 +15,8 @@ Conservative policies enforced here (docs/constitution.md §5–§6):
 - unresolvable formatting (invalid values, orphan references, broken chains,
   double strike pending a product decision) stays unknown with a reason and
   is never silently converted to False;
-- runs inside hyperlinks are extracted in document order via
-  ``Paragraph.iter_inner_content()`` (``paragraph.runs`` omits them);
+- runs inside hyperlinks are extracted in document order alongside explicit
+  boundaries for excluded inline content;
 - tracked revisions, excluded structures and hidden merged-cell continuation
   content produce explicit LIMITED warnings instead of silent loss;
 - merged-cell masters are extracted exactly once at their master grid
@@ -31,16 +31,17 @@ import hashlib
 import io
 import zipfile
 from collections.abc import Iterator
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 from docx import Document as open_docx_package
 from docx.exceptions import InvalidXmlError
 from docx.opc.exceptions import PackageNotFoundError
+from docx.oxml import OxmlElement
 from docx.oxml.exceptions import InvalidXmlError as OxmlInvalidXmlError
 from docx.oxml.ns import qn
 from docx.table import Table, _Cell
-from docx.text.hyperlink import Hyperlink
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 from lxml import etree  # type: ignore[import-untyped]
@@ -68,6 +69,20 @@ _STRUCTURE_WARNINGS: tuple[tuple[str, str], ...] = (
     (qn("w:endnoteReference"), "footnote-or-endnote-content-excluded"),
     (qn("w:smartTag"), "smart-tag-content-excluded"),
 )
+_INLINE_EXCLUSIONS = {
+    *_REVISION_TAGS,
+    qn("w:sdt"),
+    *(tag for tag, _ in _STRUCTURE_WARNINGS),
+}
+_INLINE_RUN_EXCLUSIONS = {
+    *(tag for tag, _ in _STRUCTURE_WARNINGS),
+    qn("w:fldChar"),
+    qn("w:drawing"),
+    qn("w:pict"),
+    qn("w:object"),
+}
+_REVISION_PROPERTIES = {qn("w:trPrChange"), qn("w:tcPrChange"), qn("w:cellMerge")}
+_CELL_REVISION_TAGS = {qn("w:cellDel"), qn("w:cellIns"), qn("w:cellMerge")}
 #: Known library-level failures of the package-open phase. lxml ships no type
 #: stubs (see the type-ignore on its import); only XMLSyntaxError is used.
 _OPEN_ERRORS: tuple[type[BaseException], ...] = (
@@ -120,10 +135,6 @@ def _parse_on_off_element(rpr: Any, tag: str) -> bool | None | _InvalidStrike:
     return _INVALID_STRIKE
 
 
-def _strike_from_rpr(rpr: Any) -> bool | None | _InvalidStrike:
-    return _parse_on_off_element(rpr, qn("w:strike"))
-
-
 class _StyleResolver:
     """Style-table lookups for effective-strike chain resolution."""
 
@@ -134,7 +145,7 @@ class _StyleResolver:
         }
         doc_defaults = styles_element.find(qn("w:docDefaults"))
         rpr_default = doc_defaults.find(qn("w:rPrDefault")) if doc_defaults is not None else None
-        self.doc_defaults_strike: bool | None | _InvalidStrike = _strike_from_rpr(
+        self.doc_default_run_properties = (
             rpr_default.find(qn("w:rPr")) if rpr_default is not None else None
         )
         # The default paragraph style is the one marked w:default="1" — its
@@ -151,7 +162,7 @@ class _StyleResolver:
             default_styles[0].get(qn("w:styleId")) if len(default_styles) == 1 else None
         )
 
-    def chain_strike(self, style_id: str) -> tuple[bool | None, str]:
+    def chain_property(self, style_id: str, tag: str) -> tuple[bool | None | _InvalidStrike, str]:
         """Walk a basedOn chain; returns (value, "") or (None, unknown_reason)."""
         visited: set[str] = set()
         current: Any = self.style_map.get(style_id)
@@ -162,9 +173,7 @@ class _StyleResolver:
             if sid is None or sid in visited:
                 return (None, "style-chain-cycle")
             visited.add(sid)
-            value = _strike_from_rpr(current.find(qn("w:rPr")))
-            if isinstance(value, _InvalidStrike):
-                return (None, "invalid-strike-value")
+            value = _parse_on_off_element(current.find(qn("w:rPr")), tag)
             if value is not None:
                 return (value, "")
             based_on = current.find(qn("w:basedOn"))
@@ -176,92 +185,92 @@ class _StyleResolver:
         return (None, "")
 
 
-def _read_direct_strike(run: Run) -> tuple[bool | None, str]:
-    """Read the run-level strike from its rPr element; no library exceptions.
-
-    ``run.font.strike`` raises ``InvalidXmlError`` for values outside the
-    ST_OnOff vocabulary; the element-level read classifies the same cases as
-    an unknown value with a reason instead of catching broad exceptions.
-    """
-    value = _strike_from_rpr(run._r.find(qn("w:rPr")))
-    if isinstance(value, _InvalidStrike):
-        return (None, "invalid-strike-value")
-    return (value, "")
-
-
-def _read_double_strike(run: Run) -> bool | None:
-    """Element-level ``w:dstrike`` read; invalid values count as absent."""
-    value = _parse_on_off_element(run._r.find(qn("w:rPr")), qn("w:dstrike"))
-    if isinstance(value, _InvalidStrike):
-        return None
-    return value
+def _resolve_run_property(
+    run_properties: Any, paragraph_style_id: str | None, resolver: _StyleResolver, tag: str
+) -> tuple[bool | None | _InvalidStrike, str, str]:
+    direct = _parse_on_off_element(run_properties, tag)
+    if direct is not None:
+        return direct, "direct", ""
+    character = run_properties.find(qn("w:rStyle")) if run_properties is not None else None
+    style_layers = []
+    if character is not None:
+        style_layers.append((character.get(qn("w:val")), "character-style"))
+    if paragraph_style_id is not None:
+        style_layers.append((paragraph_style_id, "paragraph-style"))
+    default_style = resolver.default_paragraph_style_id
+    if default_style is not None and paragraph_style_id != default_style:
+        style_layers.append((default_style, "paragraph-style"))
+    for style_id, origin in style_layers:
+        value, reason = resolver.chain_property(style_id, tag)
+        if value is not None or reason:
+            return value, origin, reason
+    defaults = _parse_on_off_element(resolver.doc_default_run_properties, tag)
+    return defaults, "doc-defaults" if defaults is not None else "default-off", ""
 
 
 def _resolve_strike(
-    run: Run, paragraph_style_id: str | None, resolver: _StyleResolver, double: bool | None
-) -> tuple[bool | None, str, str]:
-    """Return (effective_strike, origin, unknown_reason)."""
-    direct, direct_reason = _read_direct_strike(run)
-    if direct_reason:
-        return (None, "direct", direct_reason)
-    value: bool | None = None
-    origin = "default-off"
-    if direct is not None:
-        value, origin = direct, "direct"
-    else:
-        rpr = run._r.find(qn("w:rPr"))
-        rstyle = rpr.find(qn("w:rStyle")) if rpr is not None else None
-        if rstyle is not None:
-            char_value, char_reason = resolver.chain_strike(rstyle.get(qn("w:val")))
-            if char_reason:
-                return (None, "character-style", char_reason)
-            if char_value is not None:
-                value, origin = char_value, "character-style"
-        if value is None and paragraph_style_id is not None:
-            para_value, para_reason = resolver.chain_strike(paragraph_style_id)
-            if para_reason:
-                return (None, "paragraph-style", para_reason)
-            if para_value is not None:
-                value, origin = para_value, "paragraph-style"
-        if value is None:
-            doc_default = resolver.doc_defaults_strike
-            if isinstance(doc_default, _InvalidStrike):
-                return (None, "doc-defaults", "invalid-strike-value")
-            if doc_default is not None:
-                value, origin = doc_default, "doc-defaults"
-    if value is None:
-        # The chain resolved without defining strike: OOXML defaults it to off.
-        value = False
-    # Double strike is reliably detectable, but whether it counts as deletion
-    # formatting is an open product question. Conservative: unknown unless
-    # single strike is explicitly True.
-    if double is True and value is not True:
-        return (None, origin, "double-strike")
-    return (value, origin, "")
+    run: Run, paragraph_style_id: str | None, resolver: _StyleResolver
+) -> tuple[bool | None, str, str, bool | None]:
+    """Return effective strike, origin, uncertainty reason and double-strike state."""
+    properties = run._r.find(qn("w:rPr"))
+    single, origin, reason = _resolve_run_property(
+        properties, paragraph_style_id, resolver, qn("w:strike")
+    )
+    double, double_origin, double_reason = _resolve_run_property(
+        properties, paragraph_style_id, resolver, qn("w:dstrike")
+    )
+    if isinstance(single, _InvalidStrike):
+        reason = "invalid-strike-value"
+    if reason:
+        return None, origin, reason, double if isinstance(double, bool) else None
+    if isinstance(double, _InvalidStrike):
+        return None, double_origin, "invalid-double-strike-value", None
+    if double_reason:
+        return None, double_origin, double_reason, None
+    if double is True and single is not True:
+        return None, double_origin, "double-strike", double
+    return single is True, origin, "", double
 
 
-def _paragraph_style_id(paragraph: Paragraph, resolver: _StyleResolver) -> str | None:
-    ppr = paragraph._p.find(qn("w:pPr"))
-    pstyle = ppr.find(qn("w:pStyle")) if ppr is not None else None
-    if pstyle is not None:
-        style_id: str | None = pstyle.get(qn("w:val"))
-        return style_id
-    return resolver.default_paragraph_style_id
+def _paragraph_style_id(paragraph: Paragraph) -> str | None:
+    properties = paragraph._p.find(qn("w:pPr"))
+    style = properties.find(qn("w:pStyle")) if properties is not None else None
+    return style.get(qn("w:val"), "") if style is not None else None
 
 
-def _iter_paragraph_runs(paragraph: Paragraph) -> Iterator[Run]:
-    """Yield visible runs in document order, including hyperlink-wrapped runs.
+def _iter_paragraph_content(element: Any, paragraph: Paragraph) -> Iterator[Run | None]:
+    """Yield supported runs and boundaries where source content was skipped."""
+    for child in element:
+        if child.tag == qn("w:r"):
+            # A run can itself contain a field boundary or excluded drawing.
+            # Split it into visible pieces without changing formatting or text order.
+            run = Run(child, paragraph)
+            if not any(part.tag in _INLINE_RUN_EXCLUSIONS for part in child):
+                yield run
+                continue
+            visible_parts: list[Any] = []
+            for part in child:
+                if part.tag in _INLINE_RUN_EXCLUSIONS:
+                    if visible_parts:
+                        yield _run_fragment(run, visible_parts)
+                        visible_parts = []
+                    yield None
+                elif part.tag != qn("w:rPr"):
+                    visible_parts.append(part)
+            if visible_parts:
+                yield _run_fragment(run, visible_parts)
+        elif child.tag == qn("w:hyperlink") and element is paragraph._p:
+            yield from _iter_paragraph_content(child, paragraph)
+        elif child.tag in _INLINE_EXCLUSIONS or child.tag == qn("w:hyperlink"):
+            yield None
 
-    ``paragraph.runs`` omits runs inside ``w:hyperlink``; python-docx 1.2.0
-    exposes the paragraph's inner content (Run | Hyperlink) in document order,
-    and ``Hyperlink.runs`` carries the link's own runs with their formatting.
-    The link URL itself is never document text and is not yielded.
-    """
-    for item in paragraph.iter_inner_content():
-        if isinstance(item, Hyperlink):
-            yield from item.runs
-        else:
-            yield item
+
+def _run_fragment(run: Run, parts: list[Any]) -> Run:
+    fragment = OxmlElement("w:r")
+    if run._r.rPr is not None:
+        fragment.append(deepcopy(run._r.rPr))
+    fragment.extend(deepcopy(part) for part in parts)
+    return Run(fragment, run._parent)
 
 
 def _block_id(
@@ -276,7 +285,7 @@ def _block_id(
 
 def _detect_paragraph_exclusions(p_el: Any, warnings: list[str]) -> None:
     """Warn about paragraph content that stays outside the supported scope."""
-    if any(p_el.findall(f".//{tag}") for tag in _REVISION_TAGS):
+    if next(p_el.iter(*_REVISION_TAGS, qn("w:rPrChange"), qn("w:pPrChange")), None) is not None:
         warnings.append("tracked-revisions-unsupported")
     if p_el.findall(f".//{qn('w:txbxContent')}"):
         warnings.append("textbox-content-excluded")
@@ -304,15 +313,18 @@ def _collect_paragraph(
 ) -> None:
     p_el: Any = paragraph._p
     _detect_paragraph_exclusions(p_el, warnings)
-    style_id = _paragraph_style_id(paragraph, resolver)
+    style_id = _paragraph_style_id(paragraph)
     runs: list[TextRun] = []
     offset = 0
-    for run in _iter_paragraph_runs(paragraph):
+    gaps: set[int] = set()
+    for run in _iter_paragraph_content(p_el, paragraph):
+        if run is None:
+            gaps.add(offset)
+            continue
         text: str = run.text
         if not text:
             continue  # e.g. w:fldChar / w:instrText carrier runs carry no text
-        double = _read_double_strike(run)
-        strike, origin, reason = _resolve_strike(run, style_id, resolver, double)
+        strike, origin, reason, double = _resolve_strike(run, style_id, resolver)
         runs.append(
             TextRun(
                 text=text,
@@ -343,6 +355,7 @@ def _collect_paragraph(
             text="".join(run.text for run in runs),
             runs=tuple(runs),
             location=location,
+            text_gaps=tuple(sorted(gaps)),
         )
     )
 
@@ -373,14 +386,28 @@ def _collect_table(
     supported scope like body/cell-level content controls and must raise the
     same explicit warning — their text never vanishes silently.
     """
+    if table._tbl.find(f"{qn('w:tblPr')}/{qn('w:tblPrChange')}") is not None:
+        warnings.append("tracked-revisions-unsupported")
     row_index = 0
     for tbl_child in table._tbl:
         if tbl_child.tag == qn("w:sdt"):
             warnings.append("content-control-content-excluded")
             row_index += len(tbl_child.findall(f"{qn('w:sdtContent')}/{qn('w:tr')}"))
             continue
+        if tbl_child.tag in _REVISION_TAGS:
+            warnings.append("tracked-revisions-unsupported")
+            row_index += len(tbl_child.findall(qn("w:tr")))
+            continue
         if tbl_child.tag != qn("w:tr"):
             continue
+        row_properties = tbl_child.find(qn("w:trPr"))
+        if row_properties is not None:
+            if any(child.tag in _REVISION_TAGS for child in row_properties):
+                warnings.append("tracked-revisions-unsupported")
+                row_index += 1
+                continue
+            if any(child.tag in _REVISION_PROPERTIES for child in row_properties):
+                warnings.append("tracked-revisions-unsupported")
         column_cursor = tbl_child.grid_before
         for row_child in tbl_child:
             if row_child.tag == qn("w:sdt"):
@@ -389,6 +416,10 @@ def _collect_table(
                     cell.grid_span
                     for cell in row_child.findall(f"{qn('w:sdtContent')}/{qn('w:tc')}")
                 )
+                continue
+            if row_child.tag in _REVISION_TAGS:
+                warnings.append("tracked-revisions-unsupported")
+                column_cursor += sum(cell.grid_span for cell in row_child.findall(qn("w:tc")))
                 continue
             if row_child.tag != qn("w:tc"):
                 continue
@@ -401,6 +432,12 @@ def _collect_table(
                 if span_el is not None:
                     span_value: str | None = span_el.get(qn("w:val"))
                     grid_span = int(span_value) if span_value else 1
+                properties = {child.tag for child in tc_pr}
+                if properties & (_CELL_REVISION_TAGS | _REVISION_PROPERTIES):
+                    warnings.append("tracked-revisions-unsupported")
+                if properties & _CELL_REVISION_TAGS:
+                    column_cursor += grid_span
+                    continue
                 v_merge = tc_pr.find(qn("w:vMerge"))
             is_continuation = v_merge is not None and (
                 v_merge.get(qn("w:val")) in (None, "continue")
@@ -446,6 +483,8 @@ def _collect_table(
                     nested_index += 1
                 elif child.tag == qn("w:sdt"):
                     warnings.append("content-control-content-excluded")
+                elif child.tag in _REVISION_TAGS:
+                    warnings.append("tracked-revisions-unsupported")
             column_cursor += grid_span
         row_index += 1
 
@@ -489,6 +528,8 @@ def _collect_body(
             table_index += 1
         elif child.tag == qn("w:sdt"):
             warnings.append("content-control-content-excluded")
+        elif child.tag in _REVISION_TAGS:
+            warnings.append("tracked-revisions-unsupported")
     return frozenset(limited_tables)
 
 
@@ -513,9 +554,8 @@ def _collect_header_footer_warnings(doc: Any, warnings: list[str]) -> None:
         for container, label in variants:
             if container.is_linked_to_previous:
                 continue  # no explicit part of its own in this section
-            has_text = any(paragraph.text.strip() for paragraph in container.paragraphs)
-            has_table_text = any(_has_visible_text(table._tbl) for table in container.tables)
-            if has_text or has_table_text:
+            part = container._element
+            if _has_visible_text(part) or part.find(f".//{qn('w:sdt')}") is not None:
                 warnings.append(f"{label}-content-not-checked")
 
 

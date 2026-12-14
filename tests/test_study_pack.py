@@ -1,5 +1,6 @@
 """Offline pack contracts: reject broken/active resources and preserve provenance."""
 
+import re
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -136,3 +137,40 @@ def test_does_not_overwrite_existing_output(tmp_path):
     with pytest.raises(ValueError, match="empty or absent"):
         build(pack, tmp_path / "no-tools")
     assert (pack / "index.html").read_bytes() == before
+
+
+def test_archive_refuses_existing_zip_and_preserves_bytes(tmp_path):
+    pack = mini_pack(tmp_path)
+    destination = tmp_path / "existing.study-pack.zip"
+    destination.write_bytes(b"previous archive")
+
+    with pytest.raises(FileExistsError):
+        write_archive(pack, destination)
+    assert destination.read_bytes() == b"previous archive"
+
+
+def test_custom_pack_archive_name_does_not_collide_with_other_output(tmp_path, monkeypatch):
+    from scripts import build_study_pack
+
+    first_zip = tmp_path / "DesignRequirementChecker-repository.study-pack.zip"
+    first_zip.write_bytes(b"already built")
+    second_zip = tmp_path / "custom-study.study-pack.zip"
+    second_zip.write_bytes(b"custom already built")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("An existing archive must be detected before analyzing anything")
+
+    monkeypatch.setattr(build_study_pack, "inspect_sources", unexpected)
+    with pytest.raises(FileExistsError, match="custom-study"):
+        build_study_pack.build(tmp_path / "custom-study", tmp_path / "no-tools")
+    assert not (tmp_path / "custom-study").exists()
+    assert first_zip.read_bytes() == b"already built"
+    assert second_zip.read_bytes() == b"custom already built"
+
+
+def test_review_authored_study_pack_source_links_resolve():
+    root = Path(__file__).resolve().parents[1]
+    inventory = inspect_sources(root)
+    for page in (root / "scripts/study_pack/content").rglob("*.md"):
+        for reference in re.findall(r"\[\[([^\]]+)\]\]", page.read_text(encoding="utf-8")):
+            source_link(reference, inventory, root)

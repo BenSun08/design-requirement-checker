@@ -8,6 +8,7 @@ review workspace are coordinated here as well (docs/plan.md, docs/spec.md).
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -29,12 +30,18 @@ from design_requirement_checker.baseline_store import (
 )
 from design_requirement_checker.baseline_store import MarketCleanupResult as MarketCleanupResult
 from design_requirement_checker.baseline_store import MarketDeletion as MarketDeletion
+from design_requirement_checker.baseline_store import MarketLockBusy as MarketLockBusy
+from design_requirement_checker.baseline_store import (
+    market_access_without_wait as market_access_without_wait,
+)
 from design_requirement_checker.docx_adapter import DocxReadError, read_document
 from design_requirement_checker.domain import (
     CheckItem,
     CheckResult,
     Coverage,
     Document,
+    DuplicateCheckItemIdError,
+    require_unique_item_ids,
 )
 from design_requirement_checker.matching import VerificationCancelled, normalize
 from design_requirement_checker.matching import verify as run_matching
@@ -96,14 +103,24 @@ def verify_document(
 ) -> VerificationOutcome:
     """Verify the enabled check items against a document snapshot.
 
-    Disabled items produce no results. Cancellation is checked once per
-    (item, block) pair inside the matching engine; a cancelled run returns an
+    Disabled items produce no results. The matching engine checks cancellation
+    before each (item, block) search, before association and classification,
+    and before returning results; a cancelled run returns an
     explicit CANCELLED outcome with no results rather than a partial or
     all-MISSING completed report.
     """
     enabled = tuple(item for item in check_items if item.enabled)
     try:
+        require_unique_item_ids(check_items)
         results = run_matching(document, enabled, cancel_check)
+    except DuplicateCheckItemIdError:
+        return VerificationOutcome(
+            document_id=document.document_id,
+            coverage=document.coverage,
+            coverage_warnings=document.warnings,
+            state=VerificationState.FAILED,
+            results=(),
+        )
     except VerificationCancelled:
         return VerificationOutcome(
             document_id=document.document_id,
@@ -316,10 +333,10 @@ class BaselineLoadResult:
         return self.source in ("backup", "load-error") and self.damaged_files is None
 
 
-def load_baseline_from(path: Path) -> BaselineLoadResult:
+def load_baseline_from(path: Path, *, observe_pair: bool = False) -> BaselineLoadResult:
     """Load a baseline snapshot from ``path``.
 
-    Wraps :func:`baseline_store.load_baseline` and converts any persistent
+    Wraps :func:`baseline_store.load_baseline_with_provenance` and converts any persistent
     failure into an explicit error rather than propagating exceptions. On
     success returns the item tuple (immutable snapshot), baseline_id, and
     the source token indicating whether it came from primary or backup.
@@ -334,11 +351,11 @@ def load_baseline_from(path: Path) -> BaselineLoadResult:
     """
     from design_requirement_checker.baseline_store import (
         UnsupportedBaselineSchemaError,
-        load_baseline,
+        load_baseline_with_provenance,
     )
 
     try:
-        items, baseline_id, source = load_baseline(Path(path))
+        read = load_baseline_with_provenance(Path(path))
     except UnsupportedBaselineSchemaError as exc:
         return BaselineLoadResult(
             items=None,
@@ -346,19 +363,23 @@ def load_baseline_from(path: Path) -> BaselineLoadResult:
             source="unsupported-schema",
             error=str(exc),
         )
-    except (OSError, ValueError) as exc:
-        return BaselineLoadResult(
-            items=None,
-            baseline_id=None,
-            source="load-error",
-            error=str(exc),
-        )
-    return BaselineLoadResult(
-        items=items,
-        baseline_id=baseline_id,
-        source=source.value,
-        error=None,
-    )
+    except OSError as exc:
+        return BaselineLoadResult(None, None, "load-error", str(exc))
+    except ValueError as exc:
+        loaded = BaselineLoadResult(None, None, "load-error", str(exc))
+    else:
+        loaded = BaselineLoadResult(read.items, read.baseline_id, read.source.value, None)
+        if read.primary_unreadable:
+            # A second successful read cannot verify the earlier fallback.
+            return loaded
+    if observe_pair and loaded.source in ("backup", "load-error"):
+        try:
+            return replace(loaded, damaged_files=baseline_store.observe_baseline_pair(path))
+        except (OSError, ValueError):
+            if loaded.source != "backup":
+                raise
+            # Keep an unconfirmed backup viewable, without authorizing a save.
+    return loaded
 
 
 def save_baseline_to(
@@ -389,20 +410,7 @@ def save_baseline_to(
 
 
 def _load_market_snapshot(path: Path) -> BaselineLoadResult:
-    loaded = load_baseline_from(path)
-    # When the primary is valid, a backup rotation alone does not change
-    # the loaded baseline. A recovery save also depends on the damaged pair.
-    if loaded.source in ("backup", "load-error"):
-        try:
-            pair = baseline_store.observe_baseline_pair(path)
-        except (OSError, ValueError):
-            if loaded.source != "backup":
-                raise
-            # The backup is usable for review even when the pair cannot be
-            # confirmed for saving.
-            return loaded
-        return replace(loaded, damaged_files=pair)
-    return loaded
+    return load_baseline_from(path, observe_pair=True)
 
 
 class MarketBaselineConflict(ValueError):
@@ -435,26 +443,32 @@ def save_market_baseline(
     expected: BaselineLoadResult | None = None,
 ) -> str:
     """Save to a market. Pass the loaded snapshot when saving an editor draft."""
-    with baseline_store.market_transaction() as legacy_path:
-        workspace = baseline_store.load_market_workspace(legacy_path)
-        path = baseline_store.managed_market_path(legacy_path, workspace, market)
-        if expected is not None:
-            if expected.snapshot_unconfirmed:
-                raise MarketBaselineSnapshotUnconfirmed(market)
-            current = _load_market_snapshot(path)
-            if current.snapshot_unconfirmed:
+    # Keep the lock through publication, but translate only preflight failures.
+    # A later write error has different consequences for a confirmed review.
+    with ExitStack() as transaction:
+        try:
+            legacy_path = transaction.enter_context(baseline_store.market_transaction())
+            workspace = baseline_store.load_market_workspace(legacy_path)
+            path = baseline_store.managed_market_path(legacy_path, workspace, market)
+            current = _load_market_snapshot(path) if expected is not None else None
+        except (OSError, ValueError) as exc:
+            if expected is None:
+                raise
+            raise MarketBaselineSnapshotUnconfirmed(str(exc)) from exc
+        if current is not None and expected is not None:
+            if expected.snapshot_unconfirmed or current.snapshot_unconfirmed:
                 raise MarketBaselineSnapshotUnconfirmed(market)
             if current != expected:
                 raise MarketBaselineConflict(market)
-        if (
-            workspace.legacy_assignment is not None
-            and workspace.legacy_assignment.destination == market
-        ):
-            result = baseline_store.recover_legacy_copy(legacy_path, workspace)
-            if result.status is LegacyAssignmentStatus.CONFLICT:
-                raise ValueError(result.detail)
+        require_unique_item_ids(items)
+        validation = validate_baseline(items)
+        if validation.errors:
+            raise ValueError("; ".join(error.message for error in validation.errors))
+        baseline_store.reconcile_legacy_before_market_save(legacy_path, workspace, market)
         try:
-            _, existing_id, _ = baseline_store.load_baseline(path)
+            existing_id = baseline_store.load_baseline_with_provenance(
+                path, for_save=True
+            ).baseline_id
         except baseline_store.UnsupportedBaselineSchemaError:
             raise
         except ValueError:
@@ -462,7 +476,7 @@ def save_market_baseline(
                 raise
             existing_id = ""
         baseline_id = existing_id or str(uuid4())
-        save_baseline_to(path, items, baseline_id)
+        baseline_store.save_baseline(path, items, baseline_id)
         return baseline_id
 
 
@@ -471,10 +485,11 @@ def selected_market() -> str:
         return baseline_store.load_market_workspace(legacy_path).selected_market
 
 
-def select_market(market: str) -> None:
+def select_market(market: str) -> BaselineLoadResult:
+    """Commit selection and read its baseline while still holding the same lock."""
     with baseline_store.market_transaction() as legacy_path:
         workspace = baseline_store.load_market_workspace(legacy_path)
-        baseline_store.managed_market_path(legacy_path, workspace, market)
+        path = baseline_store.managed_market_path(legacy_path, workspace, market)
         if isinstance(workspace, MarketCatalog):
             baseline_store.commit_market_catalog(
                 legacy_path, workspace, replace(workspace, selected_market=market)
@@ -483,6 +498,10 @@ def select_market(market: str) -> None:
             baseline_store.save_market_workspace(
                 legacy_path, replace(workspace, selected_market=market)
             )
+        try:
+            return _load_market_snapshot(path)
+        except (OSError, ValueError) as exc:
+            return BaselineLoadResult(None, None, "load-error", str(exc))
 
 
 def inspect_legacy_baseline() -> LegacyInspection:
@@ -561,6 +580,13 @@ def delete_market(
             has_pending_draft=has_pending_draft,
             current_market_id=current_market_id,
         )
+
+
+def inspect_market_cleanup() -> tuple[MarketCatalog, bool]:
+    """Read catalog and outstanding cleanup together for the desktop controls."""
+    with baseline_store.market_transaction() as legacy_path:
+        catalog = baseline_store.require_market_catalog(legacy_path)
+        return catalog, baseline_store.market_cleanup_pending(legacy_path, catalog)
 
 
 def retry_market_cleanup() -> MarketCleanupResult:
