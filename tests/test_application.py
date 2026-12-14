@@ -3061,3 +3061,20 @@ def test_compatibility_gap_interrupts_only_the_middle_description(tmp_path, kind
         ((7, 9), (7, 10), ComparisonState.NOT_COMPARED),
         ((14, 16), (14, 20), ComparisonState.SAME),
     ]
+
+
+@pytest.mark.parametrize("level", ["body", "paragraph", "row", "cell", "nested"])
+def test_custom_xml_exclusion_preserves_supported_evidence(tmp_path, level):
+    path = fixtures.build_block_gap(tmp_path / "wrapped.docx", level, "custom")
+    document = import_document(path)
+    assert isinstance(document, Document)
+    hidden, intact = verify_document(
+        document,
+        (CheckItem("alarm", "A", "AlarmName", "ALARM"), CheckItem("keep", "K", "Visible", "KEEP")),
+    ).results
+    assert document.coverage is Coverage.LIMITED
+    assert hidden.status is CheckStatus.MISSING and not hidden.evidence
+    assert intact.status is CheckStatus.CONFIGURED
+    (hit,) = intact.evidence
+    assert hit.matched_span == (0, 4)
+    assert hit.raw_text == "KEEP"
