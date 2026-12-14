@@ -178,6 +178,10 @@ as ambiguous even when the matched spans do not overlap. Preserve its
 original spans and strike coverage as diagnostic evidence.
 Another item claiming the heading, an uncertain column or continuation,
 or excluded content in the linked table requires manual review.
+An excluded body block between the matched heading and its table can hide
+another section. Require manual review (`uncertain-function-table`), retain
+independent identity and description hits, and skip the table association.
+A gap before the heading or after the table alone does not break that link.
 The review pane opens on a linked description when available, preserves
 line breaks in the expected and actual descriptions, and shows the
 coordinates and strike formatting of the original paragraphs.
@@ -231,7 +235,9 @@ effective strike resolved through the full style chain.
 
 Excluded and surfaced as `Coverage.LIMITED` when detected: tracked
 revisions, text boxes, content controls, field codes, footnote/endnote
-references, smart tags, inline custom XML wrappers (`w:customXml`),
+references, smart tags, custom XML wrappers (`w:customXml`), Word symbols,
+drawings, pictures, Office math, ruby annotations and their base text,
+legacy page-number and date placeholders,
 embedded objects (`w:object`), `altChunk`, nested/invalid hyperlink structures,
 header/footer content. Malformed, protected or unreadable files fail
 explicitly with categorized errors — never a fabricated all-missing report.
@@ -240,6 +246,19 @@ wrapper between runs or inside a run creates one omission at its position.
 The adapter reports LIMITED and excludes both `mc:Choice` and `mc:Fallback`,
 even if either contains ordinary text. The omission is independent of any
 additional warnings for structures inside the alternatives.
+
+Field markers create a boundary and a field warning even without instruction
+text. Consecutive omissions at one offset share one boundary. Direct result
+runs remain searchable. Headers, footers and merged continuation cells
+also report detected exclusions that contain no text nodes.
+
+Block custom XML and compatibility alternatives remain outside extraction.
+Within tables their warnings limit the containing top-level table, including
+when the exclusion occurs in a nested table. Count wrapped rows and cell
+grid spans at their own level through content controls and revision wrappers.
+Count equal compatibility branch extents once. When extents disagree, use
+the fallback extent (zero if absent) and warn `ambiguous-alternate-grid`.
+Neither branch supplies searchable text. Word may render another layout.
 
 Ingestion keeps paragraphs as separate blocks. Unsupported inline content
 leaves a visible boundary at its original position, including the start or
@@ -396,11 +415,9 @@ v2 market changes are never copied back automatically.
 - LIMITED coverage still allows results from the checked scope. Review
   omitted material in the source document. Text on opposite sides of an
   recorded inline omission cannot establish a single match.
-- [Known detection gaps](tasks.md#open-docx-findings) can leave coverage
-  COMPLETE. An unrecorded Word symbol can create a false identity match.
-  Block and table custom XML can hide evidence and shift table locations.
-  Field markers without instruction text can create a gap without a warning.
-  Check these structures in Word. The omission rules in §7 still apply.
+- Check [excluded symbols, fields and wrappers](tasks.md#open-docx-findings)
+  in Word. LIMITED identifies skipped material without interpreting its
+  contents or determining which compatibility branch Word displayed.
 - No automatic engineering approval — the tool surfaces evidence and
   uncertainty; a human decides.
 - Each market has one saved baseline. There are no templates, baseline

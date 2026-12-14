@@ -36,8 +36,8 @@ offline Windows deployment (Task 7) remain deferred. See the
   and reconstructed source context.
 - Save each market’s baseline atomically as local JSON with backup recovery.
   Switching markets retains the imported DOCX and clears the previous run.
-- The checker shows a LIMITED notice for detected exclusions. Some Word
-  structures still escape detection (see [current limitations](#current-limitations)).
+- The checker shows a LIMITED notice for detected exclusions. Review
+  unsupported material in Word (see [current limitations](#current-limitations)).
 
 ## Quick start
 
@@ -191,10 +191,10 @@ historical browser interactions and use sample data.
   compatibility alternatives. It marks coverage LIMITED and keeps matches
   on opposite sides separate. Review the skipped content in Word, even
   when one alternative contains ordinary text.
-- Even with COMPLETE coverage, check Word symbols and custom XML around
-  paragraphs, rows or cells in the original document. Symbols can join
-  unrelated text into a match. Wrapped content can be missed and later
-  table locations can shift. See the [open findings](docs/tasks.md#open-docx-findings).
+- Symbols and field markers interrupt matches. Wrapped custom XML blocks,
+  rows and cells remain excluded. Affected tables require review. For
+  conflicting compatibility layouts, locations use the fallback grid.
+  See the [DOCX regression record](docs/tasks.md#open-docx-findings).
 - No automatic engineering approval — a human reviewer decides.
 
 Full list in [docs/spec.md §13](docs/spec.md); backlog in

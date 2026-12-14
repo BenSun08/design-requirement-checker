@@ -166,8 +166,14 @@ updated. No tag, no GitHub Release.
 merged inline omission fixes at `e48b4ea`. Both Python 3.13 jobs passed in
 [post-merge source CI](https://github.com/BenSun08/design-requirement-checker/actions/runs/49292121698)
 on macOS and Windows. Additional synthetic probes on that commit exposed
-[open DOCX findings](tasks.md#open-docx-findings). Packaging and deployment
+[DOCX findings and local repairs](tasks.md#open-docx-findings). Packaging and deployment
 require separate evidence.
+
+The local omission remediation at `3cbd26e` passed 187 focused tests and
+all 1,140 tests on macOS with Python 3.13.7 and isolated application data.
+Ruff lint and format, mypy, pip check and diff whitespace checks passed.
+Qt checks ran offscreen. Candidate macOS and Windows CI, manual GUI review,
+packaging and clean-machine deployment were NOT RUN.
 
 The following table records the original internal-demo readout. The
 whole-repository review matrix records the earlier PR #29 candidate separately.
@@ -297,6 +303,10 @@ an omission cannot hide an intact occurrence after it.
 Revision `shared-heading-v12` exposes joint GN heading ownership on
 individual evidence records independently of literal overlap. This
 diagnostic retains the existing uncertain-section classification.
+Revision `body-omission-v13` records excluded body positions as counts of
+preceding extracted blocks. The owner approved withholding a GN table
+association across an intervening excluded body block. This preserves
+source indices without inserting artificial evidence or guessing a heading.
 
 Rule revision `active-description-v5` merged in PR #23. It covers
 exact inline replacements and complete, consistent live descriptions

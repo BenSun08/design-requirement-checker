@@ -144,26 +144,58 @@ Review base `e48b4ea` (PR #30 merged). On Python 3.13.7, all 26 focused
 omission tests and the full 1,048-test suite passed. Separate synthetic probes
 used `read_document` and, for identity checks, `verify_document` with
 detection phrase `ALARM` and name `AlarmName`. These are observations
-from local probes. Permanent regression tests and repairs remain open.
+from local probes. The checklist preserves the original reproduction steps.
 
-- [ ] **High — false CONFIGURED across a symbol.** Put a run containing
+- [x] **High — false CONFIGURED across a symbol.** Put a run containing
   `w:sym` (Wingdings, `F0FC`) between separate runs `AL` and `ARM`.
   The adapter returned `ALARM` with no gaps or warnings and COMPLETE
   coverage. Verification returned CONFIGURED. Add a regression requiring
   LIMITED and a boundary at offset 2 with no cross-gap evidence. Check
   same-run text and intact hits on either side as controls.
-- [ ] **High — missing evidence and displaced table locations.** Wrap
+- [x] **High — missing evidence and displaced table locations.** Wrap
   the only `ALARM` paragraph in body or cell `w:customXml`, or wrap its
   row or cell. All four probes returned COMPLETE and MISSING. In a 2×2
   table, wrapping the first row moved the second row to index 0. Wrapping
   the first cell moved the next cell to column 0. The limited-table set
   stayed empty. Require LIMITED for exclusions, mark the affected table
   and preserve grid positions, including spans.
-- [ ] **Coverage warning missing for field markers.** Insert consecutive
+- [x] **Coverage warning missing for field markers.** Insert consecutive
   `w:fldChar` begin, separate and end runs without `w:instrText` between
   `AL` and `ARM`. The adapter records a boundary but reports COMPLETE.
   Require LIMITED while retaining the boundary. Keep ordinary fields
   with instruction text as a control.
+
+### Local remediation evidence
+
+- The inline application and Qt selection initially had 24 failures and
+  14 passes. Symbols between and within runs and inline equations produced
+  false hits. Drawings, pict and marker-only fields already split runs but
+  lacked warnings. The repaired selection including compatibility controls
+  passed all 52 cases. Intact flanking descriptions retain source offsets.
+  Direct objects, inline alternatives and instructed fields were controls.
+- The grid and GN selection initially had 17 failures and 6 passes. Wrapped
+  rows and spanned cells shifted following evidence, including through
+  controls and revisions. The GN probe compared remarks as DIFFERENT.
+  All 23 passed after repair. Excluded text stays unchecked. Supported
+  siblings remain searchable and affected tables require review.
+- Two unequal-branch cases failed before applying the owner's fallback
+  coordinate decision. Both passed in the 69-case grid and GN selection.
+  Nested tables retain their ancestor path. Equal branches count once.
+- Four symbol/drawing cases in headers and merged continuations reported
+  COMPLETE before repair. All 74 adapter tests then passed.
+- Ruby and legacy page/date placeholders produced 24 false identity hits
+  across paragraphs, hyperlinks and cells. All 24 cases passed after repair.
+- A symbol within the GN prefix already produced UNRESOLVED with no
+  description comparison once the adapter recorded the gap. Layout probes
+  for a discretionary hyphen and a last-rendered page break kept contiguous
+  text searchable. These do not establish an intervening visible character
+  independent of rendering. No layout or normalization change was made.
+- A hidden GN37 heading between GN36 and its table gave RESOLVED and SAME
+  for both custom XML and content controls. The two intervening cases failed
+  and four outside-section controls passed before the approved change.
+  All six now pass. Only an intervening body exclusion blocks the link.
+- Five application controls confirmed MISSING without evidence for excluded
+  ALARM and CONFIGURED with the original span for adjacent KEEP.
 
 ## Matching follow-up
 
