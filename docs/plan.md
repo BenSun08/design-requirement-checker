@@ -162,8 +162,15 @@ updated. No tag, no GitHub Release.
 
 ## 6. Validation evidence summary
 
+[PR #30](https://github.com/BenSun08/design-requirement-checker/pull/30)
+merged inline omission fixes at `e48b4ea`. Both Python 3.13 jobs passed in
+[post-merge source CI](https://github.com/BenSun08/design-requirement-checker/actions/runs/49292121698)
+on macOS and Windows. Additional synthetic probes on that commit exposed
+[open DOCX findings](tasks.md#open-docx-findings). Packaging and deployment
+require separate evidence.
+
 The following table records the original internal-demo readout. The
-whole-repository review matrix records the current candidate separately.
+whole-repository review matrix records the earlier PR #29 candidate separately.
 
 | Evidence | State |
 |---|---|
@@ -439,9 +446,11 @@ durability and recovery after power loss are **NOT RUN**.
 
 #### Responsibilities and planned interfaces
 
-Paths below are relative to `src/design_requirement_checker/`. Proposed
-interfaces are implementation targets. Existing callers that operate on an
-explicit path must continue to work.
+These historical F11 proposals use paths relative to
+`src/design_requirement_checker/`. F12 uses string market IDs for the
+catalog, application calls and UI switches. The current
+`save_market_baseline` also accepts the keyword arguments `expected` and
+`replace_damaged`. Explicit-path callers retain their existing interfaces.
 
 | Owner | Change and interface |
 |---|---|

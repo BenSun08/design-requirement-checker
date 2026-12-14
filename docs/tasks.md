@@ -138,6 +138,33 @@ The split identity produced MISSING with no evidence and a gap at offset 2.
 The interrupted description ended at offset 10 and was NOT_COMPARED.
 The intact occurrences on both sides remained SAME.
 
+## Open DOCX findings
+
+Review base `e48b4ea` (PR #30 merged). On Python 3.13.7, all 26 focused
+omission tests and the full 1,048-test suite passed. Separate synthetic probes
+used `read_document` and, for identity checks, `verify_document` with
+detection phrase `ALARM` and name `AlarmName`. These are observations
+from local probes. Permanent regression tests and repairs remain open.
+
+- [ ] **High — false CONFIGURED across a symbol.** Put a run containing
+  `w:sym` (Wingdings, `F0FC`) between separate runs `AL` and `ARM`.
+  The adapter returned `ALARM` with no gaps or warnings and COMPLETE
+  coverage. Verification returned CONFIGURED. Add a regression requiring
+  LIMITED and a boundary at offset 2 with no cross-gap evidence. Check
+  same-run text and intact hits on either side as controls.
+- [ ] **High — missing evidence and displaced table locations.** Wrap
+  the only `ALARM` paragraph in body or cell `w:customXml`, or wrap its
+  row or cell. All four probes returned COMPLETE and MISSING. In a 2×2
+  table, wrapping the first row moved the second row to index 0. Wrapping
+  the first cell moved the next cell to column 0. The limited-table set
+  stayed empty. Require LIMITED for exclusions, mark the affected table
+  and preserve grid positions, including spans.
+- [ ] **Coverage warning missing for field markers.** Insert consecutive
+  `w:fldChar` begin, separate and end runs without `w:instrText` between
+  `AL` and `ARM`. The adapter records a boundary but reports COMPLETE.
+  Require LIMITED while retaining the boundary. Keep ordinary fields
+  with instruction text as a control.
+
 ## Matching follow-up
 
 - [x] Add independent function-name and expected-description hits, with

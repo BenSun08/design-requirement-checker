@@ -395,7 +395,12 @@ v2 market changes are never copied back automatically.
   function tables. Requirement spans remain within their source paragraphs.
 - LIMITED coverage still allows results from the checked scope. Review
   omitted material in the source document. Text on opposite sides of an
-  inline omission cannot establish a single match.
+  recorded inline omission cannot establish a single match.
+- [Known detection gaps](tasks.md#open-docx-findings) can leave coverage
+  COMPLETE. An unrecorded Word symbol can create a false identity match.
+  Block and table custom XML can hide evidence and shift table locations.
+  Field markers without instruction text can create a gap without a warning.
+  Check these structures in Word. The omission rules in §7 still apply.
 - No automatic engineering approval — the tool surfaces evidence and
   uncertainty; a human decides.
 - Each market has one saved baseline. There are no templates, baseline
