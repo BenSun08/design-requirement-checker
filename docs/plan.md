@@ -166,7 +166,7 @@ updated. No tag, no GitHub Release.
 merged inline omission fixes at `e48b4ea`. Both Python 3.13 jobs passed in
 [post-merge source CI](https://github.com/BenSun08/design-requirement-checker/actions/runs/49292121698)
 on macOS and Windows. Additional synthetic probes on that commit exposed
-[DOCX findings and local repairs](tasks.md#open-docx-findings). Packaging and deployment
+[DOCX findings and local repairs](tasks.md#docx-candidate-findings). Packaging and deployment
 require separate evidence.
 
 The local omission remediation at `3cbd26e` passed 187 focused tests and

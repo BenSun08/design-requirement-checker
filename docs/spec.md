@@ -432,9 +432,9 @@ v2 market changes are never copied back automatically.
 - Whole-cell description comparison is limited to reliably associated GN
   function tables. Requirement spans remain within their source paragraphs.
 - LIMITED coverage still allows results from the checked scope. Review
-  omitted material in the source document. Text on opposite sides of an
+  omitted material in the source document. Text on opposite sides of a
   recorded inline omission cannot establish a single match.
-- Check [excluded symbols, fields and wrappers](tasks.md#open-docx-findings)
+- Check [excluded symbols, fields and wrappers](tasks.md#docx-candidate-findings)
   in Word. LIMITED identifies skipped material without interpreting its
   contents or determining which compatibility branch Word displayed.
 - No automatic engineering approval — the tool surfaces evidence and

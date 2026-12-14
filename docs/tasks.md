@@ -10,6 +10,7 @@ semantics ([spec.md](spec.md)), engineering invariants
 ```text
 [x]  implemented and merged to main
 [ ]  open / not started
+CANDIDATE  implemented on a review branch, pending merge
 DEFERRED  intentionally postponed by the owner for the v0.1 milestone
 BLOCKED   cannot proceed without external input (evidence, decision, access)
 AUTHORIZED  requires explicit owner authorization before starting
@@ -138,34 +139,48 @@ The split identity produced MISSING with no evidence and a gap at offset 2.
 The interrupted description ended at offset 10 and was NOT_COMPARED.
 The intact occurrences on both sides remained SAME.
 
-## Open DOCX findings
+## DOCX candidate findings
 
 Review base `e48b4ea` (PR #30 merged). On Python 3.13.7, all 26 focused
 omission tests and the full 1,048-test suite passed. Separate synthetic probes
 used `read_document` and, for identity checks, `verify_document` with
 detection phrase `ALARM` and name `AlarmName`. These are observations
-from local probes. The checklist preserves the original reproduction steps.
+from local probes recorded in `0ac91ba`. The entries preserve the original
+reproductions. CANDIDATE refers to the repair in this branch. Only the
+earlier PR #30 fixes above had merged at the review base.
 
-- [x] **High — false CONFIGURED across a symbol.** Put a run containing
+- **P1 · CANDIDATE · High — false CONFIGURED across a symbol.** Put a run containing
   `w:sym` (Wingdings, `F0FC`) between separate runs `AL` and `ARM`.
   The adapter returned `ALARM` with no gaps or warnings and COMPLETE
   coverage. Verification returned CONFIGURED. Add a regression requiring
   LIMITED and a boundary at offset 2 with no cross-gap evidence. Check
   same-run text and intact hits on either side as controls.
-- [x] **High — missing evidence and displaced table locations.** Wrap
+- **P2 · CANDIDATE · High — missing evidence and displaced table locations.** Wrap
   the only `ALARM` paragraph in body or cell `w:customXml`, or wrap its
   row or cell. All four probes returned COMPLETE and MISSING. In a 2×2
   table, wrapping the first row moved the second row to index 0. Wrapping
   the first cell moved the next cell to column 0. The limited-table set
   stayed empty. Require LIMITED for exclusions, mark the affected table
   and preserve grid positions, including spans.
-- [x] **Coverage warning missing for field markers.** Insert consecutive
+- **P3 · CANDIDATE · Coverage warning missing for field markers.** Insert consecutive
   `w:fldChar` begin, separate and end runs without `w:instrText` between
   `AL` and `ARM`. The adapter records a boundary but reports COMPLETE.
   Require LIMITED while retaining the boundary. Keep ordinary fields
   with instruction text as a control.
 
-### Local remediation evidence
+### Original local remediation evidence
+
+Commits `a40dba0` (P1 and P3), `3754551` (P2), `78310c0` (skipped
+regions), `67bc1e2` (ruby and generated text), `1dbff71` (adjacent
+evidence) and `3cbd26e` (body gaps) precede the local report `e5fa903`.
+That report recorded 187 focused and 1,140 full-suite passes. Independent
+review still blocked that candidate. Its 305 paired synthetic DOCX cases
+compared the reviewed main with the local candidate. Replaying both sides
+reproduced the original outputs. The additional findings concern
+directional content, retained paragraphs, grid properties, strike, legacy
+merges, conflict revisions, skipped regions and branch status (R1–R8).
+Source CI, packaging, merge and release each require separate evidence.
+The following results describe the original local run.
 
 - The inline application and Qt selection initially had 24 failures and
   14 passes. Symbols between and within runs and inline equations produced

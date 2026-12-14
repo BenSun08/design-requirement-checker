@@ -194,7 +194,7 @@ historical browser interactions and use sample data.
 - Symbols and field markers interrupt matches. Wrapped custom XML blocks,
   rows and cells remain excluded. Affected tables require review. For
   conflicting compatibility layouts, locations use the fallback grid.
-  See the [DOCX regression record](docs/tasks.md#open-docx-findings).
+  See the [DOCX regression record](docs/tasks.md#docx-candidate-findings).
 - No automatic engineering approval — a human reviewer decides.
 
 Full list in [docs/spec.md §13](docs/spec.md); backlog in
