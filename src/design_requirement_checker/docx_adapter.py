@@ -32,6 +32,7 @@ import io
 import zipfile
 from collections.abc import Iterator
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -386,6 +387,79 @@ def _has_excluded_content(element: Any) -> bool:
     )
 
 
+def _alternate_extent(sizes: set[int], fallback: int, warnings: list[str]) -> int:
+    """Count matching alternatives once. Use only fallback coordinates on disagreement."""
+    if len(sizes) > 1:
+        warnings.append("ambiguous-alternate-grid")
+        return fallback
+    return next(iter(sizes), fallback)
+
+
+@dataclass
+class _GridProperties:
+    extent: int  # Columns skipped before a row or occupied by a cell.
+    revised: bool = False
+    vertical_continuation: bool = False
+
+
+def _grid_properties(unit: Any, warnings: list[str]) -> _GridProperties:
+    """Read only the current row/cell properties, including wrapped property lists."""
+    row = unit.tag == qn("w:tr")
+    container = qn("w:trPr") if row else qn("w:tcPr")
+    extent_tag = qn("w:gridBefore") if row else qn("w:gridSpan")
+    revision_tags = _REVISION_TAGS if row else _CELL_REVISION_TAGS
+    default = 0 if row else 1
+
+    def collect(node: Any, grid: _GridProperties, inside: bool) -> None:
+        for child in node:
+            tag = child.tag
+            if tag == container:
+                collect(child, grid, True)
+            elif tag == _ALTERNATE:
+                warnings.append("alternate-content-excluded")
+                sizes: set[int] = set()
+                # An omitted property leaves the row or cell itself in place.
+                fallback = grid.extent
+                for branch in child:
+                    if branch.tag not in (_MC + "Choice", _MC + "Fallback"):
+                        continue
+                    option = _GridProperties(grid.extent)
+                    collect(branch, option, inside)
+                    sizes.add(option.extent)
+                    if branch.tag == _MC + "Fallback":
+                        fallback = option.extent
+                    # A fallback coordinate never authorizes a possible continuation
+                    # or a tracked insertion/deletion as independent evidence.
+                    grid.revised |= option.revised
+                    grid.vertical_continuation |= option.vertical_continuation
+                grid.extent = _alternate_extent(sizes, fallback, warnings)
+            elif inside and tag in revision_tags:
+                warnings.append("tracked-revisions-unsupported")
+                grid.revised = True
+            elif inside and tag in _REVISION_PROPERTIES:
+                # The previous property snapshot is not current grid geometry.
+                warnings.append("tracked-revisions-unsupported")
+            elif tag in _BLOCK_WARNINGS or tag == qn("w:sdtContent"):
+                if tag in _BLOCK_WARNINGS:
+                    warnings.append(_BLOCK_WARNINGS[tag])
+                collect(child, grid, inside)
+            elif inside and tag == extent_tag:
+                try:
+                    width = int(child.get(qn("w:val"), ""))
+                except ValueError:
+                    width = -1
+                if width < default:
+                    warnings.append("invalid-table-grid")
+                else:
+                    grid.extent = width
+            elif inside and not row and tag == qn("w:vMerge"):
+                grid.vertical_continuation |= child.get(qn("w:val"), "continue") == "continue"
+
+    result = _GridProperties(default)
+    collect(unit, result, False)
+    return result
+
+
 def _excluded_extent(element: Any, unit: str, warnings: list[str]) -> int:
     """Count only same-level rows or grid columns, never nested table descendants."""
     if element.tag in _BLOCK_WARNINGS:
@@ -400,14 +474,11 @@ def _excluded_extent(element: Any, unit: str, warnings: list[str]) -> int:
                 sizes.add(size)
                 if branch.tag == _MC + "Fallback":
                     fallback = size
-        if len(sizes) > 1:
-            warnings.append("ambiguous-alternate-grid")
-            return fallback
-        return next(iter(sizes), 0)
+        return _alternate_extent(sizes, fallback, warnings)
     extent = 0
     for child in element:
         if child.tag == unit:
-            extent += child.grid_span if unit == qn("w:tc") else 1
+            extent += _grid_properties(child, warnings).extent if unit == qn("w:tc") else 1
         elif child.tag in _BLOCK_WARNINGS or child.tag == qn("w:sdtContent"):
             extent += _excluded_extent(child, unit, warnings)
     return extent
@@ -443,15 +514,11 @@ def _collect_table(
             continue
         if tbl_child.tag != qn("w:tr"):
             continue
-        row_properties = tbl_child.find(qn("w:trPr"))
-        if row_properties is not None:
-            if any(child.tag in _REVISION_TAGS for child in row_properties):
-                warnings.append("tracked-revisions-unsupported")
-                row_index += 1
-                continue
-            if any(child.tag in _REVISION_PROPERTIES for child in row_properties):
-                warnings.append("tracked-revisions-unsupported")
-        column_cursor = tbl_child.grid_before
+        row = _grid_properties(tbl_child, warnings)
+        if row.revised:
+            row_index += 1
+            continue
+        column_cursor = row.extent
         for row_child in tbl_child:
             if row_child.tag in _BLOCK_WARNINGS:
                 column_cursor += _excluded_extent(row_child, qn("w:tc"), warnings)
@@ -459,25 +526,12 @@ def _collect_table(
             if row_child.tag != qn("w:tc"):
                 continue
             tc = row_child
-            tc_pr = tc.find(qn("w:tcPr"))
-            grid_span = 1
-            v_merge = None
-            if tc_pr is not None:
-                span_el = tc_pr.find(qn("w:gridSpan"))
-                if span_el is not None:
-                    span_value: str | None = span_el.get(qn("w:val"))
-                    grid_span = int(span_value) if span_value else 1
-                properties = {child.tag for child in tc_pr}
-                if properties & (_CELL_REVISION_TAGS | _REVISION_PROPERTIES):
-                    warnings.append("tracked-revisions-unsupported")
-                if properties & _CELL_REVISION_TAGS:
-                    column_cursor += grid_span
-                    continue
-                v_merge = tc_pr.find(qn("w:vMerge"))
-            is_continuation = v_merge is not None and (
-                v_merge.get(qn("w:val")) in (None, "continue")
-            )
-            if is_continuation:
+            grid = _grid_properties(tc, warnings)
+            grid_span = grid.extent
+            if grid.revised:
+                column_cursor += grid_span
+                continue
+            if grid.vertical_continuation:
                 if _has_excluded_content(tc):
                     warnings.append("merged-cell-continuation-content-excluded")
                 column_cursor += grid_span
