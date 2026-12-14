@@ -157,20 +157,26 @@ def test_related_content_only_blocks_affected_gn_association(tmp_path, kind, loc
     assert [(e.match_type, e.block_id, e.matched_span) for e in alarm.evidence] == expected
 
 
-@pytest.mark.parametrize("placement", ["body", "table", "row", "cell"])
-def test_block_content_part_does_not_shift_sibling_positions(tmp_path, placement):
+@pytest.mark.parametrize("kind", ["contentPart", "oMath", "oMathPara"])
+@pytest.mark.parametrize("placement", ["body", "table", "row", "cell", "nested"])
+def test_block_exclusion_does_not_shift_sibling_positions(tmp_path, placement, kind):
     doc = Word(fixtures.build_skipped_part(tmp_path / "gn.docx", "continuation", "empty"))
     table = doc.tables[0]
-    following = {
-        "body": table._tbl,
-        "table": table.rows[1]._tr,
-        "row": table.cell(1, 1)._tc,
-        "cell": table.cell(1, 1).paragraphs[0]._p,
-    }[placement]
-    following.addprevious(_content_part(doc.part))
+    if placement == "nested":
+        nested = table.cell(1, 0).add_table(1, 1)
+        following = nested.cell(0, 0).paragraphs[0]._p
+    else:
+        following = {
+            "body": table._tbl,
+            "table": table.rows[1]._tr,
+            "row": table.cell(1, 1)._tc,
+            "cell": table.cell(1, 1).paragraphs[0]._p,
+        }[placement]
+    following.addprevious(_omission(doc.part, kind))
     document, alarm = _verify(tmp_path, doc)
     assert document.coverage is Coverage.LIMITED
-    assert document.warnings == ("content-part-excluded",)
+    warning = "content-part-excluded" if kind == "contentPart" else "math-content-excluded"
+    assert document.warnings == (warning,)
     assert document.body_gaps == ({1} if placement == "body" else set())
     assert document.limited_table_indices == (set() if placement == "body" else {0})
     assert alarm.resolution is Resolution.UNRESOLVED and alarm.status is None
@@ -180,6 +186,24 @@ def test_block_content_part_does_not_shift_sibling_positions(tmp_path, placement
         (MatchType.EXACT, "body:p0"),
         (MatchType.EXPECTED_DESCRIPTION, "t0r1c1:table-cell:p0"),
     ]
+
+
+@pytest.mark.parametrize("kind", ["oMath", "oMathPara"])
+@pytest.mark.parametrize("before", [True, False])
+def test_block_math_outside_gn_scope_preserves_association(tmp_path, before, kind):
+    doc = Word(fixtures.build_skipped_part(tmp_path / "gn.docx", "continuation", "empty"))
+    omitted = _omission(doc.part, kind)
+    if before:
+        doc.paragraphs[0]._p.addprevious(omitted)
+    else:
+        doc.tables[0]._tbl.addnext(omitted)
+    document, alarm = _verify(tmp_path, doc)
+    assert document.coverage is Coverage.LIMITED
+    assert document.warnings == ("math-content-excluded",)
+    assert document.body_gaps == {0 if before else len(document.blocks)}
+    assert not document.limited_table_indices
+    assert alarm.status is CheckStatus.CONFIGURED
+    assert alarm.comparison_state is ComparisonState.SAME
 
 
 def test_math_run_property_is_only_formatting(tmp_path):

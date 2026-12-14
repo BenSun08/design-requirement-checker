@@ -73,6 +73,8 @@ _MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 _ALTERNATE = _MC + "AlternateContent"
 _BLOCK_WARNINGS = {
     _ALTERNATE: "alternate-content-excluded",
+    qn("m:oMath"): "math-content-excluded",
+    qn("m:oMathPara"): "math-content-excluded",
     qn("w:contentPart"): "content-part-excluded",
     qn("w:customXml"): "custom-xml-content-excluded",
     qn("w:sdt"): "content-control-content-excluded",

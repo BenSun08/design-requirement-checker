@@ -257,7 +257,9 @@ subdocument anchors (`w:subDoc`), related content (`w:contentPart`) and
 header/footer content. An inline content reference marks an omission
 even when both adjacent text fragments belong to the same run. A body
 reference marks a block gap. Referenced content supplies no searchable
-text, and the checker never fetches external targets. Office conflict
+text, and the checker never fetches external targets. Block equations
+(`m:oMath` and `m:oMathPara`) mark a body gap or limit the containing
+top-level table without consuming row or cell coordinates. Office conflict
 insertions and deletions are excluded as tracked revisions. Neither side
 is accepted.
 Malformed, protected or unreadable files fail
