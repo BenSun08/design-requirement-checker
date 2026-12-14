@@ -256,7 +256,9 @@ def _paragraph_style_id(paragraph: Paragraph) -> str | None:
     return style.get(qn("w:val"), "") if style is not None else None
 
 
-def _iter_paragraph_content(element: Any, paragraph: Paragraph) -> Iterator[Run | None]:
+def _iter_paragraph_content(
+    element: Any, paragraph: Paragraph, *, in_hyperlink: bool = False
+) -> Iterator[Run | None]:
     """Yield supported runs and boundaries where source content was skipped."""
     for child in element:
         if child.tag == qn("w:r"):
@@ -277,8 +279,11 @@ def _iter_paragraph_content(element: Any, paragraph: Paragraph) -> Iterator[Run 
                     visible_parts.append(part)
             if visible_parts:
                 yield _run_fragment(run, visible_parts)
-        elif child.tag == qn("w:hyperlink") and element is paragraph._p:
-            yield from _iter_paragraph_content(child, paragraph)
+        elif child.tag in (qn("w:dir"), qn("w:bdo")):
+            # Direction affects display. Keep logical source order and link ancestry.
+            yield from _iter_paragraph_content(child, paragraph, in_hyperlink=in_hyperlink)
+        elif child.tag == qn("w:hyperlink") and not in_hyperlink:
+            yield from _iter_paragraph_content(child, paragraph, in_hyperlink=True)
         elif child.tag in _INLINE_EXCLUSIONS or child.tag == qn("w:hyperlink"):
             yield None
 
