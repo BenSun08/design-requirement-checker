@@ -212,6 +212,42 @@ The following results describe the original local run.
 - Five application controls confirmed MISSING without evidence for excluded
   ALARM and CONFIGURED with the original span for adjacent KEEP.
 
+### Candidate review and verification (R1–R8)
+
+**CANDIDATE.** The following repairs build on `e5fa903`. The R numbers
+refer to the later 305-case review, independently of PR #30's earlier list.
+
+| Finding | Repair and regression coverage |
+|---|---|
+| R1 · directional containers | `f5482c1` retains visible text and boundaries inside dir/bdo, hyperlinks and table cells. Spans and strike remain tied to the original runs. |
+| R2 · possible omitted heading | `375887e` applies [the first-gap rule](spec.md#6-matching-semantics) before the relevant table. Independent hits survive. The rule revision is `gn-prefix-omission-v14`. |
+| R3 · alternate grid properties | `25c2d4e` preserves sibling coordinates and limits unsafe associations. Equal extents count once. Disagreement uses the fallback, including zero for an absent whole row or cell. |
+| R4 · alternate strike properties | `232a6f0` resolves compatible declarations through styles and defaults. Uncertain strike stays unknown. Formatting metadata alone adds no omission. |
+| R5 · horizontal merge | `0c06821` emits the master with the group width. Continuations cannot supply independent hits or an unambiguous one-column description header. |
+| R6 · conflict revisions | `704e4e0` excludes both conflict directions and separates the searchable segments. |
+| R7 · skipped regions | `8f76500` reports revisions and nontext content in skipped parts, continuations and table grids. Empty parts and ordinary layout markers alone leave coverage complete. |
+| R8 · review status | `4f5fce9` and `bddc801` distinguish candidate repairs, proposed work and merged history. |
+
+Follow-up probes covered related content, equations, orphan deletion
+markers, XML comments, default styles and inherited formatting, malformed
+geometry, historical properties, tracked numbering and current section
+references. Further fixes retain reliable coordinates through nested
+alternatives and preserve evidence selection, highlight, strike and
+current progress text in Qt. For malformed default-style markers with
+identical effective declarations, the checker warns and retains the
+agreed result. One independent label expected unknown even when both
+paths inherited off. That difference is recorded separately from the
+836 matching labels in that probe.
+
+At `1b2c2c2`, local Python 3.13.7 collected and passed 1,667 tests.
+Lint, formatting, type, dependency and whitespace checks passed.
+The 305-case replay checked 72 changed and 233 unchanged observations.
+Fresh independent application checks covered 65 synthetic documents,
+90 expected outcomes and 274 raw spans with unchanged source files.
+P1–P3 and R1–R8 have candidate evidence. These observations predate
+the distribution version update. See [worker retirement](#worker-retirement-review)
+for the additional lifecycle checks.
+
 ## Matching follow-up
 
 - [x] Add independent function-name and expected-description hits, with
@@ -664,14 +700,21 @@ Commit `9f8cc7c` repaired the two direct-element cases. The subsequent
 PR #30 review exposed a separate gap for compatibility wrappers.
 See [DOCX inline omissions](#docx-inline-omissions) for the regression results.
 
-### Worker retirement review (deferred)
+### Worker retirement review
 
-- [ ] **Unverified UI latency risk.** In `MainWindow._on_thread_finished`,
-  the GUI calls `thread.wait()` without a timeout after `finished`. The
-  join protects thread ownership, but the code provides no bound for the
-  remaining teardown time. No freeze was reproduced. Exercise delayed
-  teardown with a controlled event and check GUI responsiveness, ownership
-  through actual exit and deferred close before changing this safeguard.
+**CANDIDATE.** The PR #29 review identified an unbounded GUI
+`thread.wait()` after `finished`. It did not reproduce a freeze. A later
+offscreen reimport at `328aa66` stalled during simultaneous worker
+destruction and GUI rendering. The [threading decision](plan.md#3-architecture)
+records that distinct lock conflict.
+
+In `1b2c2c2`, the worker returns to the GUI thread before destruction.
+The GUI retains ownership and retries `wait(0)` on a timer until actual
+exit. The regression checks capture uncaught slot failures, exercise
+both terminal signals and hold native thread exit open. Independent
+offscreen runs observed 87 worker destructions on the GUI thread. A
+separate delayed-exit probe held nine threads per round for four rounds.
+GUI timers remained responsive and close waited for the last thread.
 
 ## Whole-repository review remediation
 
