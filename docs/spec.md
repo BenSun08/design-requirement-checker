@@ -289,6 +289,22 @@ Count equal compatibility branch extents once. When extents disagree, use
 the fallback extent (zero if absent) and warn `ambiguous-alternate-grid`.
 Neither branch supplies searchable text. Word may render another layout.
 
+For alternatives inside row and cell properties, apply this convention to
+the leading grid offset and column span, including inside excluded cells.
+When widths disagree and the fallback omits the property, the retained
+row starts at column zero or the retained cell occupies one column. An
+absent whole row or cell contributes zero. Warn about the ambiguity and
+withhold GN association for the affected top-level table in either case.
+
+Emit a merged cell once at its master. Sum the widths of a legacy
+`w:hMerge` restart and its consecutive continuations, including implicit
+continuations. Preserve that span in nested locations. A vertical group
+must continue at the same grid column and width. A possible continuation
+cannot supply independent evidence. Visible content in continuations,
+orphan continuations, inconsistent merges and invalid or duplicate grid
+declarations limit the table. A reliably extracted multi-column
+`功能描述` header still cannot identify a unique description column.
+
 Ingestion keeps paragraphs as separate blocks. Unsupported inline content
 leaves a visible boundary at its original position, including the start or
 end of a reconstructed paragraph. Identity and requirement spans cannot

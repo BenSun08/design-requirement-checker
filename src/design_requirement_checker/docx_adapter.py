@@ -32,6 +32,7 @@ import io
 import zipfile
 from collections.abc import Callable, Iterator
 from copy import deepcopy
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -500,31 +501,172 @@ def _has_excluded_content(element: Any) -> bool:
     )
 
 
-def _excluded_extent(element: Any, unit: str, warnings: list[str]) -> int:
-    """Count only same-level rows or grid columns, never nested table descendants."""
+def _alternate_extent(sizes: set[int], fallback: int, warnings: list[str]) -> int:
+    """Count matching alternatives once. Use only fallback coordinates on disagreement."""
+    if len(sizes) > 1:
+        warnings.append("ambiguous-alternate-grid")
+        return fallback
+    return next(iter(sizes), fallback)
+
+
+@dataclass
+class _GridProperties:
+    extent: int  # Columns skipped before a row or occupied by a cell.
+    revised: bool = False
+    horizontal: str | None = None
+    vertical: str | None = None
+    # Even a continuation in a non-selected branch rules out independent evidence.
+    continuation: bool = False
+
+
+def _grid_properties(unit: Any, warnings: list[str]) -> _GridProperties:
+    """Read only the current row/cell properties, including wrapped property lists."""
+    row = unit.tag == qn("w:tr")
+    container = qn("w:trPr") if row else qn("w:tcPr")
+    extent_tag = qn("w:gridBefore") if row else qn("w:gridSpan")
+    revision_tags = _REVISION_TAGS if row else _CELL_REVISION_TAGS
+    default = 0 if row else 1
+
+    def collect(node: Any, grid: _GridProperties, inside: bool) -> None:
+        extent_seen = False
+        for child in node:
+            tag = child.tag
+            if tag == container:
+                collect(child, grid, True)
+            elif tag == _ALTERNATE:
+                warnings.append("alternate-content-excluded")
+                options: list[_GridProperties] = []
+                # An omitted property leaves the row or cell itself in place.
+                fallback = grid
+                for branch in child:
+                    if branch.tag not in (_MC + "Choice", _MC + "Fallback"):
+                        continue
+                    option = replace(grid)
+                    collect(branch, option, inside)
+                    options.append(option)
+                    if branch.tag == _MC + "Fallback":
+                        fallback = option
+                grid.extent = _alternate_extent(
+                    {o.extent for o in options}, fallback.extent, warnings
+                )
+                merges = {(o.horizontal, o.vertical) for o in options}
+                if len(merges) > 1:
+                    warnings.append("ambiguous-merged-cell")
+                    grid.horizontal, grid.vertical = fallback.horizontal, fallback.vertical
+                elif merges:
+                    grid.horizontal, grid.vertical = merges.pop()
+                grid.revised |= any(o.revised for o in options)
+                grid.continuation |= any(o.continuation for o in options)
+            elif inside and tag in revision_tags:
+                warnings.append("tracked-revisions-unsupported")
+                grid.revised = True
+            elif tag in _BLOCK_WARNINGS or tag == qn("w:sdtContent"):
+                if tag in _BLOCK_WARNINGS:
+                    warnings.append(_BLOCK_WARNINGS[tag])
+                collect(child, grid, inside)
+            elif inside and tag == extent_tag:
+                if extent_seen:
+                    # Keep the first direct coordinate for inspection only.
+                    warnings.append("invalid-table-grid")
+                    continue
+                extent_seen = True
+                try:
+                    width = int(child.get(qn("w:val"), ""))
+                except ValueError:
+                    width = -1
+                if width < default:
+                    warnings.append("invalid-table-grid")
+                else:
+                    grid.extent = width
+            elif inside and not row and tag in (qn("w:hMerge"), qn("w:vMerge")):
+                mode = child.get(qn("w:val"), "continue")
+                grid.continuation |= mode != "restart"
+                previous = grid.horizontal if tag == qn("w:hMerge") else grid.vertical
+                if previous is not None or mode not in ("restart", "continue"):
+                    warnings.append("ambiguous-merged-cell")
+                elif tag == qn("w:hMerge"):
+                    grid.horizontal = mode
+                else:
+                    grid.vertical = mode
+
+    result = _GridProperties(default)
+    collect(unit, result, False)
+    return result
+
+
+def _excluded_units(element: Any, unit: str, warnings: list[str]) -> list[_GridProperties]:
+    """Keep same-level geometry, including hidden continuations, but no searchable cells."""
     if element.tag in _BLOCK_WARNINGS:
         warnings.append(_BLOCK_WARNINGS[element.tag])
     if element.tag == _ALTERNATE:
-        # Branches replace one another. Count a shared extent only once.
-        sizes: set[int] = set()
-        fallback = 0
+        options: list[list[_GridProperties]] = []
+        fallback: list[_GridProperties] = []
         for branch in element:
             if branch.tag in (_MC + "Choice", _MC + "Fallback"):
-                size = _excluded_extent(branch, unit, warnings)
-                sizes.add(size)
+                option = _excluded_units(branch, unit, warnings)
+                options.append(option)
                 if branch.tag == _MC + "Fallback":
-                    fallback = size
+                    fallback = option
+        if not options or all(option == options[0] for option in options):
+            return options[0] if options else []
+        sizes = {sum(grid.extent for grid in option) for option in options}
         if len(sizes) > 1:
             warnings.append("ambiguous-alternate-grid")
             return fallback
-        return next(iter(sizes), 0)
-    extent = 0
+        # Same overall width but different cell boundaries. Without a fallback,
+        # count the columns once without guessing a merge with a visible sibling.
+        return fallback or [_GridProperties(sizes.pop())]
+
+    units: list[_GridProperties] = []
     for child in element:
         if child.tag == unit:
-            extent += child.grid_span if unit == qn("w:tc") else 1
+            units.append(
+                _grid_properties(child, warnings) if unit == qn("w:tc") else _GridProperties(1)
+            )
         elif child.tag in _BLOCK_WARNINGS or child.tag == qn("w:sdtContent"):
-            extent += _excluded_extent(child, unit, warnings)
-    return extent
+            units.extend(_excluded_units(child, unit, warnings))
+    return units
+
+
+def _row_cells(row: Any, warnings: list[str]) -> Iterator[tuple[Any, _GridProperties]]:
+    for child in row:
+        if child.tag in _BLOCK_WARNINGS:
+            for grid in _excluded_units(child, qn("w:tc"), warnings):
+                yield None, grid
+        elif child.tag == qn("w:tc"):
+            yield child, _grid_properties(child, warnings)
+
+
+def _row_masters(
+    row: Any, column: int, vertical: set[tuple[int, int]], warnings: list[str]
+) -> Iterator[tuple[Any, int, int]]:
+    """Finish horizontal spans before emitting immutable cell and ancestor locations."""
+    cells: list[tuple[Any, int, _GridProperties]] = []
+    master: _GridProperties | None = None
+    for tc, grid in _row_cells(row, warnings):
+        if grid.continuation and tc is not None and _has_excluded_content(tc):
+            warnings.append("merged-cell-continuation-content-excluded")
+        if grid.horizontal == "continue":
+            if master is None or master.vertical != grid.vertical:
+                warnings.append("ambiguous-merged-cell")
+            if master is not None:
+                master.extent += grid.extent
+        else:
+            master = grid if grid.horizontal == "restart" else None
+            cells.append((tc, column, grid))
+        column += grid.extent
+
+    current: set[tuple[int, int]] = set()
+    for tc, start, grid in cells:
+        if grid.vertical:
+            position = (start, grid.extent)
+            if grid.vertical == "continue" and position not in vertical:
+                warnings.append("ambiguous-merged-cell")
+            current.add(position)
+        if tc is not None and not grid.revised and not grid.continuation:
+            yield tc, start, grid.extent
+    vertical.clear()
+    vertical.update(current)
 
 
 def _collect_table(
@@ -538,10 +680,9 @@ def _collect_table(
 ) -> None:
     """Traverse ``w:tc`` elements directly (``row.cells`` duplicates merged cells).
 
-    Merged-cell convention: a gridSpan master is extracted once at its starting
-    grid column; a vMerge master is extracted once at its (row, col); vMerge
-    continuation cells are skipped, and non-empty continuation content raises
-    an explicit warning because Word does not display it.
+    Extract each merged cell at its master position. Sum grid spans across
+    legacy horizontal groups. Hidden content in either type of continuation
+    limits coverage and cannot contribute independent matches.
 
     Content controls (``w:sdt``) can also wrap an entire table row (Word
     repeating-section controls) or a single cell. They stay outside the
@@ -553,48 +694,22 @@ def _collect_table(
     if next(table._tbl.iter(*_REVISION_PROPERTIES), None) is not None:
         warnings.append("tracked-revisions-unsupported")
     row_index = 0
+    vertical: set[tuple[int, int]] = set()
     for tbl_child in table._tbl:
         if tbl_child.tag in _BLOCK_WARNINGS:
-            row_index += _excluded_extent(tbl_child, qn("w:tr"), warnings)
+            skipped = _excluded_units(tbl_child, qn("w:tr"), warnings)
+            if skipped:
+                vertical.clear()
+                row_index += len(skipped)
             continue
         if tbl_child.tag != qn("w:tr"):
             continue
-        row_properties = tbl_child.find(qn("w:trPr"))
-        if row_properties is not None:
-            if any(child.tag in _REVISION_TAGS for child in row_properties):
-                warnings.append("tracked-revisions-unsupported")
-                row_index += 1
-                continue
-        column_cursor = tbl_child.grid_before
-        for row_child in tbl_child:
-            if row_child.tag in _BLOCK_WARNINGS:
-                column_cursor += _excluded_extent(row_child, qn("w:tc"), warnings)
-                continue
-            if row_child.tag != qn("w:tc"):
-                continue
-            tc = row_child
-            tc_pr = tc.find(qn("w:tcPr"))
-            grid_span = 1
-            v_merge = None
-            if tc_pr is not None:
-                span_el = tc_pr.find(qn("w:gridSpan"))
-                if span_el is not None:
-                    span_value: str | None = span_el.get(qn("w:val"))
-                    grid_span = int(span_value) if span_value else 1
-                properties = {child.tag for child in tc_pr}
-                if properties & _CELL_REVISION_TAGS:
-                    warnings.append("tracked-revisions-unsupported")
-                    column_cursor += grid_span
-                    continue
-                v_merge = tc_pr.find(qn("w:vMerge"))
-            is_continuation = v_merge is not None and (
-                v_merge.get(qn("w:val")) in (None, "continue")
-            )
-            if is_continuation:
-                if _has_excluded_content(tc):
-                    warnings.append("merged-cell-continuation-content-excluded")
-                column_cursor += grid_span
-                continue
+        row = _grid_properties(tbl_child, warnings)
+        if row.revised:
+            vertical.clear()
+            row_index += 1
+            continue
+        for tc, column_cursor, grid_span in _row_masters(tbl_child, row.extent, vertical, warnings):
             cell = TableCellCoordinates(
                 table_index=table_index,
                 row_index=row_index,
@@ -631,7 +746,6 @@ def _collect_table(
                     nested_index += 1
                 elif child.tag in _BLOCK_WARNINGS:
                     warnings.append(_BLOCK_WARNINGS[child.tag])
-            column_cursor += grid_span
         row_index += 1
 
 
