@@ -35,7 +35,7 @@ AUTHORIZED  requires explicit owner authorization before starting
 
 Detailed subtask history and commit SHAs live in Git, not here.
 
-## Prototype visual fidelity follow-up (implemented on branch; review pending)
+## Prototype visual fidelity follow-up (merged in PR #15)
 
 UI.1–UI.5 refine proportions, typography, import/review/management layout and
 structural layout tests. This is presentation polish over the existing
@@ -43,7 +43,7 @@ prototype-parity implementation. Matching, extraction, persistence and
 worker lifecycle are unchanged. Windows screenshot inspection at 100% and
 125% remains NOT RUN; see [plan.md §6](plan.md) for evidence boundaries.
 
-## Windows pytest regression follow-up (implemented on branch; review pending)
+## Windows pytest regression follow-up (merged in PR #16)
 
 First-launch startup tests use temporary baseline storage and visible-action
 assertions. A reproduced worker-retirement ownership gap is fixed for import
@@ -53,7 +53,7 @@ Windows repetition evidence are recorded in [plan.md §6](plan.md); final
 branch CI is reported in the PR. This maintenance slice does not start Task 6
 or Task 7.
 
-## Offline repository study pack (implemented on branch; review pending)
+## Offline repository study pack (merged in PR #18)
 
 Owner-authorized developer tooling: manual Actions build, focused static
 graphs, source-grounded guides, offline source references, learning exercises,
@@ -561,6 +561,26 @@ A task is done when:
    commit messages or green CI;
 5. documentation matches observed behavior — no unverified PASS claims;
 6. the branch/PR is **not** auto-merged; merge requires its own authorization.
+
+## Post-merge review of PR #29
+
+[PR #29](https://github.com/BenSun08/design-requirement-checker/pull/29)
+merged at `2b91ac4` on main. [Post-merge source CI](https://github.com/BenSun08/design-requirement-checker/actions/runs/49282567365)
+passed on macOS and Windows with Python 3.13. The earlier candidate results
+below describe their original revisions. Packaging and deployment remain
+separate gates.
+
+Both DOCX findings from this review were repaired in `9f8cc7c`.
+See [DOCX inline omissions](#docx-inline-omissions) for the regression results.
+
+### Worker retirement review (deferred)
+
+- [ ] **Unverified UI latency risk.** In `MainWindow._on_thread_finished`,
+  the GUI calls `thread.wait()` without a timeout after `finished`. The
+  join protects thread ownership, but the code provides no bound for the
+  remaining teardown time. No freeze was reproduced. Exercise delayed
+  teardown with a controlled event and check GUI responsiveness, ownership
+  through actual exit and deferred close before changing this safeguard.
 
 ## Whole-repository review remediation
 

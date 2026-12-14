@@ -392,7 +392,8 @@ v2 market changes are never copied back automatically.
   inline omission cannot establish a single match.
 - No automatic engineering approval — the tool surfaces evidence and
   uncertainty; a human decides.
-- No multi-baseline / templates / sync / roles.
+- Each market has one saved baseline. There are no templates, baseline
+  versions, synchronization or roles.
 - DPI / Chinese-input / long-description formal validation matrices on
   Windows not executed.
 

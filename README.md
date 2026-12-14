@@ -10,8 +10,8 @@ engineering review.
 The v0.1 internal demo milestone closed on 2026-09-23. The
 [v1.0.0 First Stable Release](https://github.com/BenSun08/design-requirement-checker/releases/tag/v1.0.0)
 preserves the single-baseline desktop release. Current source implements
-market-scoped checklists and market administration. This branch is the
-local v2.0.0 release candidate for review (Python package `2.0.0rc1`).
+market-scoped checklists and market administration. [PR #29](https://github.com/BenSun08/design-requirement-checker/pull/29)
+merged the v2 candidate (Python package `2.0.0rc1`) into main.
 
 Historical accuracy measurement (Task 6) and clean-machine, standard-user,
 offline Windows deployment (Task 7) remain deferred. See the
