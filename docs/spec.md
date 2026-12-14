@@ -231,7 +231,8 @@ effective strike resolved through the full style chain.
 
 Excluded and surfaced as `Coverage.LIMITED` when detected: tracked
 revisions, text boxes, content controls, field codes, footnote/endnote
-references, smart tags, `altChunk`, nested/invalid hyperlink structures,
+references, smart tags, inline custom XML wrappers (`w:customXml`),
+embedded objects (`w:object`), `altChunk`, nested/invalid hyperlink structures,
 header/footer content. Malformed, protected or unreadable files fail
 explicitly with categorized errors — never a fabricated all-missing report.
 Ingestion keeps paragraphs as separate blocks. Unsupported inline content
@@ -386,7 +387,9 @@ v2 market changes are never copied back automatically.
 - No fuzzy, semantic or LLM matching (by design in v0.1).
 - Whole-cell description comparison is limited to reliably associated GN
   function tables. Requirement spans remain within their source paragraphs.
-- Unsupported Word structures yield LIMITED coverage rather than results.
+- LIMITED coverage still allows results from the checked scope. Review
+  omitted material in the source document. Text on opposite sides of an
+  inline omission cannot establish a single match.
 - No automatic engineering approval — the tool surfaces evidence and
   uncertainty; a human decides.
 - No multi-baseline / templates / sync / roles.

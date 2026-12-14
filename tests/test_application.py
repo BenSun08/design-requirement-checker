@@ -2946,3 +2946,50 @@ def test_pending_legacy_needs_positive_evidence_of_independent_save(
     assert _pair_snapshot(uk) == (None, None)
     if condition == "linked":
         assert stage.read_bytes() == raw and target.samefile(target.with_name("external"))
+
+
+@pytest.mark.parametrize("location", ["body", "hyperlink", "cell"])
+@pytest.mark.parametrize(
+    ("kind", "warning"),
+    [("customXml", "custom-xml-content-excluded"), ("object", "embedded-object-excluded")],
+)
+def test_inline_omission_prevents_false_identity(tmp_path, location, kind, warning):
+    path = fixtures.build_inline_omission(tmp_path / "gap.docx", kind, location, "AL", "ARM")
+    original = path.read_bytes()
+    document = import_document(path)
+    assert isinstance(document, Document)
+    item = CheckItem("alarm", "A", "Alert", "ALARM")
+    (result,) = verify_document(document, (item,)).results
+    assert result.status is CheckStatus.MISSING
+    assert not result.evidence
+    assert document.coverage is Coverage.LIMITED
+    assert document.warnings == (warning,)
+    assert document.limited_table_indices == ({0} if location == "cell" else set())
+    (block,) = document.blocks
+    assert block.text == "ALARM"
+    assert block.text_gaps == (2,)
+    assert [(r.text, r.start_offset, r.end_offset) for r in block.runs] == [
+        ("AL", 0, 2),
+        ("ARM", 2, 5),
+    ]
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("kind", ["customXml", "object"])
+def test_inline_omission_splits_description_but_keeps_both_intact_hits(tmp_path, kind):
+    path = fixtures.build_inline_omission(
+        tmp_path / "requirements.docx", kind, "body", "开启高压输出。开启", "高压输出。开启高压输出"
+    )
+    document = import_document(path)
+    assert isinstance(document, Document)
+    (result,) = verify_document(document, (_high_voltage_item(),)).results
+    assert result.status is CheckStatus.CONFIGURED
+    assert [
+        (e.matched_span, e.comparison_state)
+        for e in result.evidence
+        if e.match_type is MatchType.EXACT
+    ] == [
+        ((0, 2), ComparisonState.SAME),
+        ((7, 9), ComparisonState.NOT_COMPARED),
+        ((14, 16), ComparisonState.SAME),
+    ]

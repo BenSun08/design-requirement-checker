@@ -668,3 +668,37 @@ def build_review_segments(path: Path, segments: tuple[tuple[str, bool], ...]) ->
         paragraph.add_run(text).font.strike = struck
     doc.save(path)
     return path
+
+
+def build_inline_omission(
+    path: Path,
+    kind: Literal["customXml", "object"],
+    location: Literal["body", "hyperlink", "cell"],
+    before: str,
+    after: str,
+) -> Path:
+    """Patch inline markup unavailable through the public python-docx API."""
+    doc = Document()
+    paragraph = (
+        doc.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+        if location == "cell"
+        else doc.add_paragraph()
+    )
+    parent = paragraph._p
+    if location == "hyperlink":
+        link = _raw(f'<w:hyperlink {NSDECL} w:anchor="target"/>')
+        parent.append(link)
+        parent = link
+    parent.append(paragraph.add_run(before)._r)
+    if kind == "customXml":
+        parent.append(
+            _raw(
+                f'<w:customXml {NSDECL} w:element="hidden">'
+                "<w:r><w:t>OTHER</w:t></w:r></w:customXml>"
+            )
+        )
+    else:
+        parent.append(_raw(f"<w:r {NSDECL}><w:object/></w:r>"))
+    parent.append(paragraph.add_run(after)._r)
+    doc.save(path)
+    return path

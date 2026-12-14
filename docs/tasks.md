@@ -105,6 +105,23 @@ not start them without explicit owner authorization.
 [ ] target-desktop screenshots inspection
 ```
 
+## DOCX inline omissions
+
+- [x] Prevent false identity and description matches across inline
+  `w:customXml`. On `2b91ac4`, runs `AL` and `ARM` separated by a wrapper
+  containing `OTHER` incorrectly matched `ALARM` as CONFIGURED.
+- [x] Report LIMITED for an excluded `w:object` while keeping its existing
+  matching boundary. A bare object previously left coverage COMPLETE.
+
+The adapter now uses the same structure list for warning detection and
+inline boundaries. Seven of eight synthetic regression cases failed before
+the repair. All eight passed afterward, including the existing object
+boundary behavior. The cases cover body paragraphs, hyperlinks, table
+cells, source bytes, offsets and intact descriptions on both sides of a
+truncated requirement. The application, adapter and matching suites passed
+335 tests locally. These fixtures exercise the markup, not the contents of
+embedded files.
+
 ## Matching follow-up
 
 - [x] Add independent function-name and expected-description hits, with

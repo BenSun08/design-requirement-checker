@@ -67,6 +67,8 @@ _STRUCTURE_WARNINGS: tuple[tuple[str, str], ...] = (
     (qn("w:fldSimple"), "field-code-content-excluded"),
     (qn("w:footnoteReference"), "footnote-or-endnote-content-excluded"),
     (qn("w:endnoteReference"), "footnote-or-endnote-content-excluded"),
+    (qn("w:customXml"), "custom-xml-content-excluded"),
+    (qn("w:object"), "embedded-object-excluded"),
     (qn("w:smartTag"), "smart-tag-content-excluded"),
 )
 _INLINE_EXCLUSIONS = {
@@ -79,7 +81,6 @@ _INLINE_RUN_EXCLUSIONS = {
     qn("w:fldChar"),
     qn("w:drawing"),
     qn("w:pict"),
-    qn("w:object"),
 }
 _REVISION_PROPERTIES = {qn("w:trPrChange"), qn("w:tcPrChange"), qn("w:cellMerge")}
 _CELL_REVISION_TAGS = {qn("w:cellDel"), qn("w:cellIns"), qn("w:cellMerge")}

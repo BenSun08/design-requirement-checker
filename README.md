@@ -188,8 +188,9 @@ historical browser interactions and use sample data.
 - No fuzzy, semantic or LLM matching (deterministic rules only, by design).
 - Whole-cell joining is limited to the paragraphs of one reliably associated
   GN description cell. Other source spans remain inside their paragraph.
-- Unsupported Word structures produce LIMITED coverage and leave only the
-  supported scope available for checking.
+- Inline custom XML and embedded objects are excluded from checking.
+  They trigger LIMITED coverage and interrupt matching. Review their
+  contents in the original Word document.
 - No automatic engineering approval — a human reviewer decides.
 
 Full list in [docs/spec.md §13](docs/spec.md); backlog in
