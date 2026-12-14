@@ -36,20 +36,26 @@ def _cell(text, props=""):
     return f"<w:tc><w:tcPr>{props}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
 
 
+def _node(xml):
+    return parse_xml(
+        f"<w:root {fixtures.NSDECL} "
+        'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+        'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">'
+        f"{xml}</w:root>"
+    )[0]
+
+
 def _check(tmp_path, rows, *items, cols=4, heading=False):
     doc = WordDocument()
     if heading:
         doc.add_paragraph("GN36：ALARM")
     table = doc.add_table(rows=0, cols=cols)
     for row in rows:
-        table._tbl.append(
-            parse_xml(
-                f"<w:tr {fixtures.NSDECL} "
-                'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
-                'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">'
-                f"{row}</w:tr>"
-            )
-        )
+        table._tbl.append(_node(f"<w:tr>{row}</w:tr>"))
+    return _check_document(tmp_path, doc, *items)
+
+
+def _check_document(tmp_path, doc, *items):
     path = tmp_path / "table.docx"
     doc.save(path)
     original = path.read_bytes()
@@ -69,6 +75,41 @@ def _assert_unlinked(result):
         MatchType.FUNCTION_NAME,
         MatchType.EXPECTED_DESCRIPTION,
     ]
+
+
+@pytest.mark.parametrize("where", ["grid", "equal", "nested", "properties", "exception", "plain"])
+def test_table_compatibility_properties_limit_only_the_affected_table(tmp_path, where):
+    source = WordDocument()
+    source.add_table(rows=1, cols=1).cell(0, 0).text = "KEEP"
+    source.add_paragraph("GN36：ALARM")
+    table = source.add_table(rows=2, cols=3)
+    for index, text in enumerate(["ID", "功能描述", "备注", "1", "Delay2s", "Remarks"]):
+        table.cell(*divmod(index, 3)).text = text
+
+    if where in ("grid", "equal", "nested"):
+        if where == "nested":
+            table = table.cell(0, 0).add_table(rows=1, cols=1)
+        grid = table._tbl.tblGrid
+        col = '<w:gridCol w:w="1200"/>'
+        grid.replace(grid[0], _node(_alternate(col if where == "equal" else col * 2, fallback=col)))
+    elif where == "properties":
+        table._tbl.tblPr.append(_node(_alternate("<w:bidiVisual/>", fallback="")))
+    elif where == "exception":
+        layout = _alternate('<w:tblLayout w:type="fixed"/>', fallback="")
+        table.rows[1]._tr.insert(0, _node(f"<w:tblPrEx>{layout}</w:tblPrEx>"))
+
+    doc, (result, keep) = _check_document(tmp_path, source, _GN, _KEEP)
+    assert keep.status is CheckStatus.CONFIGURED
+    assert not any(block.text_gaps for block in doc.blocks)
+    if where == "plain":
+        assert doc.coverage is Coverage.COMPLETE
+        assert result.comparison_state is ComparisonState.SAME
+    else:
+        _assert_unlinked(result)
+        assert result.evidence[1].block_id == "t1r1c1:table-cell:p0"
+        assert doc.coverage is Coverage.LIMITED
+        assert doc.limited_table_indices == {1}
+        assert doc.warnings == ("alternate-content-excluded",)
 
 
 @pytest.mark.parametrize(
@@ -289,6 +330,58 @@ def test_legacy_groups_restart_at_the_correct_grid_column(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("alternatives", "master_span", "following"),
+    [
+        (_alternate(_cell("ALARM", _SPAN + _IMPLICIT), _cell("", _HCONTINUE) * 2), 3, 3),
+        (
+            _alternate(
+                _cell("ALARM", _IMPLICIT + '<w:cellDel w:id="1" w:author="Test"/>'),
+                _cell("", _HCONTINUE),
+            ),
+            2,
+            2,
+        ),
+        (
+            _alternate(
+                _cell("", _IMPLICIT) * 2 + _cell("ALARM", _SPAN),
+                _cell("", _SPAN + _HCONTINUE) + _cell("ALARM") * 2,
+            ),
+            3,
+            5,
+        ),
+        (
+            _alternate(
+                _alternate(_cell("", _IMPLICIT) * 2, _cell("ALARM", _SPAN + _IMPLICIT)),
+                _cell("", _SPAN + _HCONTINUE),
+            )
+            + _cell("", _IMPLICIT),
+            4,
+            4,
+        ),
+        # Same overall width, conflicting membership in the visible merge.
+        (_alternate(_cell("", _IMPLICIT) * 2, _cell("ALARM", _SPAN)), 1, 3),
+        (_alternate(_cell("", _IMPLICIT) * 2, fallback=_cell("ALARM", _SPAN)), 1, 3),
+        (_alternate(_cell("ALARM", _SPAN), fallback=_cell("", _IMPLICIT) * 2), 3, 3),
+    ],
+    ids=["split", "revised", "trailing", "nested", "conflict", "fallback-end", "fallback-join"],
+)
+def test_alternative_cells_preserve_agreed_leading_merge_width(
+    tmp_path, alternatives, master_span, following
+):
+    nested = f"<w:tbl><w:tblGrid><w:gridCol/></w:tblGrid><w:tr>{_cell('KEEP')}</w:tr></w:tbl>"
+    master = _cell("Master", _HSTART).replace("</w:tc>", nested + "<w:p/></w:tc>")
+    row = master + alternatives + _cell("Next")
+    doc, (alarm, keep) = _check(tmp_path, [row], _ALARM, _KEEP, cols=following + 1)
+    assert doc.limited_table_indices == {0}
+    assert "alternate-content-excluded" in doc.warnings
+    assert "ambiguous-alternate-grid" not in doc.warnings
+    assert alarm.status is CheckStatus.MISSING and not alarm.evidence
+    assert doc.blocks[0].location.cell == TableCellCoordinates(0, 0, 0, master_span)
+    assert keep.evidence[0].location.ancestor_path == (TableCellCoordinates(0, 0, 0, master_span),)
+    assert doc.blocks[-1].location.cell == TableCellCoordinates(0, 0, following)
+
+
+@pytest.mark.parametrize(
     "props",
     [_HCONTINUE, _IMPLICIT, '<w:hMerge w:val="bad"/>', "<w:vMerge/>", '<w:vMerge w:val="bad"/>'],
     ids=["orphan", "implicit", "malformed", "vertical-orphan", "vertical-malformed"],
@@ -396,8 +489,11 @@ def test_legacy_merge_outside_description_leaves_valid_association(tmp_path):
     [
         _cell("ID", _SPAN + '<w:gridSpan w:val="1"/>'),
         f'<w:trPr>{_BEFORE}<w:gridBefore w:val="1"/></w:trPr>',
+        _cell("ID", _SPAN).replace("<w:p>", '<w:tcPr><w:gridSpan w:val="1"/></w:tcPr><w:p>'),
+        f'<w:trPr>{_BEFORE}</w:trPr><w:trPr><w:gridBefore w:val="1"/></w:trPr>',
+        f"<w:trPr>{_BEFORE}</w:trPr>" * 2,
     ],
-    ids=["span", "before"],
+    ids=["span", "before", "cell-properties", "row-properties", "repeated-row-properties"],
 )
 def test_duplicate_grid_properties_cannot_reassign_remarks(tmp_path, leading):
     # Non-conforming duplicate declarations. Keep first coordinates for inspection only.
@@ -408,3 +504,115 @@ def test_duplicate_grid_properties_cannot_reassign_remarks(tmp_path, leading):
     assert result.evidence[1].block_id == "t0r1c2:table-cell:p0"
     assert "invalid-table-grid" in doc.warnings
     assert doc.limited_table_indices == {0}
+
+
+@pytest.mark.parametrize("marker", [_IMPLICIT, '<w:cellDel w:id="1" w:author="Test"/>'])
+def test_duplicate_property_container_cannot_hide_continuation_or_revision(tmp_path, marker):
+    # A suspect cell still reserves its first width but cannot contribute a hit.
+    suspect = _cell("ALARM", _SPAN).replace("<w:p>", f"<w:tcPr>{marker}</w:tcPr><w:p>")
+    doc, (alarm, keep) = _check(tmp_path, [suspect + _cell("KEEP")], _ALARM, _KEEP)
+    assert alarm.status is CheckStatus.MISSING and not alarm.evidence
+    assert keep.evidence[0].location.cell == TableCellCoordinates(0, 0, 2)
+    assert "invalid-table-grid" in doc.warnings
+
+
+@pytest.mark.parametrize("row", [False, True], ids=["span", "before"])
+@pytest.mark.parametrize(
+    ("value", "valid"),
+    [("0_1", False), ("１", False), ("\u00a02", False), (" +002 ", True), ("2", True)],
+    ids=["underscore", "fullwidth", "non-xml-space", "signed", "plain"],
+)
+def test_grid_width_uses_xml_decimal_syntax(tmp_path, row, value, valid):
+    header = _cell("ID", _SPAN) + _cell("功能描述") + _cell("备注")
+    leading = (
+        f'<w:trPr><w:gridBefore w:val="{value}"/></w:trPr>'
+        if row
+        else _cell("ID", f'<w:gridSpan w:val="{value}"/>')
+    )
+    data = leading + _cell("Delay2s") + _cell("Remarks")
+    doc, (result,) = _check(tmp_path, [header, data], _GN, heading=True)
+    if valid:
+        assert doc.coverage is Coverage.COMPLETE
+        assert result.comparison_state is ComparisonState.SAME
+    else:
+        _assert_unlinked(result)
+        assert "invalid-table-grid" in doc.warnings
+        assert doc.limited_table_indices == {0}
+        assert result.evidence[1].block_id == f"t0r1c{0 if row else 1}:table-cell:p0"
+
+
+def test_excessive_grid_before_is_ignored_and_limits_the_table(tmp_path):
+    header = _cell("ID", _SPAN) + _cell("功能描述") + _cell("备注")
+    data = '<w:trPr><w:gridBefore w:val="9"/></w:trPr>' + _cell("Delay2s") + _cell("Remarks")
+    doc, (result,) = _check(tmp_path, [header, data], _GN, heading=True)
+    _assert_unlinked(result)
+    assert doc.limited_table_indices == {0}
+    assert "invalid-table-grid" in doc.warnings
+    assert result.evidence[1].block_id == "t0r1c0:table-cell:p0"
+    assert doc.blocks[-1].location.cell == TableCellCoordinates(0, 1, 1)
+
+
+def test_duplicate_grids_cannot_establish_an_offset_bound(tmp_path):
+    source = WordDocument()
+    table = source.add_table(rows=0, cols=1)
+    table._tbl.append(_node("<w:tblGrid>" + "<w:gridCol/>" * 3 + "</w:tblGrid>"))
+    table._tbl.append(_node(f"<w:tr><w:trPr>{_BEFORE}</w:trPr>{_cell('KEEP')}</w:tr>"))
+    doc, (keep,) = _check_document(tmp_path, source, _KEEP)
+    assert keep.evidence[0].location.cell == TableCellCoordinates(0, 0, 2)
+    assert "invalid-table-grid" in doc.warnings
+    assert doc.limited_table_indices == {0}
+
+
+def test_grid_span_can_expand_a_declared_grid_before_a_later_offset(tmp_path):
+    header = _cell("ID", '<w:gridSpan w:val="5"/>') + _cell("功能描述") + _cell("备注")
+    data = '<w:trPr><w:gridBefore w:val="5"/></w:trPr>' + _cell("Delay2s") + _cell("Remarks")
+    doc, (result,) = _check(tmp_path, [header, data], _GN, heading=True)
+    assert doc.coverage is Coverage.COMPLETE
+    assert result.comparison_state is ComparisonState.SAME
+    assert doc.blocks[-2].location.cell == TableCellCoordinates(0, 1, 5)
+
+
+def test_skipped_cell_may_expand_grid_before_a_later_offset(tmp_path):
+    previous = _cell("ALARM", '<w:gridSpan w:val="6"/><w:cellDel w:id="1" w:author="Test"/>')
+    offset = '<w:trPr><w:gridBefore w:val="5"/></w:trPr>'
+    doc, (alarm, keep) = _check(tmp_path, [previous, offset + _cell("KEEP")], _ALARM, _KEEP)
+    assert alarm.status is CheckStatus.MISSING
+    assert keep.evidence[0].location.cell == TableCellCoordinates(0, 1, 5)
+    assert "invalid-table-grid" not in doc.warnings
+    assert doc.limited_table_indices == {0}
+
+
+def test_short_fallback_does_not_establish_a_bound_for_later_rows(tmp_path):
+    previous = _cell("ID", _alternate('<w:gridSpan w:val="6"/>', fallback=_SPAN))
+    offset = '<w:trPr><w:gridBefore w:val="5"/></w:trPr>'
+    doc, (keep,) = _check(tmp_path, [previous, offset + _cell("KEEP")], _KEEP)
+    assert doc.blocks[0].location.cell == TableCellCoordinates(0, 0, 0, 2)
+    assert keep.evidence[0].location.cell == TableCellCoordinates(0, 1, 5)
+    assert "invalid-table-grid" not in doc.warnings
+    assert "ambiguous-alternate-grid" in doc.warnings
+
+
+@pytest.mark.parametrize("case", ["equal", "absent", "empty", "alternate-grid", "fallback"])
+def test_grid_before_needs_a_known_smaller_bound(tmp_path, case):
+    source = WordDocument()
+    table = source.add_table(rows=0, cols=2)
+    grid = table._tbl.tblGrid
+    width = 2 if case == "equal" else 3
+    leading = f'<w:gridBefore w:val="{width}"/>'
+    if case == "absent":
+        table._tbl.remove(grid)
+    elif case == "empty":
+        grid.clear()
+    elif case == "alternate-grid":
+        grid.append(_node(_alternate("<w:gridCol/>" * 2, fallback="<w:gridCol/>")))
+    elif case == "fallback":
+        leading = _alternate(_BEFORE, fallback=leading)
+    row = f"<w:tr><w:trPr>{leading}</w:trPr>{_cell('KEEP')}</w:tr>"
+    table._tbl.append(_node(row))
+    doc, (result,) = _check_document(tmp_path, source, _KEEP)
+    assert result.evidence[0].location.cell == TableCellCoordinates(0, 0, width)
+    assert "invalid-table-grid" not in doc.warnings
+    if case in ("alternate-grid", "fallback"):
+        assert doc.limited_table_indices == {0}
+    else:
+        assert doc.coverage is Coverage.COMPLETE

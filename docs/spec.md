@@ -255,8 +255,9 @@ subdocument anchors (`w:subDoc`), related content (`w:contentPart`) and
 header/footer content. An inline content reference marks an omission
 even when both adjacent text fragments belong to the same run. A body
 reference marks a block gap. Referenced content supplies no searchable
-text, and the checker never fetches external targets. Office conflict insertions and
-deletions are excluded as tracked revisions. Neither side is accepted.
+text, and the checker never fetches external targets. Office conflict
+insertions and deletions are excluded as tracked revisions. Neither side
+is accepted.
 Malformed, protected or unreadable files fail
 explicitly with categorized errors — never a fabricated all-missing report.
 Within a supported paragraph or hyperlink, an inline `mc:AlternateContent`
@@ -299,10 +300,17 @@ When widths disagree and the fallback omits the property, the retained
 row starts at column zero or the retained cell occupies one column. An
 absent whole row or cell contributes zero. Warn about the ambiguity and
 withhold GN association for the affected top-level table in either case.
+Alternatives in the table grid, properties or row property exceptions
+also limit that table without creating text gaps. A direct `gridBefore`
+larger than a known grid width is ignored and reported. Do not infer a
+bound from a missing, ambiguous or potentially expanded grid. A span
+can extend the grid.
 
 Emit a merged cell once at its master. Sum the widths of a legacy
 `w:hMerge` restart and its consecutive continuations, including implicit
-continuations. Preserve that span in nested locations. A vertical group
+continuations. Equal-width choices without a fallback contribute their
+agreed leading continuation width even if the cells are partitioned
+differently. Preserve that span in nested locations. A vertical group
 must continue at the same grid column and width. A possible continuation
 cannot supply independent evidence. Visible content in continuations,
 orphan continuations, inconsistent merges and invalid or duplicate grid

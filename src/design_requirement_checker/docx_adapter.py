@@ -541,11 +541,21 @@ def _grid_properties(unit: Any, warnings: list[str]) -> _GridProperties:
     default = 0 if row else 1
 
     def collect(node: Any, grid: _GridProperties, inside: bool) -> None:
+        container_seen = False
         extent_seen = False
         for child in node:
             tag = child.tag
             if tag == container:
-                collect(child, grid, True)
+                if container_seen:
+                    # Retain the first coordinates, but inspect every possible exclusion.
+                    warnings.append("invalid-table-grid")
+                    duplicate = _GridProperties(default)
+                    collect(child, duplicate, True)
+                    grid.revised |= duplicate.revised
+                    grid.continuation |= duplicate.continuation
+                else:
+                    collect(child, grid, True)
+                    container_seen = True
             elif tag == _ALTERNATE:
                 warnings.append("alternate-content-excluded")
                 options: list[_GridProperties] = []
@@ -583,8 +593,10 @@ def _grid_properties(unit: Any, warnings: list[str]) -> _GridProperties:
                     warnings.append("invalid-table-grid")
                     continue
                 extent_seen = True
+                # Python int() also accepts underscores and non-ASCII decimal digits.
+                value = child.get(qn("w:val"), "")
                 try:
-                    width = int(child.get(qn("w:val"), ""))
+                    width = int(value) if value.isascii() and "_" not in value else -1
                 except ValueError:
                     width = -1
                 if width < default:
@@ -607,6 +619,39 @@ def _grid_properties(unit: Any, warnings: list[str]) -> _GridProperties:
     return result
 
 
+def _common_merge_prefix(
+    options: list[list[_GridProperties]], width: int, warnings: list[str]
+) -> list[_GridProperties]:
+    """Keep agreed continuation columns even when hidden cell boundaries differ."""
+    prefixes: set[int] = set()
+    vertical: set[str | None] = set()
+    for option in options:
+        prefix = 0
+        for grid in option:
+            if grid.horizontal != "continue":
+                break
+            prefix += grid.extent
+            vertical.add(grid.vertical)
+        prefixes.add(prefix)
+
+    if len(prefixes) > 1 or len(vertical) > 1:
+        warnings.append("ambiguous-merged-cell")
+    if len(prefixes) > 1 or not vertical:
+        return [_GridProperties(width)]
+    prefix = prefixes.pop()
+    cells = [
+        _GridProperties(
+            prefix,
+            horizontal="continue",
+            vertical=vertical.pop() if len(vertical) == 1 else None,
+            continuation=True,
+        )
+    ]
+    if prefix < width:
+        cells.append(_GridProperties(width - prefix))
+    return cells
+
+
 def _excluded_units(element: Any, unit: str, warnings: list[str]) -> list[_GridProperties]:
     """Keep same-level geometry, including hidden continuations, but no searchable cells."""
     if element.tag in _BLOCK_WARNINGS:
@@ -626,9 +671,7 @@ def _excluded_units(element: Any, unit: str, warnings: list[str]) -> list[_GridP
         if len(sizes) > 1:
             warnings.append("ambiguous-alternate-grid")
             return fallback
-        # Same overall width but different cell boundaries. Without a fallback,
-        # count the columns once without guessing a merge with a visible sibling.
-        return fallback or [_GridProperties(sizes.pop())]
+        return fallback or _common_merge_prefix(options, sizes.pop(), warnings)
 
     units: list[_GridProperties] = []
     for child in element:
@@ -652,8 +695,8 @@ def _row_cells(row: Any, warnings: list[str]) -> Iterator[tuple[Any, _GridProper
 
 def _row_masters(
     row: Any, column: int, vertical: set[tuple[int, int]], warnings: list[str]
-) -> Iterator[tuple[Any, int, int]]:
-    """Finish horizontal spans before emitting immutable cell and ancestor locations."""
+) -> tuple[int, list[tuple[Any, int, int]]]:
+    """Return full width, including skipped cells, and completed master spans."""
     cells: list[tuple[Any, int, _GridProperties]] = []
     master: _GridProperties | None = None
     for tc, grid in _row_cells(row, warnings):
@@ -670,6 +713,7 @@ def _row_masters(
         column += grid.extent
 
     current: set[tuple[int, int]] = set()
+    masters: list[tuple[Any, int, int]] = []
     for tc, start, grid in cells:
         if grid.vertical:
             position = (start, grid.extent)
@@ -677,9 +721,10 @@ def _row_masters(
                 warnings.append("ambiguous-merged-cell")
             current.add(position)
         if tc is not None and not grid.revised and not grid.continuation:
-            yield tc, start, grid.extent
+            masters.append((tc, start, grid.extent))
     vertical.clear()
     vertical.update(current)
+    return column, masters
 
 
 def _collect_table(
@@ -706,23 +751,46 @@ def _collect_table(
     # Only the current properties contribute coordinates and searchable text.
     if next(table._tbl.iter(*_REVISION_PROPERTIES), None) is not None:
         warnings.append("tracked-revisions-unsupported")
+    # Include alternatives in tblGrid, tblPr and tblPrEx, even in nested tables.
+    # Property markup limits the containing table without introducing a text gap.
+    if not ancestor_path and next(table._tbl.iter(_ALTERNATE), None) is not None:
+        warnings.append("alternate-content-excluded")
+    # A direct gridBefore larger than the known grid is ignored.
+    # Grid spans may expand it. Do not clamp fallback or inferred coordinates.
+    grids = table._tbl.findall(qn("w:tblGrid"))
+    grid_bound: int | None = None
+    if len(grids) > 1:
+        warnings.append("invalid-table-grid")
+    elif grids and grids[0].find(_ALTERNATE) is None:
+        grid_bound = len(grids[0].findall(qn("w:gridCol"))) or None
     row_index = 0
     vertical: set[tuple[int, int]] = set()
     for tbl_child in table._tbl:
         if tbl_child.tag in _BLOCK_WARNINGS:
             skipped = _excluded_units(tbl_child, qn("w:tr"), warnings)
             if skipped:
+                grid_bound = None
                 vertical.clear()
                 row_index += len(skipped)
             continue
         if tbl_child.tag != qn("w:tr"):
             continue
+        warning_count = len(warnings)
         row = _grid_properties(tbl_child, warnings)
+        if len(warnings) != warning_count:
+            grid_bound = None
+        if grid_bound is not None and row.extent > grid_bound:
+            warnings.append("invalid-table-grid")
+            row.extent = 0
         if row.revised:
             vertical.clear()
             row_index += 1
             continue
-        for tc, column_cursor, grid_span in _row_masters(tbl_child, row.extent, vertical, warnings):
+        width, masters = _row_masters(tbl_child, row.extent, vertical, warnings)
+        # A short fallback may conceal a wider branch in an earlier row.
+        if grid_bound is not None and (width > grid_bound or len(warnings) != warning_count):
+            grid_bound = None
+        for tc, column_cursor, grid_span in masters:
             cell = TableCellCoordinates(
                 table_index=table_index,
                 row_index=row_index,
