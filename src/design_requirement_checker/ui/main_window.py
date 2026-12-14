@@ -519,9 +519,8 @@ class MainWindow(QMainWindow):
         self._thread: QThread | None = None
         self._worker: ImportWorker | VerificationWorker | None = None
         self._active_threads: list[QThread] = []
-        #: Retain every worker until its thread has fully terminated. The
-        #: current-operation pointer may be cleared while Qt still deletes
-        #: the worker in its owning thread during native teardown.
+        #: Retain every worker until its thread has fully terminated, even
+        #: after the current-operation pointer is cleared.
         self._worker_for_thread: dict[QThread, ImportWorker | VerificationWorker] = {}
         #: Thread owned by each operation generation, so a stale completion can
         #: still quit exactly its own thread without touching current refs.
@@ -2211,9 +2210,13 @@ class MainWindow(QMainWindow):
         # stops its own event loop without waiting for the UI thread.
         worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
         worker.failed.connect(thread.quit, Qt.ConnectionType.DirectConnection)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
-        thread.finished.connect(lambda t=thread: self._on_thread_finished(t))
+        # Deleting a PySide worker here can enter Python's disconnectNotify
+        # while holding a Qt connection lock needed by GUI result rendering.
+        # Move it back from its own thread and destroy it on the GUI thread.
+        thread.finished.connect(worker.return_to_owner, Qt.ConnectionType.DirectConnection)
+        thread.finished.connect(
+            lambda t=thread: self._on_thread_finished(t), Qt.ConnectionType.QueuedConnection
+        )
         self._active_threads.append(thread)
 
     def _on_thread_finished(self, thread: QThread) -> None:
@@ -2222,20 +2225,23 @@ class MainWindow(QMainWindow):
 
         ``QThread.finished`` is emitted just *before* the OS thread terminates,
         so this queued handler can run while the thread is still executing its
-        final instructions. Join that remainder here — bounded to microseconds
-        because ``finished`` was already emitted, unlike an unbounded
-        close-time wait — so an empty ``_active_threads`` guarantees every
-        owned thread has fully terminated and is safe to destroy. Releasing a
-        still-terminating QThread for destruction fast-fails the whole process
-        on Windows (0xC0000409).
+        final instructions. Check the join without blocking the GUI. Keep
+        both objects owned until it succeeds. Destroying a still-terminating
+        QThread can fast-fail the whole process on Windows (0xC0000409).
 
         After cleanup, if a deferred close is pending and no threads remain,
         schedule a non-reentrant close retry on the UI event loop.
         """
-        thread.wait()
+        if thread not in self._active_threads:
+            return
+        if not thread.wait(0):
+            QTimer.singleShot(1, lambda: self._on_thread_finished(thread))
+            return
+        # The parentless Python-owned worker now has GUI affinity. Release
+        # our final reference here, after its native thread has stopped.
         self._worker_for_thread.pop(thread, None)
-        if thread in self._active_threads:
-            self._active_threads.remove(thread)
+        self._active_threads.remove(thread)
+        thread.deleteLater()
         # Clean thread_for_generation by identity in case the generation-based
         # pop was already consumed by a stale handler path.
         dead = [g for g, t in self._thread_for_generation.items() if t is thread]

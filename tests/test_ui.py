@@ -5,6 +5,7 @@ list, one-based locations, strike formatting, LIMITED warnings, and explicit
 failure — with only implemented operations enabled.
 """
 
+import sys
 import threading
 import time
 import weakref
@@ -334,6 +335,21 @@ def worker_window(qapp, monkeypatch):
     qapp.processEvents()
 
 
+@pytest.fixture
+def check_slot_errors(monkeypatch):
+    """A failing PySide slot can print a traceback and leave the UI state intact."""
+    errors = []
+    report = sys.excepthook
+
+    def record(kind, error, traceback):
+        errors.append((kind, str(error)))
+        report(kind, error, traceback)
+
+    monkeypatch.setattr(sys, "excepthook", record)
+    yield
+    assert not errors
+
+
 class TestBackgroundImport:
     def test_start_import_sets_importing_state(self, qapp, worker_window) -> None:
         window = worker_window()
@@ -384,7 +400,7 @@ class TestBackgroundImport:
         window.close()
 
     def test_late_stale_background_import_does_not_replace_current(
-        self, qapp, tmp_path, monkeypatch
+        self, qapp, tmp_path, monkeypatch, check_slot_errors
     ) -> None:
         import design_requirement_checker.application as app_mod
 
@@ -438,7 +454,7 @@ class TestBackgroundImport:
             assert _process_until(qapp, lambda: not window._active_threads, timeout_ms=5000)
 
     def test_stale_import_does_not_clear_current_thread_refs(
-        self, qapp, tmp_path, monkeypatch
+        self, qapp, tmp_path, monkeypatch, check_slot_errors
     ) -> None:
         import design_requirement_checker.application as app_mod
 
@@ -571,26 +587,88 @@ class TestBackgroundImport:
         assert not window._worker_for_thread
         assert worker() is None
 
+    @pytest.mark.parametrize("operation", ["import", "verification"])
+    @pytest.mark.parametrize("failure", [False, True])
+    def test_worker_destruction_shares_gui_thread_with_result_rendering(
+        self, qapp, tmp_path, monkeypatch, worker_window, operation, failure
+    ) -> None:
+        """Qt can hold a connection mutex while disconnectNotify enters Python.
+
+        Observe native destruction directly instead of waiting for a chance
+        collision with QTextEdit.setHtml on the GUI thread.
+        """
+        from PySide6.QtCore import QEvent, Qt
+
+        import design_requirement_checker.application as app_mod
+
+        gui = threading.get_ident()
+        ran = []
+        destroyed = []
+        release = threading.Event()
+        path = fixtures.build_normal(tmp_path / "source.docx")
+        target = "import_document" if operation == "import" else "verify_document"
+        original = getattr(app_mod, target)
+
+        def controlled(*args, **kwargs):
+            ran.append(threading.get_ident())
+            assert release.wait(5)
+            if failure:
+                raise RuntimeError("controlled failure")
+            return original(*args, **kwargs)
+
+        def record_destruction():
+            destroyed.append(threading.get_ident())
+
+        monkeypatch.setattr(app_mod, target, controlled)
+        window = worker_window(check_items=(_item(),))
+        try:
+            if operation == "import":
+                window._start_import(str(path))
+                expected = UiState.READY
+            else:
+                window.set_document(import_document(path))
+                window._on_run_clicked()
+                expected = UiState.COMPLETED
+            window._worker.destroyed.connect(record_destruction, Qt.ConnectionType.DirectConnection)
+        finally:
+            release.set()
+        assert _process_until(qapp, lambda: not window._active_threads, timeout_ms=5000)
+        assert window.state is (UiState.FAILED if failure else expected)
+        assert not window._worker_for_thread and not window._thread_for_generation
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert len(ran) == 1 and ran[0] != gui
+        assert destroyed == [gui]
+
     def test_on_thread_finished_joins_thread_before_releasing_ownership(self, qapp) -> None:
         """``QThread.finished`` is emitted *before* the OS thread terminates,
         so ownership must only be released once the thread has fully stopped.
         Otherwise a close/quit that observes an empty ``_active_threads`` can
         destroy a still-terminating QThread — the Windows fast-fail 0xC0000409
         the subprocess startup test hit on CI."""
-        from PySide6.QtCore import QThread
+        from PySide6.QtCore import Qt, QThread
+
+        finishing = threading.Event()
+        release = threading.Event()
+
+        def hold_during_finished():
+            finishing.set()
+            release.wait(5)
 
         window = MainWindow()
         thread = QThread()
+        thread.finished.connect(hold_during_finished, Qt.ConnectionType.DirectConnection)
         thread.start()
         window._active_threads = [thread]
-
-        # The thread's event loop is quit from a side Python thread after a
-        # short delay. Without the join in _on_thread_finished, ownership is
-        # released while the thread is still running and isFinished() below
-        # fails deterministically (quit has not even been requested yet).
-        threading.Timer(0.1, thread.quit).start()
-        window._on_thread_finished(thread)
-
+        thread.quit()
+        try:
+            assert finishing.wait(2)
+            # The GUI must remain responsive while finished is being delivered.
+            window._on_thread_finished(thread)
+            assert window._active_threads == [thread]
+            assert not thread.wait(0)
+        finally:
+            release.set()
+            assert _process_until(qapp, lambda: not window._active_threads, timeout_ms=5000)
         assert window._active_threads == []
         assert thread.isFinished()
         assert not thread.isRunning()
@@ -4662,7 +4740,7 @@ def test_only_market_busy_reload_invalidates_results_and_keeps_draft(
 
 @pytest.mark.parametrize("terminal", ["success", "cancelled", "error"])
 def test_only_market_busy_reload_retires_late_worker_after_fresh_run(
-    f12_window, qapp, monkeypatch, terminal
+    f12_window, qapp, monkeypatch, terminal, check_slot_errors
 ):
     from design_requirement_checker import application as app
 

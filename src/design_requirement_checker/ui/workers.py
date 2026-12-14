@@ -21,12 +21,24 @@ import threading
 from collections.abc import Sequence
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QCoreApplication, QObject, Signal, Slot
 
 from design_requirement_checker.domain import CheckItem, Document
 
 
-class ImportWorker(QObject):
+class _Worker(QObject):
+    """Move the QObject back to the GUI thread before native teardown."""
+
+    @Slot()
+    def return_to_owner(self) -> None:
+        # Push from the current affinity thread. A cached Python wrapper
+        # for the GUI thread can be invalidated by another worker's teardown.
+        app = QCoreApplication.instance()
+        if app is None or not self.moveToThread(app.thread()):
+            raise RuntimeError("Could not return the worker to the GUI thread")
+
+
+class ImportWorker(_Worker):
     """Runs import_document off the UI thread.
 
     Emits ``(outcome, generation)`` on success and ``(category, detail,
@@ -52,7 +64,7 @@ class ImportWorker(QObject):
         self.finished.emit(outcome, self._generation)
 
 
-class VerificationWorker(QObject):
+class VerificationWorker(_Worker):
     """Runs verify_document off the UI thread.
 
     ``cancel_event`` is set by the UI to request cancellation; the matching

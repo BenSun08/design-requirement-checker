@@ -83,8 +83,16 @@ __main__.py    composition root
 ```
 
 Background work uses `QObject` workers on `QThread`s with signal handoff and
-`threading.Event` cooperative cancellation. There is no sidecar, HTTP
-service, plugin system or generic repository layer, and none is planned.
+`threading.Event` cooperative cancellation. During `QThread.finished` the
+worker moves itself back to its creating GUI thread. The window retains
+both objects until a nonblocking `wait(0)` confirms termination, retrying
+via a timer if needed. This keeps worker destruction on the GUI thread.
+A macOS offscreen reimport stalled while Qt disconnected worker signals
+and the window updated rich text. The worker was waiting for the Python
+lock in `disconnectNotify` and the GUI for a Qt mutex in `setHtml`.
+
+There is no sidecar, HTTP service, plugin system or generic repository
+layer, and none is planned.
 
 ## 4. Key technical decisions
 
