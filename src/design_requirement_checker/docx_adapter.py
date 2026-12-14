@@ -195,6 +195,14 @@ def _alternate_members(alternate: Any) -> Iterator[Any]:
                 yield child
 
 
+def _has_current_alternatives(properties: Any) -> bool:
+    """Include nested layout choices, excluding prior property snapshots."""
+    return any(
+        not any(a.tag in _REVISION_PROPERTIES for a in alternate.iterancestors())
+        for alternate in properties.iter(_ALTERNATE)
+    )
+
+
 def _style_id(element: Any) -> str:
     return str(element.get(qn("w:val"), ""))
 
@@ -291,10 +299,8 @@ class _StyleResolver:
         if parent.tag in (qn("w:style"), qn("w:docDefaults")):
             if next(parent.iter(*_REVISION_PROPERTIES, *_REVISION_TAGS), None) is not None:
                 self.warnings.append("tracked-revisions-unsupported")
-            for alternate in parent.iter(_ALTERNATE):
-                if not any(a.tag in _REVISION_PROPERTIES for a in alternate.iterancestors()):
-                    self.warnings.append(_BLOCK_WARNINGS[_ALTERNATE])
-                    break
+            if _has_current_alternatives(parent):
+                self.warnings.append(_BLOCK_WARNINGS[_ALTERNATE])
         value = None
         for child in parent.iterchildren(path[0], _ALTERNATE):
             if child.tag == _ALTERNATE:
@@ -998,7 +1004,7 @@ def _collect_header_footer_warnings(doc: Any, warnings: list[str]) -> None:
     header = qn("w:headerReference")
     footer = qn("w:footerReference")
     for section in _current_sections(doc.element.body):
-        if section.find(_ALTERNATE) is not None:
+        if _has_current_alternatives(section):
             warnings.append(_BLOCK_WARNINGS[_ALTERNATE])
         for ref in _section_children(section, header, footer):
             target = doc.part.related_parts.get(ref.get(qn("r:id")))

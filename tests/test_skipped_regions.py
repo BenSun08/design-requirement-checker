@@ -231,6 +231,42 @@ def test_table_paragraph_is_not_a_current_section_break(tmp_path):
     assert alarm.comparison_state is ComparisonState.SAME
 
 
+@pytest.mark.parametrize("place", ["final", "paragraph", "prior"])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_section_column_choices_limit_only_current_coverage(tmp_path, place, wrapped):
+    path = fixtures.build_skipped_part(tmp_path / "columns.docx", "continuation", "empty")
+    doc = Word(path)
+    if place == "paragraph":
+        doc.add_section()
+    section = doc.sections[0]._sectPr
+    if place == "prior":
+        history = parse_xml(
+            f'<w:sectPrChange {fixtures.NSDECL} w:id="7" w:author="A">'
+            "<w:sectPr><w:cols/></w:sectPr></w:sectPrChange>"
+        )
+        section.append(history)
+        section = history[0]
+    columns = section.find(qn("w:cols"))
+    columns.set(qn("w:equalWidth"), "0")
+    first = parse_xml(f'<w:col {fixtures.NSDECL} w:w="3600" w:space="720"/>')
+    columns.append(first)
+    columns.append(parse_xml(f'<w:col {fixtures.NSDECL} w:w="4320"/>'))
+    if wrapped:
+        _wrap_element(first, nested=True)
+    doc.save(path)
+    document, alarm = _review(path)
+    if place == "prior":
+        assert document.warnings == ("tracked-revisions-unsupported",)
+    elif wrapped:
+        assert document.warnings == ("alternate-content-excluded",)
+    else:
+        assert document.coverage is Coverage.COMPLETE
+    assert not document.body_gaps and not document.limited_table_indices
+    assert not any(b.text_gaps for b in document.blocks)
+    assert alarm.status is CheckStatus.CONFIGURED
+    assert alarm.comparison_state is ComparisonState.SAME
+
+
 @pytest.mark.parametrize("change", ["grid", "exceptions", "section"])
 def test_prior_grid_or_property_snapshot_is_not_current(tmp_path, change):
     path = fixtures.build_skipped_part(tmp_path / "table.docx", "continuation", "empty")
