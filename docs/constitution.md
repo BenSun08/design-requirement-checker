@@ -134,8 +134,9 @@ The selected ingestion stack is python-docx 1.2.0 plus focused OOXML/lxml
 access; do not replace it without explicit authorization and new evidence.
 
 - Effective strike resolves through: run direct formatting → character style
-  chain → paragraph style chain → default paragraph style (the style marked
-  `w:default="1"`, not an assumed name) → docDefaults → default off.
+  chain → paragraph style chain → default paragraph style (identified by
+  the enabled `w:default` marker, spelled `1`, `true` or `on`) →
+  docDefaults → default off. Never infer the default from a style name.
 - Unknown formatting must remain unknown (invalid strike value, orphan style
   reference, broken chain, cycle, unresolved double-strike). Never silently
   map unknown strike to `False`.

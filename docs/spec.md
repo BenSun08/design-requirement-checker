@@ -268,7 +268,8 @@ even if either contains ordinary text. The omission is independent of any
 additional warnings for structures inside the alternatives.
 
 Alternatives confined to run or paragraph properties create no text
-boundary. Read strike and double-strike declarations along the current
+boundary. XML comments and processing instructions do not change that
+classification. Read strike and double-strike declarations along the current
 property and style inheritance paths, including referenced styles and
 document defaults. A value or style reference must agree across every
 choice and fallback, including nested alternatives. A missing fallback
@@ -277,6 +278,12 @@ An incomplete or conflicting declaration at the effective layer leaves
 strike unknown and requires review. The existing double-strike rule still
 applies. Encountered compatibility markup limits coverage, including in
 the affected top-level table. Unreferenced styles do not limit other tables.
+
+Use the last enabled default paragraph style in each possible branch.
+The marker accepts `1`, `true` and `on`. A style with no type defaults
+to paragraph. A default without an identifier can supply its own properties
+and base style. Do not invent an identifier. An invalid marker or duplicate
+identifier with conflicting effective definitions requires manual review.
 
 Field markers create a boundary and a field warning even without instruction
 text. Consecutive omissions at one offset share one boundary. Direct result
