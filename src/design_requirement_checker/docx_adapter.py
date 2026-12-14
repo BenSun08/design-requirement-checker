@@ -59,7 +59,14 @@ from design_requirement_checker.domain import (
 
 _ON = frozenset({"true", "1", "on"})
 _OFF = frozenset({"false", "0", "off"})
-_REVISION_TAGS = (qn("w:ins"), qn("w:del"), qn("w:moveFrom"), qn("w:moveTo"))
+_REVISION_TAGS = (
+    qn("w:ins"),
+    qn("w:del"),
+    qn("w:moveFrom"),
+    qn("w:moveTo"),
+    qn("w14:conflictIns"),
+    qn("w14:conflictDel"),
+)
 _MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 _ALTERNATE = _MC + "AlternateContent"
 _BLOCK_WARNINGS = {

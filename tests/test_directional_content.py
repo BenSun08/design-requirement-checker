@@ -173,3 +173,53 @@ def test_directional_split_run_keeps_strike_and_omissions_after_verification(tmp
             assert excerpt.find("ARM。ALARM").charFormat().fontStrikeOut()
     finally:
         window.close()
+
+
+def _revision(tag, contents):
+    return f'<{tag} w:id="42" w:author="Fixture">{contents}</{tag}>'
+
+
+@pytest.mark.parametrize("tag", ["w14:conflictIns", "w14:conflictDel", "w:ins", "w:del"])
+def test_conflict_revision_never_joins_or_supplies_identity(tmp_path, tag):
+    payload = _run("X") + _run("ALARM")
+    doc, result = _verify(tmp_path, _run("AL") + _revision(tag, payload) + _run("ARM"))
+    assert result.status is CheckStatus.MISSING and not result.evidence
+    assert doc.coverage is Coverage.LIMITED
+    assert doc.warnings == ("tracked-revisions-unsupported",)
+    (block,) = doc.blocks
+    assert (block.text, block.text_gaps) == ("ALARM", (2,))
+
+
+@pytest.mark.parametrize("tag", ["w14:conflictIns", "w14:conflictDel"])
+@pytest.mark.parametrize("suffix", ["2s", "3s"])
+def test_conflict_revision_breaks_comparison_even_inside_directional_link(tmp_path, tag, suffix):
+    payload = _run("X") if tag == "w14:conflictIns" else "<w:r><w:delText>X</w:delText></w:r>"
+    gap = _revision(tag, payload)
+    content = _link(_run("ALARM") + _direction("bdo", gap) + _run(suffix))
+    doc, result = _verify(tmp_path, content, in_cell=True, expected="ALARM2s")
+    assert result.status is CheckStatus.CONFIGURED
+    assert result.comparison_state is ComparisonState.NOT_COMPARED
+    assert doc.limited_table_indices == {0}
+    assert doc.blocks[0].text_gaps == (5,)
+    (hit,) = result.evidence
+    assert hit.matched_span == hit.requirement_span == (0, 5)
+
+
+@pytest.mark.parametrize("tag", ["w14:conflictIns", "w14:conflictDel"])
+def test_conflict_revision_preserves_independent_contradictory_hits(tmp_path, tag):
+    gap = _revision(tag, f"<w:sdt><w:sdtContent><w:r>{_SYMBOL}</w:r></w:sdtContent></w:sdt>")
+    struck = "<w:r><w:rPr><w:strike/></w:rPr><w:t>ALARM。AL</w:t></w:r>"
+    doc, result = _verify(tmp_path, _link(struck + gap + _run("ARM。ALARM")), in_cell=True)
+    assert result.resolution is Resolution.UNRESOLVED and result.status is None
+    assert doc.limited_table_indices == {0}
+    assert set(doc.warnings) == {
+        "tracked-revisions-unsupported",
+        "content-control-content-excluded",
+        "symbol-excluded",
+    }
+    (block,) = doc.blocks
+    assert block.text_gaps == (8,)
+    assert [(e.matched_span, e.strike_coverage) for e in result.evidence] == [
+        ((0, 5), StrikeCoverage.FULL),
+        ((12, 17), StrikeCoverage.NONE),
+    ]
