@@ -487,7 +487,11 @@ the checklist. Both controller families use the same entry point.
   baseline under the market transaction lock. If the saved baseline has
   changed, refuse to overwrite it and retain the draft. A conflicting
   or unconfirmed saved snapshot invalidates the displayed review even
-  when Save was clicked without editing the checklist. To resume editing
+  when Save was clicked without editing the checklist. This includes
+  failure to lock or read the catalog and external market retirement.
+  Retain the document and any edits. Retry a contended save or reload
+  the market. Use market management to refresh membership if the market
+  was removed. To resume editing
   from the latest baseline, record the draft edits and click
   `重新加载基准`.
 - A readable backup remains available for review when the file pair

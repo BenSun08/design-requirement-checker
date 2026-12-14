@@ -4713,3 +4713,71 @@ def test_market_save_detects_stale_review_even_without_edits(
         _answer_market_delete(QMessageBox.StandardButton.Yes, [])
     _market_action(window, "重新加载基准").click()
     assert window._check_items == latest and window._run_button.isEnabled()
+
+
+@pytest.mark.parametrize("obstacle", ["retired", "catalog", "lock-file", "busy"])
+@pytest.mark.parametrize("dirty", [False, True])
+def test_save_cannot_confirm_market_scope(f12_window, qapp, monkeypatch, obstacle, dirty):
+    from contextlib import nullcontext
+    from pathlib import Path
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    document = _document(_block("body:p0", "文档"))
+    window.set_document(document)
+    window._run_button.click()
+    assert _process_until(
+        qapp, lambda: window.state is UiState.COMPLETED and not window._active_threads
+    )
+    assert window.results and window._summary_cards_row.isVisible()
+    window._nav_tabs.setCurrentIndex(1)
+    page = window._management_page
+    if dirty:
+        _market_action(page, "禁用").click()
+    draft = page.current_items()
+    if obstacle == "retired":
+        app.delete_market(app.prepare_market_deletion("UK"))
+    original = app.load_market_baseline("UK")
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: errors.append(args[-1]))
+    original_open = Path.open
+
+    def deny(path, *args, **kwargs):
+        if path.name == ".lock":
+            raise PermissionError("lock file")
+        return original_open(path, *args, **kwargs)
+
+    def fail(path):
+        raise OSError("catalog unavailable")
+
+    with monkeypatch.context() as patch:
+        if obstacle == "catalog":
+            patch.setattr(store, "load_market_workspace", fail)
+        if obstacle == "lock-file":
+            patch.setattr(Path, "open", deny)
+        with store.market_transaction() if obstacle == "busy" else nullcontext():
+            _market_action(page, "保存基准").click()
+    window._nav_tabs.setCurrentIndex(0)
+    assert window._market_reload_required and not window.results
+    assert errors and "无法确认" in errors[-1] and "磁盘写入错误" not in errors[-1]
+    assert window._document is document and window._current_market_id() == "UK"
+    assert not window._run_button.isEnabled() and not window._cancel_button.isEnabled()
+    assert not window._detail_view.toPlainText() and window._summary_cards_row.isHidden()
+    assert window._result_list.count() == 0 and "重新加载" in window._scope_label.text()
+    assert page.current_items() == draft and window._has_pending_draft() is dirty
+    assert app.load_market_baseline("UK") == original
+    if obstacle == "retired":
+        window.apply_market_catalog(app.current_market_catalog())
+        assert window._current_market_id() == ("UK" if dirty else "IT")
+        assert not app.load_market_baseline("UK").ok
+        assert window._retired_draft is dirty
+    else:
+        if dirty:
+            _answer_market_delete(QMessageBox.StandardButton.Yes, [])
+        _market_action(window, "重新加载基准").click()
+        assert window._run_button.isEnabled() and not window.results

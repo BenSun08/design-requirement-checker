@@ -2302,8 +2302,8 @@ class MainWindow(QMainWindow):
         and publishes only through that handler. Validation errors, declined
         warnings, persistence failures and declined destructive-recovery
         confirmations all leave the candidate intact — a failed save never
-        silently discards edits. The current baseline and results are mutated
-        only after persistence succeeds. Leaving the section (返回文档核查)
+        silently discards edits. Only a successful save publishes the draft. A failed scope
+        check invalidates the previous review. Leaving the section (返回文档核查)
         never saves.
         """
         self._sync_management_page()
@@ -2314,8 +2314,8 @@ class MainWindow(QMainWindow):
         """Validate → confirm → persist → publish one candidate snapshot.
 
         Returns True only when the snapshot was persisted and published.
-        Any earlier failure leaves the current baseline, results and load
-        state untouched.
+        Failure retains the editor and loaded baseline. A conflicting or
+        unconfirmed market scope requires a fresh review.
         """
         from design_requirement_checker.application import save_baseline_to, validate_baseline
         from design_requirement_checker.baseline_store import (
@@ -2386,24 +2386,22 @@ class MainWindow(QMainWindow):
             else:
                 baseline_id = self._baseline_id or uuid.uuid4().hex
                 save_baseline_to(default_path(), new_items, baseline_id)
-        except application.MarketLockBusy:
-            QMessageBox.critical(
-                self, "市场存储正被使用", "市场存储正被使用。草稿仍保留，请稍后保存。"
-            )
-            self.statusBar().showMessage("市场存储正被使用 — 草稿未保存")
-            return False
         except (
+            application.MarketLockBusy,
             application.MarketBaselineSnapshotUnconfirmed,
             application.MarketBaselineConflict,
         ) as exc:
             changed = isinstance(exc, application.MarketBaselineConflict)
             self._require_market_reload(changed=changed)
-            title = "基准已变更" if changed else "无法确认基准文件状态"
-            reason = (
-                "当前市场的已保存基准可能已被另一实例更改。"
-                if changed
-                else "无法确认当前市场的基准文件状态，请检查主备文件权限。"
-            )
+            if changed:
+                title = "基准已变更"
+                reason = "当前市场的已保存基准可能已被另一实例更改。"
+            elif isinstance(exc, application.MarketLockBusy):
+                title = "市场存储正被使用"
+                reason = "无法确认已保存的基准，请稍后重试保存。"
+            else:
+                title = "无法确认基准文件状态"
+                reason = "无法确认当前市场或基准。请在市场管理中确认市场仍可用，并检查文件权限。"
             dirty = self._has_pending_draft()
             if dirty:
                 reason += "草稿仍保留在本窗口，请先记录要保留的编辑。"

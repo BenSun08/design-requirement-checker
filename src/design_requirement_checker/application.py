@@ -8,6 +8,7 @@ review workspace are coordinated here as well (docs/plan.md, docs/spec.md).
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -442,14 +443,20 @@ def save_market_baseline(
     expected: BaselineLoadResult | None = None,
 ) -> str:
     """Save to a market. Pass the loaded snapshot when saving an editor draft."""
-    with baseline_store.market_transaction() as legacy_path:
-        workspace = baseline_store.load_market_workspace(legacy_path)
-        path = baseline_store.managed_market_path(legacy_path, workspace, market)
-        if expected is not None:
-            if expected.snapshot_unconfirmed:
-                raise MarketBaselineSnapshotUnconfirmed(market)
-            current = _load_market_snapshot(path)
-            if current.snapshot_unconfirmed:
+    # Keep the lock through publication, but translate only preflight failures.
+    # A later write error has different consequences for a confirmed review.
+    with ExitStack() as transaction:
+        try:
+            legacy_path = transaction.enter_context(baseline_store.market_transaction())
+            workspace = baseline_store.load_market_workspace(legacy_path)
+            path = baseline_store.managed_market_path(legacy_path, workspace, market)
+            current = _load_market_snapshot(path) if expected is not None else None
+        except (OSError, ValueError) as exc:
+            if expected is None:
+                raise
+            raise MarketBaselineSnapshotUnconfirmed(str(exc)) from exc
+        if current is not None and expected is not None:
+            if expected.snapshot_unconfirmed or current.snapshot_unconfirmed:
                 raise MarketBaselineSnapshotUnconfirmed(market)
             if current != expected:
                 raise MarketBaselineConflict(market)
