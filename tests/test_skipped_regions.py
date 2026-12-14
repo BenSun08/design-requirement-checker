@@ -5,6 +5,7 @@ from copy import deepcopy
 import fixture_factory as fixtures
 import pytest
 from docx import Document as Word
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import parse_xml
 from docx.oxml.ns import qn
 
@@ -81,22 +82,80 @@ def test_empty_or_formatting_only_region_is_not_content(tmp_path, part, content)
     assert alarm.comparison_state is ComparisonState.SAME
 
 
-def _wrap_reference(section, side, *, nested=False):
+def _wrap_element(reference, *, nested=False):
     """Retain the real internal relationship, beyond python-docx's direct lookup."""
-    reference = section.find(qn(f"w:{side}Reference"))
     alternative = parse_xml(
         "<mc:AlternateContent "
         'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
         'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">'
         '<mc:Choice Requires="w14"/><mc:Fallback/></mc:AlternateContent>'
     )
-    section.replace(reference, alternative)
+    reference.getparent().replace(reference, alternative)
     alternative[0].append(deepcopy(reference))
     if nested:
         alternative[1].append(deepcopy(alternative))
     else:
         alternative[1].append(reference)
     return alternative
+
+
+def _wrap_reference(section, side, *, nested=False):
+    return _wrap_element(section.find(qn(f"w:{side}Reference")), nested=nested)
+
+
+@pytest.mark.parametrize("part", PARTS)
+@pytest.mark.parametrize("placement", ["final", "paragraph", "properties"])
+def test_current_section_across_compatibility_paths(tmp_path, part, placement):
+    path = fixtures.build_skipped_part(tmp_path / "section.docx", part, "hyphen")
+    doc = Word(path)
+    if placement != "final":
+        doc.add_section()
+    section = doc.sections[0]._sectPr
+    wrapped = _wrap_element(section.getparent() if placement == "properties" else section)
+    # Only one branch has an internal reference. Both are still property-only.
+    side = part.split("_")[-1]
+    ref = wrapped[0].find(f".//{qn(f'w:{side}Reference')}")
+    ref.getparent().remove(ref)
+    _wrap_element(wrapped)
+    doc.save(path)
+    document, alarm = _review(path)
+    assert document.coverage is Coverage.LIMITED
+    assert set(document.warnings) == {"alternate-content-excluded", f"{side}-content-not-checked"}
+    assert not document.limited_table_indices and not document.body_gaps
+    assert all(not block.text_gaps for block in document.blocks)
+    assert alarm.status is CheckStatus.CONFIGURED
+    assert alarm.comparison_state is ComparisonState.SAME
+
+
+def test_mixed_section_and_body_content_is_still_an_omission(tmp_path):
+    path = fixtures.build_skipped_part(tmp_path / "mixed.docx", "header", "empty")
+    doc = Word(path)
+    wrapped = _wrap_element(doc.sections[0]._sectPr)
+    wrapped[0].insert(0, doc.add_paragraph("HIDDEN")._p)
+    doc.save(path)
+    document, alarm = _review(path)
+    assert document.warnings == ("alternate-content-excluded",)
+    assert document.body_gaps == {len(document.blocks)}
+    assert alarm.comparison_state is ComparisonState.SAME
+
+
+@pytest.mark.parametrize("external", [True, False])
+def test_unavailable_part_is_reported_without_following_the_reference(tmp_path, external):
+    path = fixtures.build_skipped_part(tmp_path / "unavailable.docx", "header", "empty")
+    doc = Word(path)
+    ref = doc.sections[0]._sectPr.find(qn("w:headerReference"))
+    rid = (
+        doc.part.relate_to("https://example.invalid/no-fetch", RT.HEADER, is_external=True)
+        if external
+        else "missing"
+    )
+    ref.set(qn("r:id"), rid)
+    _wrap_element(ref)
+    doc.save(path)
+    document, alarm = _review(path)
+    assert document.warnings == ("alternate-content-excluded", "header-content-not-checked")
+    assert not document.body_gaps
+    assert alarm.comparison_state is ComparisonState.SAME
 
 
 @pytest.mark.parametrize("part", PARTS)

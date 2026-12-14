@@ -930,50 +930,46 @@ def _collect_body(
                 limited_tables.add(table_index)
             table_index += 1
         elif child.tag in _BLOCK_WARNINGS:
-            body_gaps.add(len(blocks))
+            if child.tag != _ALTERNATE or not _only_properties(child, qn("w:sectPr")):
+                body_gaps.add(len(blocks))
             warnings.append(_BLOCK_WARNINGS[child.tag])
         elif child.tag == qn("w:altChunk"):
             body_gaps.add(len(blocks))
     return frozenset(limited_tables), frozenset(body_gaps)
 
 
-def _collect_header_footer_warnings(doc: Any, warnings: list[str]) -> None:
-    """Detect content in every header/footer variant of every section.
+def _section_children(parent: Any, *tags: str) -> Iterator[Any]:
+    """Follow the current property path through same-level compatibility choices."""
+    for child in parent.iterchildren(*tags, _ALTERNATE):
+        if child.tag == _ALTERNATE:
+            yield from (member for member in _alternate_members(child) if member.tag in tags)
+        else:
+            yield child
 
-    All variants (default, first-page, even-page) share one stable token per
-    side ("header-content-not-checked" / "footer-content-not-checked"); both
-    paragraph and table content count. Variant parts stay outside the checked
-    body scope. The linked-to-previous guard must run first: reading content
-    of a linked container would create a part in the in-memory package.
-    """
-    for section in doc.sections:
-        # python-docx only exposes direct references. Inspect every alternative
-        # at this level, ignoring old section snapshots and external targets.
-        for alternate in section._sectPr.iterchildren(_ALTERNATE):
+
+def _current_sections(body: Any) -> Iterator[Any]:
+    # A section ends at the body or a paragraph. Never read historical snapshots.
+    yield from _section_children(body, qn("w:sectPr"))
+    for paragraph in _section_children(body, qn("w:p")):
+        for properties in _section_children(paragraph, qn("w:pPr")):
+            yield from _section_children(properties, qn("w:sectPr"))
+
+
+def _collect_header_footer_warnings(doc: Any, warnings: list[str]) -> None:
+    """Check explicit references for all variants without creating linked parts."""
+    header = qn("w:headerReference")
+    footer = qn("w:footerReference")
+    for section in _current_sections(doc.element.body):
+        if section.find(_ALTERNATE) is not None:
             warnings.append(_BLOCK_WARNINGS[_ALTERNATE])
-            for ref in _alternate_members(alternate):
-                if ref.tag not in (qn("w:headerReference"), qn("w:footerReference")):
-                    continue
-                target = doc.part.related_parts.get(ref.get(qn("r:id")))
-                if isinstance(target, (HeaderPart, FooterPart)) and _has_excluded_content(
-                    target.element
-                ):
-                    side = "header" if isinstance(target, HeaderPart) else "footer"
-                    warnings.append(f"{side}-content-not-checked")
-        variants = (
-            (section.header, "header"),
-            (section.first_page_header, "header"),
-            (section.even_page_header, "header"),
-            (section.footer, "footer"),
-            (section.first_page_footer, "footer"),
-            (section.even_page_footer, "footer"),
-        )
-        for container, label in variants:
-            if container.is_linked_to_previous:
-                continue  # no explicit part of its own in this section
-            part = container._element
-            if _has_excluded_content(part):
-                warnings.append(f"{label}-content-not-checked")
+        for ref in _section_children(section, header, footer):
+            target = doc.part.related_parts.get(ref.get(qn("r:id")))
+            # Only internal parts can be inspected. Never follow an external target.
+            if not isinstance(target, (HeaderPart, FooterPart)) or _has_excluded_content(
+                target.element
+            ):
+                side = "header" if ref.tag == header else "footer"
+                warnings.append(f"{side}-content-not-checked")
 
 
 def read_document(path: Path) -> Document:

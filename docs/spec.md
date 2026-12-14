@@ -342,7 +342,8 @@ revisions limit the containing top-level table. Extraction reads the
 current properties and keeps prior property snapshots outside the checked
 scope. Header and footer variants
 containing only block content controls are also excluded and reported.
-Compatibility branches in current section properties limit coverage.
+Compatibility branches in or around current section properties limit
+coverage. This includes final body sections and paragraph section breaks.
 Check each internally referenced header and footer for excluded content
 without selecting a branch, extracting its text or introducing a body
 gap. Historical section properties are outside that lookup. Only GN
