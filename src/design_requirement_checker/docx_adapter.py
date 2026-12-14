@@ -370,9 +370,12 @@ def _collect_paragraph(
     )
 
 
-def _has_visible_text(element: Any) -> bool:
-    """True when any ``w:t`` under the element carries non-whitespace text."""
-    return any((node.text or "").strip() != "" for node in element.findall(f".//{qn('w:t')}"))
+def _has_excluded_content(element: Any) -> bool:
+    """Skipped parts can contain symbols or other exclusions without a w:t."""
+    return any(
+        node.tag in _INLINE_EXCLUSIONS or (node.text or "").strip()
+        for node in element.iter(qn("w:t"), *_INLINE_EXCLUSIONS)
+    )
 
 
 def _excluded_extent(element: Any, unit: str, warnings: list[str]) -> int:
@@ -467,7 +470,7 @@ def _collect_table(
                 v_merge.get(qn("w:val")) in (None, "continue")
             )
             if is_continuation:
-                if _has_visible_text(tc):
+                if _has_excluded_content(tc):
                     warnings.append("merged-cell-continuation-content-excluded")
                 column_cursor += grid_span
                 continue
@@ -575,7 +578,7 @@ def _collect_header_footer_warnings(doc: Any, warnings: list[str]) -> None:
             if container.is_linked_to_previous:
                 continue  # no explicit part of its own in this section
             part = container._element
-            if _has_visible_text(part) or part.find(f".//{qn('w:sdt')}") is not None:
+            if _has_excluded_content(part):
                 warnings.append(f"{label}-content-not-checked")
 
 

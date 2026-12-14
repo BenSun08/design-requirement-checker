@@ -570,3 +570,19 @@ def test_unequal_alternatives_use_fallback_grid_only(tmp_path, level):
     assert doc.coverage is Coverage.LIMITED
     assert "ambiguous-alternate-grid" in doc.warnings
     assert doc.limited_table_indices == {0}
+
+
+@pytest.mark.parametrize("kind", ["sym", "drawing"])
+@pytest.mark.parametrize(
+    ("location", "warning"),
+    [
+        ("header", "header-content-not-checked"),
+        ("continuation", "merged-cell-continuation-content-excluded"),
+    ],
+)
+def test_nontext_exclusion_in_skipped_content(tmp_path, location, warning, kind):
+    doc = read_document(fixtures.build_nontext_exclusion(tmp_path / "skip.docx", location, kind))
+    assert doc.coverage is Coverage.LIMITED
+    assert warning in doc.warnings
+    assert doc.limited_table_indices == ({0} if location == "continuation" else set())
+    assert [b.text for b in doc.blocks] == (["KEEP"] if location == "continuation" else [])

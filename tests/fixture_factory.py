@@ -823,3 +823,18 @@ def build_block_gap(path: Path, level: str, wrapper: str) -> Path:
     container.append(target)
     doc.save(path)
     return path
+
+
+def build_nontext_exclusion(path: Path, location: str, kind: str) -> Path:
+    """Insert unsupported content without w:t in a part skipped by normal traversal."""
+    doc = Document()
+    if location == "header":
+        paragraph = doc.sections[0].header.paragraphs[0]._p
+    else:
+        table = doc.add_table(rows=2, cols=1)
+        table.cell(0, 0).merge(table.cell(1, 0)).text = "KEEP"
+        paragraph = table.rows[1]._tr.tc_lst[0].find(qn("w:p"))
+    part = '<w:sym w:font="Wingdings" w:char="F0FC"/>' if kind == "sym" else "<w:drawing/>"
+    paragraph.append(_raw(f"<w:r {NSDECL}>{part}</w:r>"))
+    doc.save(path)
+    return path
