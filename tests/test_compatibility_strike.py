@@ -444,6 +444,22 @@ def test_ambiguous_style_declarations_require_review_only_when_effective(tmp_pat
     assert overridden.coverage is Coverage.LIMITED
 
 
+@pytest.mark.parametrize("strike", [None, False, True])
+def test_invalid_marker_limits_coverage_without_changing_agreed_declarations(tmp_path, strike):
+    doc = Docx()
+    doc.add_paragraph("ALARM")
+    default = doc.styles.default(WD_STYLE_TYPE.PARAGRAPH)
+    other = doc.styles.add_style("Other", WD_STYLE_TYPE.PARAGRAPH)
+    other.element.set(qn("w:default"), "invalid")
+    default.font.strike = strike
+    other.font.strike = strike
+    document, result = _verify(doc, tmp_path / "agreed.docx")
+    assert document.coverage is Coverage.LIMITED
+    assert document.warnings == ("ambiguous-style-definition",)
+    assert result.status is (CheckStatus.STRUCK_OUT if strike else CheckStatus.CONFIGURED)
+    assert document.blocks[0].runs[0].effective_strike is (strike is True)
+
+
 def test_whole_document_defaults_with_unrelated_formatting_limit_affected_table(tmp_path):
     doc = Docx()
     doc.add_table(rows=1, cols=1).cell(0, 0).text = "ALARM"

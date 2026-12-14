@@ -286,8 +286,10 @@ the affected top-level table. Unreferenced styles do not limit other tables.
 Use the last enabled default paragraph style in each possible branch.
 The marker accepts `1`, `true` and `on`. A style with no type defaults
 to paragraph. A default without an identifier can supply its own properties
-and base style. Do not invent an identifier. An invalid marker or duplicate
-identifier with conflicting effective definitions requires manual review.
+and base style. Do not invent an identifier. An invalid default marker or
+duplicate identifier encountered during resolution limits coverage. Require
+manual review when the possible strike declarations conflict. Identical
+declarations remain usable, including agreement to inherit the next layer.
 
 Field markers create a boundary and a field warning even without instruction
 text. Consecutive omissions at one offset share one boundary. Direct result
