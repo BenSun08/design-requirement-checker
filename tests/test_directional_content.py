@@ -3,6 +3,7 @@
 import pytest
 from docx import Document as WordDocument
 from docx.oxml import parse_xml
+from docx.oxml.ns import nsdecls
 from fixture_factory import NSDECL
 
 from design_requirement_checker.application import import_document, verify_document
@@ -49,6 +50,10 @@ def _verify(tmp_path, contents, *, in_cell=False, expected=""):
         f"{contents}</w:p>"
     )
     paragraph._p.extend(list(runs))
+    return _check_document(tmp_path, doc, expected)
+
+
+def _check_document(tmp_path, doc, expected=""):
     path = tmp_path / "inline.docx"
     doc.save(path)
     original = path.read_bytes()
@@ -223,3 +228,31 @@ def test_conflict_revision_preserves_independent_contradictory_hits(tmp_path, ta
         ((0, 5), StrikeCoverage.FULL),
         ((12, 17), StrikeCoverage.NONE),
     ]
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_subdocument_reference_stays_external_and_breaks_identity(tmp_path, wrapped):
+    chapter = WordDocument()
+    chapter.add_paragraph("ALARM")
+    target = tmp_path / "chapter.docx"
+    chapter.save(target)
+    original = target.read_bytes()
+    master = WordDocument()
+    # A subdocument anchor refers to another file through an external relationship.
+    relation = master.part.relate_to(
+        target.name,
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/subDocument",
+        is_external=True,
+    )
+    paragraph = master.add_paragraph("AL")
+    anchor = f'<w:subDoc {nsdecls("w", "r")} r:id="{relation}"/>'
+    if wrapped:
+        anchor = f'<w:dir {NSDECL} w:val="ltr">{anchor}</w:dir>'
+    paragraph._p.append(parse_xml(anchor))
+    paragraph.add_run("ARM")
+    doc, result = _check_document(tmp_path, master)
+    assert result.status is CheckStatus.MISSING and not result.evidence
+    assert doc.coverage is Coverage.LIMITED and doc.warnings == ("subdocument-content-excluded",)
+    (block,) = doc.blocks
+    assert (block.text, block.text_gaps) == ("ALARM", (2,))
+    assert target.read_bytes() == original

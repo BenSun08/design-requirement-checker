@@ -97,6 +97,7 @@ _STRUCTURE_WARNINGS: tuple[tuple[str, str], ...] = (
     (qn("w:fldSimple"), "field-code-content-excluded"),
     (qn("w:footnoteReference"), "footnote-or-endnote-content-excluded"),
     (qn("w:endnoteReference"), "footnote-or-endnote-content-excluded"),
+    (qn("w:subDoc"), "subdocument-content-excluded"),
     (qn("w:customXml"), _BLOCK_WARNINGS[qn("w:customXml")]),
     (qn("w:object"), "embedded-object-excluded"),
     (qn("w:smartTag"), "smart-tag-content-excluded"),
