@@ -330,6 +330,58 @@ def test_legacy_groups_restart_at_the_correct_grid_column(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("alternatives", "master_span", "following"),
+    [
+        (_alternate(_cell("ALARM", _SPAN + _IMPLICIT), _cell("", _HCONTINUE) * 2), 3, 3),
+        (
+            _alternate(
+                _cell("ALARM", _IMPLICIT + '<w:cellDel w:id="1" w:author="Test"/>'),
+                _cell("", _HCONTINUE),
+            ),
+            2,
+            2,
+        ),
+        (
+            _alternate(
+                _cell("", _IMPLICIT) * 2 + _cell("ALARM", _SPAN),
+                _cell("", _SPAN + _HCONTINUE) + _cell("ALARM") * 2,
+            ),
+            3,
+            5,
+        ),
+        (
+            _alternate(
+                _alternate(_cell("", _IMPLICIT) * 2, _cell("ALARM", _SPAN + _IMPLICIT)),
+                _cell("", _SPAN + _HCONTINUE),
+            )
+            + _cell("", _IMPLICIT),
+            4,
+            4,
+        ),
+        # Same overall width, conflicting membership in the visible merge.
+        (_alternate(_cell("", _IMPLICIT) * 2, _cell("ALARM", _SPAN)), 1, 3),
+        (_alternate(_cell("", _IMPLICIT) * 2, fallback=_cell("ALARM", _SPAN)), 1, 3),
+        (_alternate(_cell("ALARM", _SPAN), fallback=_cell("", _IMPLICIT) * 2), 3, 3),
+    ],
+    ids=["split", "revised", "trailing", "nested", "conflict", "fallback-end", "fallback-join"],
+)
+def test_alternative_cells_preserve_agreed_leading_merge_width(
+    tmp_path, alternatives, master_span, following
+):
+    nested = f"<w:tbl><w:tblGrid><w:gridCol/></w:tblGrid><w:tr>{_cell('KEEP')}</w:tr></w:tbl>"
+    master = _cell("Master", _HSTART).replace("</w:tc>", nested + "<w:p/></w:tc>")
+    row = master + alternatives + _cell("Next")
+    doc, (alarm, keep) = _check(tmp_path, [row], _ALARM, _KEEP, cols=following + 1)
+    assert doc.limited_table_indices == {0}
+    assert "alternate-content-excluded" in doc.warnings
+    assert "ambiguous-alternate-grid" not in doc.warnings
+    assert alarm.status is CheckStatus.MISSING and not alarm.evidence
+    assert doc.blocks[0].location.cell == TableCellCoordinates(0, 0, 0, master_span)
+    assert keep.evidence[0].location.ancestor_path == (TableCellCoordinates(0, 0, 0, master_span),)
+    assert doc.blocks[-1].location.cell == TableCellCoordinates(0, 0, following)
+
+
+@pytest.mark.parametrize(
     "props",
     [_HCONTINUE, _IMPLICIT, '<w:hMerge w:val="bad"/>', "<w:vMerge/>", '<w:vMerge w:val="bad"/>'],
     ids=["orphan", "implicit", "malformed", "vertical-orphan", "vertical-malformed"],

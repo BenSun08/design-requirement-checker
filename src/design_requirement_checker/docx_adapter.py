@@ -594,6 +594,39 @@ def _grid_properties(unit: Any, warnings: list[str]) -> _GridProperties:
     return result
 
 
+def _common_merge_prefix(
+    options: list[list[_GridProperties]], width: int, warnings: list[str]
+) -> list[_GridProperties]:
+    """Keep agreed continuation columns even when hidden cell boundaries differ."""
+    prefixes: set[int] = set()
+    vertical: set[str | None] = set()
+    for option in options:
+        prefix = 0
+        for grid in option:
+            if grid.horizontal != "continue":
+                break
+            prefix += grid.extent
+            vertical.add(grid.vertical)
+        prefixes.add(prefix)
+
+    if len(prefixes) > 1 or len(vertical) > 1:
+        warnings.append("ambiguous-merged-cell")
+    if len(prefixes) > 1 or not vertical:
+        return [_GridProperties(width)]
+    prefix = prefixes.pop()
+    cells = [
+        _GridProperties(
+            prefix,
+            horizontal="continue",
+            vertical=vertical.pop() if len(vertical) == 1 else None,
+            continuation=True,
+        )
+    ]
+    if prefix < width:
+        cells.append(_GridProperties(width - prefix))
+    return cells
+
+
 def _excluded_units(element: Any, unit: str, warnings: list[str]) -> list[_GridProperties]:
     """Keep same-level geometry, including hidden continuations, but no searchable cells."""
     if element.tag in _BLOCK_WARNINGS:
@@ -613,9 +646,7 @@ def _excluded_units(element: Any, unit: str, warnings: list[str]) -> list[_GridP
         if len(sizes) > 1:
             warnings.append("ambiguous-alternate-grid")
             return fallback
-        # Same overall width but different cell boundaries. Without a fallback,
-        # count the columns once without guessing a merge with a visible sibling.
-        return fallback or [_GridProperties(sizes.pop())]
+        return fallback or _common_merge_prefix(options, sizes.pop(), warnings)
 
     units: list[_GridProperties] = []
     for child in element:
