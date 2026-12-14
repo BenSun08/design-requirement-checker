@@ -94,6 +94,29 @@ def test_directional_omission_breaks_identity(tmp_path, tag, contents, warning):
     assert (block.text, block.text_gaps) == ("ALARM", (2,))
 
 
+@pytest.mark.parametrize("tag", ["delText", "delInstrText"])
+@pytest.mark.parametrize("layout", ["same-run", "linked-cell", "revision"])
+def test_deleted_run_content_cannot_join_evidence_without_a_revision_container(
+    tmp_path, tag, layout
+):
+    # Include malformed producers that omit w:del. No accepted text can be inferred.
+    marker = f"<w:{tag}>X</w:{tag}>"
+    if layout == "same-run":
+        markup = f"<w:r><w:t>AL</w:t>{marker}<w:t>ARM</w:t></w:r>"
+    else:
+        content = f"<w:r>{marker}</w:r>"
+        if layout == "revision":
+            content = f'<w:del w:id="5" w:author="A">{content}</w:del>'
+        markup = _link(_direction("dir", _run("AL") + content + _run("ARM")))
+    document, result = _verify(tmp_path, markup, in_cell=layout == "linked-cell")
+    assert result.status is CheckStatus.MISSING and not result.evidence
+    assert document.coverage is Coverage.LIMITED
+    assert document.warnings == ("tracked-revisions-unsupported",)
+    assert document.limited_table_indices == ({0} if layout == "linked-cell" else set())
+    (block,) = document.blocks
+    assert (block.text, block.text_gaps) == ("ALARM", (2,))
+
+
 @pytest.mark.parametrize("tag", ["dir", "bdo"])
 def test_directional_runs_and_first_level_links_retain_source_order(tmp_path, tag):
     contents = _run("AL") + _direction(tag, _run("X")) + _run("ARM。")

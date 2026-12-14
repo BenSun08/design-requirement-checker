@@ -261,7 +261,8 @@ text, and the checker never fetches external targets. Block equations
 (`m:oMath` and `m:oMathPara`) mark a body gap or limit the containing
 top-level table without consuming row or cell coordinates. Office conflict
 insertions and deletions are excluded as tracked revisions. Neither side
-is accepted.
+is accepted. An isolated deletion marker (`w:delText` or `w:delInstrText`)
+still marks an omission if its enclosing deletion is missing.
 Malformed, protected or unreadable files fail
 explicitly with categorized errors — never a fabricated all-missing report.
 Within a supported paragraph or hyperlink, an inline `mc:AlternateContent`

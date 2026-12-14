@@ -107,6 +107,9 @@ _STRUCTURE_WARNINGS: tuple[tuple[str, str], ...] = (
     (qn("w:contentPart"), _BLOCK_WARNINGS[qn("w:contentPart")]),
     (qn("w:fldChar"), "field-code-content-excluded"),
     (qn("w:instrText"), "field-code-content-excluded"),
+    # Keep the omission boundary even when the enclosing deletion is missing.
+    (qn("w:delText"), "tracked-revisions-unsupported"),
+    (qn("w:delInstrText"), "tracked-revisions-unsupported"),
     (qn("w:fldSimple"), "field-code-content-excluded"),
     (qn("w:footnoteReference"), "footnote-or-endnote-content-excluded"),
     (qn("w:endnoteReference"), "footnote-or-endnote-content-excluded"),
