@@ -585,8 +585,11 @@ identity, the confirmed digest, and the prescribed link relationship.
 Completion requires a verified target linked to the copy and no backup.
 Cleanup accepts a single owned name or the exact completed target link.
 Redirected entries, including Windows reparse points, are refused.
-An independent ordinary save can clear a pre-fix intent only when it is
-unrelated to the witness and cleanup is safe.
+An occupied pair can clear an abandoned intent only with a recorded
+stage identity and safe cleanup. Each occupied file must be valid, have
+a different baseline ID and be a single-link regular file on the recorded
+volume with a usable file ID distinct from the staged file. A changed
+volume or missing file ID cannot establish independence.
 
 Each new intent also persists an `installToken` (32 lowercase hex digits).
 On Windows, publication creates a second hard link at the corresponding
@@ -603,7 +606,9 @@ including after retirement. Cleanup never scans old `.install-*` directories.
 Older records remain readable. A pending operation without residue can
 be retried. An older receipt stays authoritative. With no recorded physical
 identity, preserve any remaining witness and report recovery for manual
-inspection. Keep the intent if an old installation cannot be proved.
+inspection. Keep an older pending intent when its destination is occupied, even
+with a different baseline ID. Without a physical identity, a prior save
+and an edited installation with a missing witness can look identical.
 After preserving the affected files and resolving the conflict outside
 the app, retry cleanup or assignment. Never infer ownership from the digest.
 

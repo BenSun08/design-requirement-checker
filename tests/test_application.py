@@ -2806,3 +2806,73 @@ def test_legacy_install_cannot_become_independent_by_losing_stage(
     assert app.current_market_catalog().legacy_assignment == intent
     assert _pair_snapshot(legacy) == original and _pair_snapshot(italy) == before
     assert _pair_snapshot(uk) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "condition", ["missing-id", "changed-volume", "linked", "old-moved", "old-removed"]
+)
+def test_pending_legacy_needs_positive_evidence_of_independent_save(
+    f11_legacy_root, monkeypatch, condition
+):
+    from dataclasses import replace
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    root, backup, target, uk, raw = f11_legacy_root
+    root.write_bytes(raw)
+    backup.write_bytes(raw.replace(b"keep", b"prior"))
+    original = _pair_snapshot(root)
+    app.initialize_market_catalog()
+    candidate = app.inspect_legacy_baseline()
+    publish = store._publish_legacy_copy
+
+    def interrupt(*args):
+        if condition != "linked":
+            publish(*args)
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_publish_legacy_copy", interrupt)
+        with pytest.raises(_SimulatedInterruption):
+            app.assign_legacy_baseline(candidate, "IT")
+    catalog = app.current_market_catalog()
+    intent = catalog.legacy_assignment
+    stage = target.with_name(".legacy-copy")
+    if condition.startswith("old-"):
+        intent = replace(intent, stage_identity=None, install_token=None)
+        store.commit_market_catalog(root, catalog, replace(catalog, legacy_assignment=intent))
+    if condition == "linked":
+        store.save_baseline(target, (), "other")
+        target.with_name("external").hardlink_to(target)
+    else:
+        if condition == "old-moved":
+            stage.rename(stage.with_name("moved"))
+        else:
+            stage.unlink()
+        target.write_bytes(b'{"schemaVersion":1,"baselineId":"edited","items":[]}')
+    before = _pair_snapshot(target)
+    lstat = Path.lstat
+
+    def uncertain(path):
+        entry = lstat(path)
+        if path == target and condition in ("missing-id", "changed-volume"):
+            return SimpleNamespace(
+                st_dev=entry.st_dev + int(condition == "changed-volume"),
+                st_ino=0 if condition == "missing-id" else entry.st_ino,
+                st_mode=entry.st_mode,
+                st_nlink=entry.st_nlink,
+            )
+        return entry
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", uncertain)
+        assert app.recover_legacy_assignment().status.value == "conflict"
+        assert app.assign_legacy_baseline(candidate, "UK").status.value == "conflict"
+    assert app.current_market_catalog().legacy_assignment == intent
+    assert _pair_snapshot(target) == before and _pair_snapshot(root) == original
+    assert _pair_snapshot(uk) == (None, None)
+    if condition == "linked":
+        assert stage.read_bytes() == raw and target.samefile(target.with_name("external"))

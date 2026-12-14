@@ -1347,17 +1347,22 @@ def _independent_baseline_pair(target: Path, intent: LegacyAssignmentResult) -> 
     """Recognize an ordinary save from before abandoned-intent handling."""
     candidate = intent.candidate
     assert candidate is not None
-    stage = _staged_legacy_path(target)
-    if _redirected(stage):
+    if intent.stage_identity is None or _redirected(_staged_legacy_path(target)):
+        # Older records cannot distinguish an independent save from an edited
+        # installation whose witness has disappeared.
         return False
+    volume, file_id, _ = intent.stage_identity
     for path in (target, _backup_path(target)):
         if not _occupied(path):
             continue
-        # Moving the witness does not turn an edited installation into a new file.
         entry = path.lstat()
-        if intent.stage_identity and (entry.st_dev, entry.st_ino) == intent.stage_identity[:2]:
-            return False
-        if stage.is_file() and path.samefile(stage):
+        if (
+            not stat.S_ISREG(entry.st_mode)
+            or entry.st_nlink != 1
+            or entry.st_dev != volume
+            or entry.st_ino <= 0
+            or entry.st_ino == file_id
+        ):
             return False
         loaded = _try_load_file(path)
         if loaded is None or loaded[0] == candidate.baseline_id:
