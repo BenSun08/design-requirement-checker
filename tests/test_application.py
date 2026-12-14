@@ -2951,7 +2951,17 @@ def test_pending_legacy_needs_positive_evidence_of_independent_save(
 @pytest.mark.parametrize("location", ["body", "hyperlink", "cell"])
 @pytest.mark.parametrize(
     ("kind", "warning"),
-    [("customXml", "custom-xml-content-excluded"), ("object", "embedded-object-excluded")],
+    [
+        ("customXml", "custom-xml-content-excluded"),
+        ("object", "embedded-object-excluded"),
+        ("sym", "symbol-excluded"),
+        ("same-run", "symbol-excluded"),
+        ("drawing", "drawing-content-excluded"),
+        ("pict", "drawing-content-excluded"),
+        ("math", "math-content-excluded"),
+        ("markers", "field-code-content-excluded"),
+        ("field", "field-code-content-excluded"),
+    ],
 )
 def test_inline_omission_prevents_false_identity(tmp_path, location, kind, warning):
     path = fixtures.build_inline_omission(tmp_path / "gap.docx", kind, location, "AL", "ARM")
@@ -2975,7 +2985,9 @@ def test_inline_omission_prevents_false_identity(tmp_path, location, kind, warni
     assert path.read_bytes() == original
 
 
-@pytest.mark.parametrize("kind", ["customXml", "object"])
+@pytest.mark.parametrize(
+    "kind", ["customXml", "object", "sym", "same-run", "math", "markers", "drawing", "pict"]
+)
 def test_inline_omission_splits_description_but_keeps_both_intact_hits(tmp_path, kind):
     path = fixtures.build_inline_omission(
         tmp_path / "requirements.docx", kind, "body", "开启高压输出。开启", "高压输出。开启高压输出"

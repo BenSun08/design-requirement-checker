@@ -68,6 +68,12 @@ _STRUCTURE_WARNINGS: tuple[tuple[str, str], ...] = (
         "{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent",
         "alternate-content-excluded",
     ),
+    (qn("w:sym"), "symbol-excluded"),
+    (qn("w:drawing"), "drawing-content-excluded"),
+    (qn("w:pict"), "drawing-content-excluded"),
+    (qn("m:oMath"), "math-content-excluded"),
+    (qn("m:oMathPara"), "math-content-excluded"),
+    (qn("w:fldChar"), "field-code-content-excluded"),
     (qn("w:instrText"), "field-code-content-excluded"),
     (qn("w:fldSimple"), "field-code-content-excluded"),
     (qn("w:footnoteReference"), "footnote-or-endnote-content-excluded"),
@@ -80,12 +86,6 @@ _INLINE_EXCLUSIONS = {
     *_REVISION_TAGS,
     qn("w:sdt"),
     *(tag for tag, _ in _STRUCTURE_WARNINGS),
-}
-_INLINE_RUN_EXCLUSIONS = {
-    *(tag for tag, _ in _STRUCTURE_WARNINGS),
-    qn("w:fldChar"),
-    qn("w:drawing"),
-    qn("w:pict"),
 }
 _REVISION_PROPERTIES = {qn("w:trPrChange"), qn("w:tcPrChange"), qn("w:cellMerge")}
 _CELL_REVISION_TAGS = {qn("w:cellDel"), qn("w:cellIns"), qn("w:cellMerge")}
@@ -251,12 +251,12 @@ def _iter_paragraph_content(element: Any, paragraph: Paragraph) -> Iterator[Run 
             # A run can itself contain a field boundary or excluded drawing.
             # Split it into visible pieces without changing formatting or text order.
             run = Run(child, paragraph)
-            if not any(part.tag in _INLINE_RUN_EXCLUSIONS for part in child):
+            if not any(part.tag in _INLINE_EXCLUSIONS for part in child):
                 yield run
                 continue
             visible_parts: list[Any] = []
             for part in child:
-                if part.tag in _INLINE_RUN_EXCLUSIONS:
+                if part.tag in _INLINE_EXCLUSIONS:
                     if visible_parts:
                         yield _run_fragment(run, visible_parts)
                         visible_parts = []

@@ -672,7 +672,7 @@ def build_review_segments(path: Path, segments: tuple[tuple[str, bool], ...]) ->
 
 def build_inline_omission(
     path: Path,
-    kind: Literal["customXml", "object"],
+    kind: str,
     location: Literal["body", "hyperlink", "cell"],
     before: str,
     after: str,
@@ -689,8 +689,26 @@ def build_inline_omission(
         link = _raw(f'<w:hyperlink {NSDECL} w:anchor="target"/>')
         parent.append(link)
         parent = link
-    parent.append(paragraph.add_run(before)._r)
-    if kind == "customXml":
+    first = paragraph.add_run(before)
+    parent.append(first._r)
+    symbol = '<w:sym w:font="Wingdings" w:char="F0FC"/>'
+    if kind == "same-run":
+        first._r.append(_raw(f'<w:sym {NSDECL} w:font="Wingdings" w:char="F0FC"/>'))
+        first.add_text(after)
+        doc.save(path)
+        return path
+    if kind == "math":
+        parent.append(
+            _raw(
+                '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>X</m:t></m:r></m:oMath>'
+            )
+        )
+    elif kind in ("markers", "field"):
+        for marker in ("begin", "separate", "end"):
+            parent.append(_raw(f'<w:r {NSDECL}><w:fldChar w:fldCharType="{marker}"/></w:r>'))
+            if marker == "begin" and kind == "field":
+                parent.append(_raw(f"<w:r {NSDECL}><w:instrText>PAGE</w:instrText></w:r>"))
+    elif kind == "customXml":
         parent.append(
             _raw(
                 f'<w:customXml {NSDECL} w:element="hidden">'
@@ -698,7 +716,8 @@ def build_inline_omission(
             )
         )
     else:
-        parent.append(_raw(f"<w:r {NSDECL}><w:object/></w:r>"))
+        part = symbol if kind == "sym" else f"<w:{kind}/>"
+        parent.append(_raw(f"<w:r {NSDECL}>{part}</w:r>"))
     parent.append(paragraph.add_run(after)._r)
     doc.save(path)
     return path

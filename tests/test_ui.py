@@ -4781,3 +4781,17 @@ def test_save_cannot_confirm_market_scope(f12_window, qapp, monkeypatch, obstacl
             _answer_market_delete(QMessageBox.StandardButton.Yes, [])
         _market_action(window, "重新加载基准").click()
         assert window._run_button.isEnabled() and not window.results
+
+
+@pytest.mark.parametrize("kind", ["sym", "markers", "drawing"])
+def test_omission_preview_and_coverage(qapp, tmp_path, kind):
+    document = import_document(
+        fixtures.build_inline_omission(tmp_path / "gap.docx", kind, "body", "AL", "ARM")
+    )
+    window = MainWindow()
+    try:
+        window.show_import_outcome(document)
+        assert "受限" in window._summary_label.text()
+        assert "AL〔有内容未检查〕ARM" in window._detail_view.toPlainText()
+    finally:
+        window.close()
