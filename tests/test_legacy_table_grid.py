@@ -222,3 +222,165 @@ def test_conflicting_alternatives_replace_whole_excluded_cells(tmp_path, wrapped
     assert "ambiguous-alternate-grid" in doc.warnings
     assert alarm.status is CheckStatus.MISSING and not alarm.evidence
     assert keep.evidence[0].location.cell == TableCellCoordinates(0, 0, 0)
+
+
+_HSTART = '<w:hMerge w:val="restart"/>'
+_HCONTINUE = '<w:hMerge w:val="continue"/>'
+_IMPLICIT = "<w:hMerge/>"
+
+
+@pytest.mark.parametrize(
+    ("start", "following", "span", "limited"),
+    [
+        (_HSTART, _cell("ALARM", _HCONTINUE), 2, True),
+        (_HSTART, _cell("", _IMPLICIT), 2, False),
+        (_HSTART, _cell("", _IMPLICIT) + _cell("ALARM", _HCONTINUE), 3, True),
+        (_SPAN + _HSTART, _cell("", _SPAN + _IMPLICIT), 4, False),
+        (
+            _HSTART,
+            _cell("", _IMPLICIT).replace(
+                "<w:t></w:t>", '<w:sym w:font="Wingdings" w:char="F0FC"/>'
+            ),
+            2,
+            True,
+        ),
+        (
+            _alternate(_HSTART, fallback=_HSTART),
+            _cell("ALARM", _alternate(_IMPLICIT, fallback=_HCONTINUE)),
+            2,
+            True,
+        ),
+        (
+            _HSTART,
+            f'<w:customXml w:element="x">{_cell("ALARM", _SPAN + _IMPLICIT)}</w:customXml>',
+            3,
+            True,
+        ),
+        (
+            _HSTART,
+            _alternate(_cell("ALARM", _IMPLICIT), fallback=_cell("ALARM", _SPAN + _IMPLICIT)),
+            3,
+            True,
+        ),
+    ],
+    ids=["text", "empty", "multiple", "grid-span", "symbol", "compatibility", "custom", "fallback"],
+)
+def test_legacy_horizontal_merge_keeps_one_master(tmp_path, start, following, span, limited):
+    row = _cell("Master", start) + following + _cell("KEEP")
+    doc, (alarm, keep) = _check(tmp_path, [row], _ALARM, _KEEP, cols=span + 1)
+    assert alarm.status is CheckStatus.MISSING and not alarm.evidence
+    assert [b.text for b in doc.blocks] == ["Master", "KEEP"]
+    assert doc.blocks[0].location.cell == TableCellCoordinates(0, 0, 0, span)
+    assert keep.evidence[0].location.cell == TableCellCoordinates(0, 0, span)
+    assert doc.coverage is (Coverage.LIMITED if limited else Coverage.COMPLETE)
+    assert doc.limited_table_indices == ({0} if limited else set())
+
+
+def test_legacy_groups_restart_at_the_correct_grid_column(tmp_path):
+    group = _cell("KEEP", _HSTART) + _cell("", _IMPLICIT)
+    row = f"<w:trPr>{_BEFORE}</w:trPr>" + group + group + _cell("ALARM")
+    doc, (keep, alarm) = _check(tmp_path, [row], _KEEP, _ALARM, cols=7)
+    assert doc.coverage is Coverage.COMPLETE
+    assert [e.location.cell for e in keep.evidence] == [
+        TableCellCoordinates(0, 0, 2, 2),
+        TableCellCoordinates(0, 0, 4, 2),
+    ]
+    assert alarm.evidence[0].location.cell == TableCellCoordinates(0, 0, 6)
+
+
+@pytest.mark.parametrize(
+    "props",
+    [_HCONTINUE, _IMPLICIT, '<w:hMerge w:val="bad"/>', "<w:vMerge/>", '<w:vMerge w:val="bad"/>'],
+    ids=["orphan", "implicit", "malformed", "vertical-orphan", "vertical-malformed"],
+)
+def test_orphan_or_invalid_merge_cannot_authorize_independent_evidence(tmp_path, props):
+    row = _cell("ordinary") + _cell("ALARM", props) + _cell("KEEP")
+    doc, (alarm, keep) = _check(tmp_path, [row], _ALARM, _KEEP, cols=3)
+    assert alarm.status is CheckStatus.MISSING and not alarm.evidence
+    assert keep.evidence[0].location.cell == TableCellCoordinates(0, 0, 2)
+    assert "ambiguous-merged-cell" in doc.warnings
+    assert doc.limited_table_indices == {0}
+
+
+@pytest.mark.parametrize(
+    ("fallback", "master_span"),
+    [(_HSTART, 1), (_IMPLICIT, 2), ("", 1)],
+    ids=["restart", "continue", "empty"],
+)
+def test_possible_horizontal_continuation_is_not_an_independent_hit(
+    tmp_path, fallback, master_span
+):
+    prop = _alternate(_IMPLICIT, _HSTART, fallback=fallback)
+    row = _cell("Master", _HSTART) + _cell("ALARM", prop) + _cell("KEEP")
+    doc, (alarm, keep) = _check(tmp_path, [row], _ALARM, _KEEP, cols=3)
+    assert doc.limited_table_indices == {0}
+    assert alarm.status is CheckStatus.MISSING and not alarm.evidence
+    assert doc.blocks[0].location.cell == TableCellCoordinates(0, 0, 0, master_span)
+    assert keep.evidence[0].location.cell == TableCellCoordinates(0, 0, 2)
+
+
+def test_legacy_merge_on_gn_header_withholds_association(tmp_path):
+    header = _cell("ID") + _cell("功能描述", _HSTART) + _cell("", _IMPLICIT)
+    data = _cell("1") + _cell("Delay2s") + _cell("Remarks")
+    doc, (result,) = _check(tmp_path, [header, data], _GN, cols=3, heading=True)
+    _assert_unlinked(result)
+    assert result.evidence[1].block_id == "t0r1c1:table-cell:p0"
+    assert doc.blocks[2].location.cell == TableCellCoordinates(0, 0, 1, 2)
+    assert doc.coverage is Coverage.COMPLETE
+
+
+def test_orphan_empty_continuation_also_blocks_gn_association(tmp_path):
+    header = _cell("ID") + _cell("功能描述") + _cell("备注")
+    data = _cell("", _IMPLICIT) + _cell("Delay2s") + _cell("Remarks")
+    doc, (result,) = _check(tmp_path, [header, data], _GN, cols=3, heading=True)
+    _assert_unlinked(result)
+    assert doc.limited_table_indices == {0}
+
+
+def test_nested_tables_in_legacy_master_and_continuation(tmp_path):
+    inner = _cell("KEEP", _HSTART) + _cell("", _IMPLICIT)
+    nested = f"<w:tbl><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid><w:tr>{inner}</w:tr></w:tbl>"
+    master = _cell("", _HSTART).replace("<w:p>", nested + "<w:p>")
+    hidden = _cell("", _IMPLICIT).replace("<w:p>", nested.replace("KEEP", "ALARM") + "<w:p>")
+    doc, (alarm, keep) = _check(tmp_path, [_cell("") + master + hidden], _ALARM, _KEEP, cols=3)
+    assert doc.limited_table_indices == {0}
+    assert "merged-cell-continuation-content-excluded" in doc.warnings
+    assert alarm.status is CheckStatus.MISSING and not alarm.evidence
+    (hit,) = keep.evidence
+    assert hit.location.ancestor_path == (TableCellCoordinates(0, 0, 1, 2),)
+    assert hit.location.cell == TableCellCoordinates(0, 0, 0, 2)
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_combined_horizontal_vertical_rectangle(tmp_path, legacy):
+    if legacy:
+        master = _cell("ALARM", _HSTART + _VSTART) + _cell("", _IMPLICIT + _VSTART)
+        below = _cell("", _HSTART + "<w:vMerge/>") + _cell("", _IMPLICIT + "<w:vMerge/>")
+    else:
+        master = _cell("ALARM", _SPAN + _VSTART)
+        below = _cell("", _SPAN + "<w:vMerge/>")
+    rows = [master + _cell("top"), below + _cell("KEEP")]
+    doc, (alarm, keep) = _check(tmp_path, rows, _ALARM, _KEEP, cols=3)
+    assert doc.coverage is Coverage.COMPLETE
+    assert [b.text for b in doc.blocks] == ["ALARM", "top", "KEEP"]
+    assert alarm.evidence[0].location.cell == TableCellCoordinates(0, 0, 0, 2)
+    assert keep.evidence[0].location.cell == TableCellCoordinates(0, 1, 2)
+
+
+def test_mismatched_vertical_span_blocks_gn_association(tmp_path):
+    header = _cell("ID", _SPAN + _VSTART) + _cell("功能描述")
+    data = _cell("", "<w:vMerge/>") + _cell("Note") + _cell("Delay2s")
+    doc, (result,) = _check(tmp_path, [header, data], _GN, cols=3, heading=True)
+    _assert_unlinked(result)
+    assert doc.limited_table_indices == {0}
+
+
+def test_legacy_merge_outside_description_leaves_valid_association(tmp_path):
+    header = _cell("ID", _HSTART) + _cell("", _IMPLICIT) + _cell("功能描述")
+    data = _cell("1", _SPAN) + _cell("Delay2s")
+    doc, (result,) = _check(tmp_path, [header, data], _GN, cols=3, heading=True)
+    assert doc.coverage is Coverage.COMPLETE
+    assert result.status is CheckStatus.CONFIGURED
+    assert result.comparison_state is ComparisonState.SAME
+    (description,) = [e for e in result.evidence if e.match_type is MatchType.TABLE_DESCRIPTION]
+    assert description.block_id == "t0r1c2:table-cell:p0"
