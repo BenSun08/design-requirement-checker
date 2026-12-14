@@ -282,6 +282,10 @@ An incomplete or conflicting declaration at the effective layer leaves
 strike unknown and requires review. The existing double-strike rule still
 applies. Encountered compatibility markup limits coverage, including in
 the affected top-level table. Unreferenced styles do not limit other tables.
+Tracked property revisions and compatibility choices in a consulted
+style, base style or document default limit coverage wherever that source
+is used. This includes paragraph metadata. Only the current declarations
+supply formatting.
 
 Use the last enabled default paragraph style in each possible branch.
 The marker accepts `1`, `true` and `on`. A style with no type defaults

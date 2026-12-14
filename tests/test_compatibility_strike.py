@@ -236,6 +236,89 @@ def test_used_style_alternatives_limit_only_affected_table(tmp_path):
     assert result.comparison_state is ComparisonState.NOT_COMPARED
 
 
+@pytest.mark.parametrize(
+    "layer,change",
+    [
+        (layer, change)
+        for layer in ("character", "paragraph", "parent", "default", "doc", "unused")
+        for change in ("strike", "prior-only", "paragraph", "numbering", "inserted", "alternate")
+        if layer != "character" or change in ("strike", "prior-only")
+    ],
+)
+def test_consulted_style_metadata_limits_only_tables_using_it(tmp_path, layer, change):
+    doc = Docx()
+    doc.add_table(1, 1).cell(0, 0).text = "KEEP"
+    doc.add_paragraph("GN36：ALARM")
+    table = doc.add_table(2, 1)
+    table.cell(0, 0).text = "功能描述"
+    paragraph = table.cell(1, 0).paragraphs[0]
+    run = paragraph.add_run("Delay2s")
+    styles = doc.styles
+    run_change = change in ("strike", "prior-only")
+    if layer == "doc":
+        defaults = styles.element.find(qn("w:docDefaults"))
+        owner = defaults.find(qn("w:rPrDefault" if run_change else "w:pPrDefault"))
+    else:
+        if layer == "default":
+            style = styles.default(WD_STYLE_TYPE.PARAGRAPH)
+        elif layer == "character":
+            style = styles.add_style("Checked", WD_STYLE_TYPE.CHARACTER)
+            run.style = style
+        else:
+            style = styles.add_style("Checked", WD_STYLE_TYPE.PARAGRAPH)
+            if layer == "parent":
+                derived = styles.add_style("Derived", WD_STYLE_TYPE.PARAGRAPH)
+                derived.base_style = style
+                paragraph.style = derived
+            elif layer != "unused":
+                paragraph.style = style
+        owner = style.element
+    tag = qn("w:rPr" if run_change else "w:pPr")
+    properties = owner.find(tag)
+    if properties is None:
+        properties = parse_xml(f"<w:{'rPr' if run_change else 'pPr'} {fixtures.NSDECL}/>")
+        owner.append(properties)
+    if change == "strike":
+        properties.append(parse_xml(f'<w:strike {fixtures.NSDECL} w:val="0"/>'))
+    if run_change:
+        history = (
+            f'<w:rPrChange {fixtures.NSDECL} w:id="1" w:author="A">'
+            "<w:rPr><w:strike/></w:rPr></w:rPrChange>"
+        )
+    elif change == "paragraph":
+        history = f'<w:pPrChange {fixtures.NSDECL} w:id="2" w:author="A"><w:pPr/></w:pPrChange>'
+    elif change == "alternate":
+        history = _alternate("<w:keepNext/>", '<w:keepNext w:val="off"/>')
+    else:
+        revision = (
+            '<w:ins w:id="3" w:author="A"/>'
+            if change == "inserted"
+            else '<w:numberingChange w:id="3" w:author="A" w:original="%1:1:0:."/>'
+        )
+        history = f'<w:numPr {fixtures.NSDECL}><w:numId w:val="1"/>{revision}</w:numPr>'
+    properties.insert(
+        len(properties) if run_change or change == "paragraph" else 0, parse_xml(history)
+    )
+    document, result = _verify(doc, tmp_path / "style-revision.docx", expected="Delay2s")
+    assert document.blocks[-1].runs[0].effective_strike is False
+    assert not document.body_gaps and not any(b.text_gaps for b in document.blocks)
+    if layer == "unused":
+        assert document.coverage is Coverage.COMPLETE
+        assert not document.limited_table_indices
+        assert result.comparison_state is ComparisonState.SAME
+    else:
+        expected = (
+            "alternate-content-excluded"
+            if change == "alternate"
+            else "tracked-revisions-unsupported"
+        )
+        assert document.warnings == (expected,)
+        assert document.limited_table_indices == ({0, 1} if layer in ("default", "doc") else {1})
+        assert result.resolution is Resolution.UNRESOLVED and result.status is None
+        assert result.review_reasons == ("uncertain-function-table",)
+        assert result.comparison_state is ComparisonState.NOT_COMPARED
+
+
 @pytest.mark.parametrize("layer", ["default", "character", "paragraph", "doc-defaults"])
 @pytest.mark.parametrize("conflict", [False, True])
 def test_whole_style_alternatives_cannot_hide_inherited_strike(tmp_path, layer, conflict):

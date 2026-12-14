@@ -282,6 +282,16 @@ class _StyleResolver:
         an explicit setting only when every branch declares the same value.
         Absence throughout still permits the next layer of inheritance.
         """
+        # Only the consulted style or defaults affect coverage. Include
+        # paragraph metadata outside the run property path, but never use
+        # historical declarations to resolve current formatting.
+        if parent.tag in (qn("w:style"), qn("w:docDefaults")):
+            if next(parent.iter(*_REVISION_PROPERTIES, *_REVISION_TAGS), None) is not None:
+                self.warnings.append("tracked-revisions-unsupported")
+            for alternate in parent.iter(_ALTERNATE):
+                if not any(a.tag in _REVISION_PROPERTIES for a in alternate.iterancestors()):
+                    self.warnings.append(_BLOCK_WARNINGS[_ALTERNATE])
+                    break
         value = None
         for child in parent.iterchildren(path[0], _ALTERNATE):
             if child.tag == _ALTERNATE:
