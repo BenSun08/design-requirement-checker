@@ -682,8 +682,8 @@ def _row_cells(row: Any, warnings: list[str]) -> Iterator[tuple[Any, _GridProper
 
 def _row_masters(
     row: Any, column: int, vertical: set[tuple[int, int]], warnings: list[str]
-) -> Iterator[tuple[Any, int, int]]:
-    """Finish horizontal spans before emitting immutable cell and ancestor locations."""
+) -> tuple[int, list[tuple[Any, int, int]]]:
+    """Return full width, including skipped cells, and completed master spans."""
     cells: list[tuple[Any, int, _GridProperties]] = []
     master: _GridProperties | None = None
     for tc, grid in _row_cells(row, warnings):
@@ -700,6 +700,7 @@ def _row_masters(
         column += grid.extent
 
     current: set[tuple[int, int]] = set()
+    masters: list[tuple[Any, int, int]] = []
     for tc, start, grid in cells:
         if grid.vertical:
             position = (start, grid.extent)
@@ -707,9 +708,10 @@ def _row_masters(
                 warnings.append("ambiguous-merged-cell")
             current.add(position)
         if tc is not None and not grid.revised and not grid.continuation:
-            yield tc, start, grid.extent
+            masters.append((tc, start, grid.extent))
     vertical.clear()
     vertical.update(current)
+    return column, masters
 
 
 def _collect_table(
@@ -740,23 +742,42 @@ def _collect_table(
     # Property markup limits the containing table without introducing a text gap.
     if not ancestor_path and next(table._tbl.iter(_ALTERNATE), None) is not None:
         warnings.append("alternate-content-excluded")
+    # A direct gridBefore larger than the known grid is ignored.
+    # Grid spans may expand it. Do not clamp fallback or inferred coordinates.
+    grids = table._tbl.findall(qn("w:tblGrid"))
+    grid_bound: int | None = None
+    if len(grids) > 1:
+        warnings.append("invalid-table-grid")
+    elif grids and grids[0].find(_ALTERNATE) is None:
+        grid_bound = len(grids[0].findall(qn("w:gridCol"))) or None
     row_index = 0
     vertical: set[tuple[int, int]] = set()
     for tbl_child in table._tbl:
         if tbl_child.tag in _BLOCK_WARNINGS:
             skipped = _excluded_units(tbl_child, qn("w:tr"), warnings)
             if skipped:
+                grid_bound = None
                 vertical.clear()
                 row_index += len(skipped)
             continue
         if tbl_child.tag != qn("w:tr"):
             continue
+        warning_count = len(warnings)
         row = _grid_properties(tbl_child, warnings)
+        if len(warnings) != warning_count:
+            grid_bound = None
+        if grid_bound is not None and row.extent > grid_bound:
+            warnings.append("invalid-table-grid")
+            row.extent = 0
         if row.revised:
             vertical.clear()
             row_index += 1
             continue
-        for tc, column_cursor, grid_span in _row_masters(tbl_child, row.extent, vertical, warnings):
+        width, masters = _row_masters(tbl_child, row.extent, vertical, warnings)
+        # A short fallback may conceal a wider branch in an earlier row.
+        if grid_bound is not None and (width > grid_bound or len(warnings) != warning_count):
+            grid_bound = None
+        for tc, column_cursor, grid_span in masters:
             cell = TableCellCoordinates(
                 table_index=table_index,
                 row_index=row_index,

@@ -539,3 +539,80 @@ def test_grid_width_uses_xml_decimal_syntax(tmp_path, row, value, valid):
         assert "invalid-table-grid" in doc.warnings
         assert doc.limited_table_indices == {0}
         assert result.evidence[1].block_id == f"t0r1c{0 if row else 1}:table-cell:p0"
+
+
+def test_excessive_grid_before_is_ignored_and_limits_the_table(tmp_path):
+    header = _cell("ID", _SPAN) + _cell("功能描述") + _cell("备注")
+    data = '<w:trPr><w:gridBefore w:val="9"/></w:trPr>' + _cell("Delay2s") + _cell("Remarks")
+    doc, (result,) = _check(tmp_path, [header, data], _GN, heading=True)
+    _assert_unlinked(result)
+    assert doc.limited_table_indices == {0}
+    assert "invalid-table-grid" in doc.warnings
+    assert result.evidence[1].block_id == "t0r1c0:table-cell:p0"
+    assert doc.blocks[-1].location.cell == TableCellCoordinates(0, 1, 1)
+
+
+def test_duplicate_grids_cannot_establish_an_offset_bound(tmp_path):
+    source = WordDocument()
+    table = source.add_table(rows=0, cols=1)
+    table._tbl.append(_node("<w:tblGrid>" + "<w:gridCol/>" * 3 + "</w:tblGrid>"))
+    table._tbl.append(_node(f"<w:tr><w:trPr>{_BEFORE}</w:trPr>{_cell('KEEP')}</w:tr>"))
+    doc, (keep,) = _check_document(tmp_path, source, _KEEP)
+    assert keep.evidence[0].location.cell == TableCellCoordinates(0, 0, 2)
+    assert "invalid-table-grid" in doc.warnings
+    assert doc.limited_table_indices == {0}
+
+
+def test_grid_span_can_expand_a_declared_grid_before_a_later_offset(tmp_path):
+    header = _cell("ID", '<w:gridSpan w:val="5"/>') + _cell("功能描述") + _cell("备注")
+    data = '<w:trPr><w:gridBefore w:val="5"/></w:trPr>' + _cell("Delay2s") + _cell("Remarks")
+    doc, (result,) = _check(tmp_path, [header, data], _GN, heading=True)
+    assert doc.coverage is Coverage.COMPLETE
+    assert result.comparison_state is ComparisonState.SAME
+    assert doc.blocks[-2].location.cell == TableCellCoordinates(0, 1, 5)
+
+
+def test_skipped_cell_may_expand_grid_before_a_later_offset(tmp_path):
+    previous = _cell("ALARM", '<w:gridSpan w:val="6"/><w:cellDel w:id="1" w:author="Test"/>')
+    offset = '<w:trPr><w:gridBefore w:val="5"/></w:trPr>'
+    doc, (alarm, keep) = _check(tmp_path, [previous, offset + _cell("KEEP")], _ALARM, _KEEP)
+    assert alarm.status is CheckStatus.MISSING
+    assert keep.evidence[0].location.cell == TableCellCoordinates(0, 1, 5)
+    assert "invalid-table-grid" not in doc.warnings
+    assert doc.limited_table_indices == {0}
+
+
+def test_short_fallback_does_not_establish_a_bound_for_later_rows(tmp_path):
+    previous = _cell("ID", _alternate('<w:gridSpan w:val="6"/>', fallback=_SPAN))
+    offset = '<w:trPr><w:gridBefore w:val="5"/></w:trPr>'
+    doc, (keep,) = _check(tmp_path, [previous, offset + _cell("KEEP")], _KEEP)
+    assert doc.blocks[0].location.cell == TableCellCoordinates(0, 0, 0, 2)
+    assert keep.evidence[0].location.cell == TableCellCoordinates(0, 1, 5)
+    assert "invalid-table-grid" not in doc.warnings
+    assert "ambiguous-alternate-grid" in doc.warnings
+
+
+@pytest.mark.parametrize("case", ["equal", "absent", "empty", "alternate-grid", "fallback"])
+def test_grid_before_needs_a_known_smaller_bound(tmp_path, case):
+    source = WordDocument()
+    table = source.add_table(rows=0, cols=2)
+    grid = table._tbl.tblGrid
+    width = 2 if case == "equal" else 3
+    leading = f'<w:gridBefore w:val="{width}"/>'
+    if case == "absent":
+        table._tbl.remove(grid)
+    elif case == "empty":
+        grid.clear()
+    elif case == "alternate-grid":
+        grid.append(_node(_alternate("<w:gridCol/>" * 2, fallback="<w:gridCol/>")))
+    elif case == "fallback":
+        leading = _alternate(_BEFORE, fallback=leading)
+    row = f"<w:tr><w:trPr>{leading}</w:trPr>{_cell('KEEP')}</w:tr>"
+    table._tbl.append(_node(row))
+    doc, (result,) = _check_document(tmp_path, source, _KEEP)
+    assert result.evidence[0].location.cell == TableCellCoordinates(0, 0, width)
+    assert "invalid-table-grid" not in doc.warnings
+    if case in ("alternate-grid", "fallback"):
+        assert doc.limited_table_indices == {0}
+    else:
+        assert doc.coverage is Coverage.COMPLETE
