@@ -2763,3 +2763,46 @@ def test_market_save_single_primary_failure_never_adopts_backup_id(
     assert calls >= fail_at
     assert _pair_snapshot(path) == before
     assert app.save_market_baseline("UK", (), expected=saved) == "current"
+
+
+@pytest.mark.parametrize("moved", [False, True])
+@pytest.mark.parametrize("role", ["primary", "backup"])
+def test_legacy_install_cannot_become_independent_by_losing_stage(
+    f11_legacy_root, monkeypatch, moved, role
+):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    legacy, backup, italy, uk, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    backup.write_bytes(raw.replace(b"keep", b"old"))
+    original = _pair_snapshot(legacy)
+    app.initialize_market_catalog()
+    candidate = app.inspect_legacy_baseline()
+    publish = store._publish_legacy_copy
+
+    def stop(*args):
+        publish(*args)
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_publish_legacy_copy", stop)
+        with pytest.raises(_SimulatedInterruption):
+            app.assign_legacy_baseline(candidate, "IT")
+    intent = app.current_market_catalog().legacy_assignment
+    stage = italy.with_name(".legacy-copy")
+    assert stage.samefile(italy)
+    if moved:
+        stage.rename(stage.with_name("moved"))
+    else:
+        stage.unlink()
+    member = italy if role == "primary" else italy.rename(italy.with_suffix(".json.bak"))
+    member.write_bytes(b'{"schemaVersion":1,"baselineId":"edited","items":[]}')
+    before = _pair_snapshot(italy)
+    assert app.recover_legacy_assignment().status.value == "conflict"
+    assert app.assign_legacy_baseline(candidate, "UK").status.value == "conflict"
+    with pytest.raises(ValueError, match="Occupied destination"):
+        app.save_market_baseline("IT", ())
+    assert app.current_market_catalog().legacy_assignment == intent
+    assert _pair_snapshot(legacy) == original and _pair_snapshot(italy) == before
+    assert _pair_snapshot(uk) == (None, None)

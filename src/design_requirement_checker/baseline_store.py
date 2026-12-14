@@ -1343,14 +1343,20 @@ def _cleanup_legacy_stage(legacy_path: Path, assignment: LegacyAssignmentResult)
     return None
 
 
-def _independent_baseline_pair(target: Path, candidate: LegacyInspection) -> bool:
+def _independent_baseline_pair(target: Path, intent: LegacyAssignmentResult) -> bool:
     """Recognize an ordinary save from before abandoned-intent handling."""
+    candidate = intent.candidate
+    assert candidate is not None
     stage = _staged_legacy_path(target)
     if _redirected(stage):
         return False
     for path in (target, _backup_path(target)):
         if not _occupied(path):
             continue
+        # Moving the witness does not turn an edited installation into a new file.
+        entry = path.lstat()
+        if intent.stage_identity and (entry.st_dev, entry.st_ino) == intent.stage_identity[:2]:
+            return False
         if stage.is_file() and path.samefile(stage):
             return False
         loaded = _try_load_file(path)
@@ -1397,7 +1403,7 @@ def recover_legacy_copy(legacy_path: Path, workspace: MarketWorkspace) -> Legacy
     if not any(_occupied(path) for path in (target, _backup_path(target))):
         return intent
     if not _verified_legacy_copy(target, intent):
-        if _independent_baseline_pair(target, intent.candidate):
+        if _independent_baseline_pair(target, intent):
             _abandon_uninstalled_assignment(legacy_path, workspace)
             return LegacyAssignmentResult(LegacyAssignmentStatus.NONE)
         return replace(
