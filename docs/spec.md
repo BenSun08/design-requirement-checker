@@ -182,8 +182,9 @@ An excluded body block between the matched heading and its table can hide
 another section. Require manual review (`uncertain-function-table`), retain
 independent identity and description hits, and skip the table association.
 A gap before the heading or after the table alone does not break that link.
-The same review rule applies to an intervening body paragraph with an
-inline omission if the text before its **first** gap could start a GN heading.
+Under `gn-prefix-omission-v14`, the same review rule applies to an
+intervening body paragraph with an inline omission if the text before
+its **first** gap could start a GN heading.
 After N1–N3 and removal of leading spaces, that text must be empty, `G`,
 `GN`, or `GN` followed by ASCII digits and optional spaces. This includes
 a wholly omitted heading, a hidden prefix with a visible title, a hidden

@@ -11,7 +11,12 @@ The v0.1 internal demo milestone closed on 2026-09-23. The
 [v1.0.0 First Stable Release](https://github.com/BenSun08/design-requirement-checker/releases/tag/v1.0.0)
 preserves the single-baseline desktop release. Current source implements
 market-scoped checklists and market administration. [PR #29](https://github.com/BenSun08/design-requirement-checker/pull/29)
-merged the v2 candidate (Python package `2.0.0rc1`) into main.
+merged the first v2 candidate (Python package `2.0.0rc1`) into main.
+This branch prepares version **2.0.0** for review. Its
+[DOCX and evidence repairs](docs/tasks.md#docx-candidate-findings) and
+[worker retirement changes](docs/tasks.md#worker-retirement-review)
+remain candidate work. The version number alone does not indicate a
+published release.
 
 Historical accuracy measurement (Task 6) and clean-machine, standard-user,
 offline Windows deployment (Task 7) remain deferred. See the
@@ -55,22 +60,27 @@ On Windows, substitute `py -3.13 -m venv .venv` and
 Workflow: 当前市场 → 检查项管理 → save items → 导入 DOCX → 开始核查 →
 review exceptions → inspect evidence and source context → decide.
 
-For the packaged Windows artifact, extract the **whole**
-`DesignRequirementChecker/` directory and launch
-`DesignRequirementChecker.exe`; no Python installation is required or
-intended for end users.
+For an approved Windows x64 package, extract the **entire ZIP** into a
+new writable folder. Keep `DesignRequirementChecker.exe` next to
+`_internal/` and launch the executable. The bundle supplies its own runtime.
+Leave any existing Python installation and system PATH unchanged.
 
-Saved checklists live in the per-user
+Before upgrading, close the app and back up the complete per-user data
+directory. On Windows the usual location is
+`%APPDATA%\Design Requirement Checker`. Saved checklists live in the per-user
 `QStandardPaths.AppDataLocation/markets/<marketId>/baseline.json` and
 `baseline.json.bak`. The local market catalog lives in
 `markets/catalog/index.json`. Application replacement preserves those
 folders. An existing root-level `baseline.json` and `baseline.json.bak`
 remain available for explicit assignment to an unused market or for
-downgrade. The v1 application reads only that root pair. Edits in a v2
-market stay in its market pair.
+downgrade. Assignment can be deferred. An occupied destination is
+protected. Deleting an assigned market removes its checklist and keeps
+the completed assignment recorded. To roll back, close v2 and reopen
+the retained v1 application. It reads only the root pair. Later edits
+in a v2 market stay in its market pair.
 
 The Git tag identifies source for a release. The Python package version
-in `pyproject.toml` identifies this candidate as `2.0.0rc1`. The baseline JSON and market
+in `pyproject.toml` identifies this candidate as `2.0.0`. The baseline JSON and market
 catalog each use their own `schemaVersion = 1`. These four identifiers
 serve independent purposes.
 
@@ -150,10 +160,12 @@ builds its source shelf and diagrams from the current checkout.
 
 Windows artifacts are built **on Windows** via the manually triggered
 `build-windows.yml` workflow (no macOS-to-Windows cross-compilation). The
-package is a PyInstaller **onedir** bundle (`console=False`) carrying its own
-Python 3.13, Qt and native runtime: end users need no Python, Qt, pip,
-administrator privileges or network access. The company's existing Python 3.8
-installation remains untouched.
+target is Windows 10/11 x64. PyInstaller builds an **onedir** bundle
+(`console=False`) carrying Python 3.13, Qt and native dependencies. The
+intended installation is offline under a standard user account, without
+target-side pip, updates to company Python 3.8 or system changes.
+The workflow runs a synthetic import and verification with the executable
+on a disposable GitHub-hosted runner before uploading the folder.
 
 Source CI, Windows onedir packaging, artifact inspection, native GUI
 acceptance and Task 7 deployment each have their own evidence. See
@@ -195,6 +207,9 @@ historical browser interactions and use sample data.
   rows and cells remain excluded. Affected tables require review. For
   conflicting compatibility layouts, locations use the fallback grid.
   See the [DOCX regression record](docs/tasks.md#docx-candidate-findings).
+- A potentially hidden intervening GN heading can prevent reliable
+  description association. Review the source in Word. Uncertain strike
+  formatting and ambiguous merged headers can also require manual review.
 - No automatic engineering approval — a human reviewer decides.
 
 Full list in [docs/spec.md §13](docs/spec.md); backlog in
