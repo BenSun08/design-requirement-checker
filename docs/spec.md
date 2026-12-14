@@ -256,10 +256,22 @@ deletions are excluded as tracked revisions. Neither side is accepted.
 Malformed, protected or unreadable files fail
 explicitly with categorized errors — never a fabricated all-missing report.
 Within a supported paragraph or hyperlink, an inline `mc:AlternateContent`
-wrapper between runs or inside a run creates one omission at its position.
+wrapper containing alternative content between runs or inside a run
+creates one omission at its position.
 The adapter reports LIMITED and excludes both `mc:Choice` and `mc:Fallback`,
 even if either contains ordinary text. The omission is independent of any
 additional warnings for structures inside the alternatives.
+
+Alternatives confined to run or paragraph properties create no text
+boundary. Read strike and double-strike declarations along the current
+property and style inheritance paths, including referenced styles and
+document defaults. A value or style reference must agree across every
+choice and fallback, including nested alternatives. A missing fallback
+counts as an absent declaration. Absence throughout permits inheritance.
+An incomplete or conflicting declaration at the effective layer leaves
+strike unknown and requires review. The existing double-strike rule still
+applies. Encountered compatibility markup limits coverage, including in
+the affected top-level table. Unreferenced styles do not limit other tables.
 
 Field markers create a boundary and a field warning even without instruction
 text. Consecutive omissions at one offset share one boundary. Direct result
