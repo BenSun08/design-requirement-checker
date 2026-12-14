@@ -247,11 +247,15 @@ hyperlink nesting or remove boundaries around unsupported content.
 Excluded and surfaced as `Coverage.LIMITED` when detected: tracked
 revisions, text boxes, content controls, field codes, footnote/endnote
 references, smart tags, custom XML wrappers (`w:customXml`), Word symbols,
-drawings, pictures, Office math, ruby annotations and their base text,
+drawings, pictures, Office math (including direct math runs and fractions
+outside an equation wrapper), ruby annotations and their base text,
 legacy page-number and date placeholders,
 embedded objects (`w:object`), `altChunk`, nested/invalid hyperlink structures,
-subdocument anchors (`w:subDoc`) and header/footer content. The checker
-does not open referenced subdocuments. Office conflict insertions and
+subdocument anchors (`w:subDoc`), related content (`w:contentPart`) and
+header/footer content. An inline content reference marks an omission
+even when both adjacent text fragments belong to the same run. A body
+reference marks a block gap. Referenced content supplies no searchable
+text, and the checker never fetches external targets. Office conflict insertions and
 deletions are excluded as tracked revisions. Neither side is accepted.
 Malformed, protected or unreadable files fail
 explicitly with categorized errors — never a fabricated all-missing report.

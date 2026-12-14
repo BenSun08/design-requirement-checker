@@ -73,10 +73,20 @@ _MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 _ALTERNATE = _MC + "AlternateContent"
 _BLOCK_WARNINGS = {
     _ALTERNATE: "alternate-content-excluded",
+    qn("w:contentPart"): "content-part-excluded",
     qn("w:customXml"): "custom-xml-content-excluded",
     qn("w:sdt"): "content-control-content-excluded",
     **dict.fromkeys(_REVISION_TAGS, "tracked-revisions-unsupported"),
 }
+# OMML objects may occur directly in a Word paragraph without an oMath wrapper.
+# Keep this to paragraph content, excluding properties such as w:rPr/w:oMath.
+_MATH_CONTENT = tuple(
+    qn(f"m:{name}")
+    for name in (
+        "acc bar borderBox box d eqArr f func groupChr limLow limUpp m nary "
+        "oMath oMathPara phant r rad sPre sSub sSubSup sSup"
+    ).split()
+)
 #: Paragraph-level structures that can hide visible text but stay outside the
 #: supported extraction scope; each maps to one stable LIMITED warning token.
 _STRUCTURE_WARNINGS: tuple[tuple[str, str], ...] = (
@@ -92,8 +102,7 @@ _STRUCTURE_WARNINGS: tuple[tuple[str, str], ...] = (
     (qn("w:sym"), "symbol-excluded"),
     (qn("w:drawing"), "drawing-content-excluded"),
     (qn("w:pict"), "drawing-content-excluded"),
-    (qn("m:oMath"), "math-content-excluded"),
-    (qn("m:oMathPara"), "math-content-excluded"),
+    (qn("w:contentPart"), _BLOCK_WARNINGS[qn("w:contentPart")]),
     (qn("w:fldChar"), "field-code-content-excluded"),
     (qn("w:instrText"), "field-code-content-excluded"),
     (qn("w:fldSimple"), "field-code-content-excluded"),
@@ -106,6 +115,7 @@ _STRUCTURE_WARNINGS: tuple[tuple[str, str], ...] = (
 )
 _INLINE_EXCLUSIONS = {
     *_REVISION_TAGS,
+    *_MATH_CONTENT,
     qn("w:sdt"),
     *(tag for tag, _ in _STRUCTURE_WARNINGS),
 }
@@ -426,6 +436,8 @@ def _detect_paragraph_exclusions(p_el: Any, warnings: list[str]) -> None:
         warnings.append("textbox-content-excluded")
     if p_el.findall(f".//{qn('w:sdt')}"):
         warnings.append("content-control-content-excluded")
+    if next(p_el.iter(*_MATH_CONTENT), None) is not None:
+        warnings.append("math-content-excluded")
     for tag, token in _STRUCTURE_WARNINGS:
         if p_el.findall(f".//{tag}"):
             warnings.append(token)
