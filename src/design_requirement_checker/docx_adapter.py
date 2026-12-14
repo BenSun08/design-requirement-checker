@@ -10,8 +10,8 @@ footnote/endnote references, ``w:altChunk``, smart tags, nested hyperlinks).
 
 Conservative policies enforced here (docs/constitution.md §5–§6):
 - effective strike resolves run rPr -> character style chain -> paragraph
-  style chain (rooted at the style marked ``w:default="1"``, not an assumed
-  "Normal" id) -> docDefaults -> default off;
+  style chain -> last enabled default paragraph style -> docDefaults ->
+  default off;
 - unresolvable formatting (invalid values, orphan references, broken chains,
   double strike pending a product decision) stays unknown with a reason and
   is never silently converted to False;
@@ -159,6 +159,7 @@ class _InvalidStrike:
 
 
 _INVALID_STRIKE = _InvalidStrike()
+type _StyleEntry = tuple[bool | None | _InvalidStrike, str | None]
 
 
 class _AmbiguousFormatting(Exception):
@@ -179,11 +180,31 @@ def _style_id(element: Any) -> str:
     return str(element.get(qn("w:val"), ""))
 
 
-def _default_paragraph_id(style: Any) -> str | None:
-    if style.get(qn("w:type")) == "paragraph" and style.get(qn("w:default")) == "1":
-        style_id: str | None = style.get(qn("w:styleId"))
-        return style_id
-    return None
+def _paragraph_defaults(parent: Any) -> list[Any]:
+    """Last enabled default in each possible branch (ISO 29500-1 §17.7.4.17).
+
+    An omitted type means paragraph. Keep the declaration itself since styleId
+    is optional. None means a branch leaves the preceding default in force.
+    """
+    defaults: list[Any] = [None]
+    for child in parent.iterchildren(qn("w:style"), _ALTERNATE):
+        if child.tag == _ALTERNATE:
+            options = [
+                style
+                for branch in child.iterchildren(_MC + "Choice", _MC + "Fallback")
+                for style in _paragraph_defaults(branch)
+            ]
+            if None not in options and child.find(_MC + "Fallback") is not None:
+                defaults.clear()
+            defaults.extend(style for style in options if style is not None)
+        elif child.get(qn("w:type"), "paragraph") == "paragraph":
+            marker = child.get(qn("w:default"), "0")
+            if marker in _ON:
+                defaults = [child]
+            elif marker not in _OFF:
+                # A malformed marker might select this style or leave the prior one.
+                defaults.append(child)
+    return defaults
 
 
 def _parse_on_off_element(element: Any) -> bool | _InvalidStrike:
@@ -205,32 +226,36 @@ class _StyleResolver:
         styles_element = doc.styles.element
         self.styles = styles_element
         self.warnings = warnings
-        self.style_map: dict[str, Any] = {
-            style.get(qn("w:styleId")): style for style in styles_element.findall(qn("w:style"))
-        }
-        # The default paragraph style is the one marked w:default="1" — its
-        # styleId is not necessarily "Normal" in enterprise templates. When the
-        # marker is absent or ambiguous, no default style is fabricated.
-        defaults = [
-            sid
-            for style in self.style_map.values()
-            if (sid := _default_paragraph_id(style)) is not None
-        ]
-        self.default_id = defaults[0] if len(defaults) == 1 else None
-        wrapped = [
-            style
-            for alt in self.styles.iterchildren(_ALTERNATE)
-            for style in _alternate_members(alt)
-            if style.tag == qn("w:style")
-        ]
-        self.wrapped_ids = {style.get(qn("w:styleId")) for style in wrapped}
-        self.wrapped_default = any(_default_paragraph_id(style) is not None for style in wrapped)
+        self.default_styles = _paragraph_defaults(styles_element)
+        self.style_map: dict[str, Any] = {}
+        self.duplicate_ids: set[str] = set()
+        self.wrapped_ids: set[str] = set()
+        self.wrapped_doc_defaults = False
+        self._index_styles(styles_element)
 
-    @property
-    def default_paragraph_style_id(self) -> str | None:
-        if self.wrapped_default:
-            return self.property_value(self.styles, (qn("w:style"),), _default_paragraph_id)
-        return self.default_id
+    def _index_styles(self, parent: Any) -> set[str]:
+        """Only declarations that can coexist can have duplicate identifiers."""
+        seen: set[str] = set()
+        for child in parent.iterchildren(qn("w:style"), qn("w:docDefaults"), _ALTERNATE):
+            if child.tag == _ALTERNATE:
+                ids = {
+                    style_id
+                    for branch in child.iterchildren(_MC + "Choice", _MC + "Fallback")
+                    for style_id in self._index_styles(branch)
+                }
+                self.wrapped_ids.update(ids)
+            elif child.tag == qn("w:docDefaults"):
+                if parent.tag != qn("w:styles"):
+                    self.wrapped_doc_defaults = True
+                continue
+            elif style_id := child.get(qn("w:styleId")):
+                self.style_map[style_id] = child
+                ids = {style_id}
+            else:
+                continue
+            self.duplicate_ids.update(seen & ids)
+            seen.update(ids)
+        return seen
 
     def property_value[T](
         self, parent: Any, path: tuple[str, ...], decode: Callable[[Any], T]
@@ -272,23 +297,50 @@ class _StyleResolver:
                 value = current
         return value
 
-    def _style_entry(
-        self, style_id: str, tag: str
-    ) -> tuple[bool | None | _InvalidStrike, str | None] | None:
+    def _declaration(self, style: Any, tag: str) -> _StyleEntry:
+        value = self.property_value(style, (qn("w:rPr"), tag), _parse_on_off_element)
+        if value is not None:
+            return value, None
+        return None, self.property_value(style, (qn("w:basedOn"),), _style_id)
+
+    def _style_entry(self, style_id: str, tag: str) -> _StyleEntry | None:
         """Resolve the requested style's declaration or the next style in the chain."""
 
-        def read(style: Any) -> tuple[bool | None | _InvalidStrike, str | None] | None:
+        def read(style: Any) -> _StyleEntry | None:
             if style.get(qn("w:styleId")) != style_id:
                 return None
-            value = self.property_value(style, (qn("w:rPr"), tag), _parse_on_off_element)
-            if value is not None:
-                return value, None
-            return None, self.property_value(style, (qn("w:basedOn"),), _style_id)
+            return self._declaration(style, tag)
 
-        if style_id in self.wrapped_ids:
+        if style_id in self.duplicate_ids:
+            self.warnings.append("ambiguous-style-definition")
+        if style_id in self.wrapped_ids or style_id in self.duplicate_ids:
             return self.property_value(self.styles, (qn("w:style"),), read)
         style = self.style_map.get(style_id)
         return read(style) if style is not None else None
+
+    def default_property(self, tag: str) -> tuple[bool | None | _InvalidStrike, str]:
+        """Compare only the property still needed at the default paragraph layer."""
+        declarations: set[_StyleEntry | None] = set()
+        for style in self.default_styles:
+            if style is None:
+                declarations.add((None, None))
+                continue
+            if style.getparent().tag != qn("w:styles"):
+                self.warnings.append(_BLOCK_WARNINGS[_ALTERNATE])
+            if style.get(qn("w:default")) not in _ON:
+                self.warnings.append("ambiguous-style-definition")
+            style_id = style.get(qn("w:styleId"))
+            if style_id in self.duplicate_ids:
+                declarations.add(self._style_entry(style_id, tag))
+            else:
+                declarations.add(self._declaration(style, tag))
+        if len(declarations) != 1 or (entry := declarations.pop()) is None:
+            raise _AmbiguousFormatting
+        value, based_on = entry
+        if based_on is None:
+            return value, ""
+        value, reason = self.chain_property(based_on, tag)
+        return value, "broken-style-chain" if reason == "orphan-style-reference" else reason
 
     def chain_property(self, style_id: str, tag: str) -> tuple[bool | None | _InvalidStrike, str]:
         """Walk a basedOn chain; returns (value, "") or (None, unknown_reason)."""
@@ -319,14 +371,16 @@ def _resolve_run_property(
         explicit = resolver.property_value(paragraph._p, (qn("w:pPr"), qn("w:pStyle")), _style_id)
         if explicit is not None:
             yield explicit, "paragraph-style"
-        default = resolver.default_paragraph_style_id
-        if default is not None and default != explicit:
-            yield default, "paragraph-style"
 
     for style_id, origin in style_layers():
         value, reason = resolver.chain_property(style_id, tag)
         if value is not None or reason:
             return value, origin, reason
+    value, reason = resolver.default_property(tag)
+    if value is not None or reason:
+        return value, "paragraph-style", reason
+    if resolver.wrapped_doc_defaults:
+        resolver.warnings.append(_BLOCK_WARNINGS[_ALTERNATE])
     defaults = resolver.property_value(
         resolver.styles,
         (qn("w:docDefaults"), qn("w:rPrDefault"), qn("w:rPr"), tag),

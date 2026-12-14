@@ -315,3 +315,171 @@ def test_direct_off_still_overrides_conflicting_inherited_single_strike(tmp_path
     assert document.blocks[0].runs[0].strike_origin == "direct"
     assert result.status is CheckStatus.CONFIGURED
     assert document.coverage is Coverage.LIMITED
+
+
+@pytest.mark.parametrize("marker", ["1", "true", "on"])
+@pytest.mark.parametrize(
+    ("markup", "effective", "status", "coverage"),
+    [
+        (None, True, CheckStatus.STRUCK_OUT, Coverage.COMPLETE),
+        (_alternate(_ON, _ON), True, CheckStatus.STRUCK_OUT, Coverage.LIMITED),
+        (_alternate(_ON, _OFF), None, None, Coverage.LIMITED),
+        (_alternate(_DOUBLE, _DOUBLE), None, None, Coverage.LIMITED),
+    ],
+    ids=["plain", "equal", "conflict", "double"],
+)
+def test_enabled_default_markers_are_equivalent(
+    tmp_path, marker, markup, effective, status, coverage
+):
+    doc = Docx()
+    doc.add_paragraph("ALARM")
+    style = doc.styles.default(WD_STYLE_TYPE.PARAGRAPH)
+    style.element.set(qn("w:default"), marker)
+    if markup is None:
+        style.font.strike = True
+    else:
+        style.element.get_or_add_rPr().append(parse_xml(markup))
+    document, result = _verify(doc, tmp_path / "enabled.docx")
+    assert document.blocks[0].runs[0].effective_strike is effective
+    assert result.status is status
+    assert document.coverage is coverage
+
+
+@pytest.mark.parametrize("marker", ["0", "false", "off", None])
+def test_disabled_or_unmarked_style_is_not_an_implicit_default(tmp_path, marker):
+    doc = Docx()
+    doc.add_paragraph("ALARM")
+    style = doc.styles.default(WD_STYLE_TYPE.PARAGRAPH).element
+    if marker is None:
+        del style.attrib[qn("w:default")]
+    else:
+        style.set(qn("w:default"), marker)
+    style.get_or_add_rPr().append(parse_xml(_alternate(_ON, _OFF)))
+    document, result = _verify(doc, tmp_path / "disabled.docx")
+    assert document.coverage is Coverage.COMPLETE
+    assert result.status is CheckStatus.CONFIGURED
+
+
+@pytest.mark.parametrize("case", ["no-type", "no-id", "last", "wrapped", "nested"])
+@pytest.mark.parametrize("conflict", [False, True])
+def test_paragraph_default_uses_its_own_declaration(tmp_path, case, conflict):
+    doc = Docx()
+    doc.add_paragraph("ALARM")
+    styles = doc.styles
+    default = styles.default(WD_STYLE_TYPE.PARAGRAPH).element
+    fallback = _OFF if conflict else _ON
+    if case in ("wrapped", "nested"):
+        template = '<w:style w:default="true"><w:rPr>{}</w:rPr></w:style>'
+        gone = template.format(_ON)
+        choice = _alternate(gone, gone) if case == "nested" else gone
+        styles.element.replace(default, parse_xml(_alternate(choice, template.format(fallback))))
+    else:
+        if case == "last":
+            default = styles.add_style("House", WD_STYLE_TYPE.PARAGRAPH).element
+            default.set(qn("w:default"), "1")
+        else:
+            del default.attrib[qn("w:type" if case == "no-type" else "w:styleId")]
+        default.get_or_add_rPr().append(parse_xml(_alternate(_ON, fallback)))
+    document, result = _verify(doc, tmp_path / "default.docx")
+    assert document.coverage is Coverage.LIMITED
+    assert result.status is (None if conflict else CheckStatus.STRUCK_OUT)
+    assert document.blocks[0].runs[0].effective_strike is (None if conflict else True)
+
+
+def test_anonymous_default_follows_based_on_without_inventing_a_style_id(tmp_path):
+    doc = Docx()
+    doc.add_paragraph("ALARM")
+    default = doc.styles.default(WD_STYLE_TYPE.PARAGRAPH)
+    parent = doc.styles.add_style("Parent", WD_STYLE_TYPE.PARAGRAPH)
+    parent.font.strike = True
+    default.base_style = parent
+    del default.element.attrib[qn("w:styleId")]
+    document, result = _verify(doc, tmp_path / "anonymous.docx")
+    assert document.coverage is Coverage.COMPLETE
+    assert result.status is CheckStatus.STRUCK_OUT
+    assert document.blocks[0].runs[0].strike_origin == "paragraph-style"
+
+
+def test_last_enabled_paragraph_default_supersedes_earlier_alternatives(tmp_path):
+    doc = Docx()
+    doc.add_paragraph("ALARM")
+    earlier = doc.styles.default(WD_STYLE_TYPE.PARAGRAPH).element
+    earlier.get_or_add_rPr().append(parse_xml(_alternate(_ON, _OFF)))
+    last = doc.styles.add_style("Last", WD_STYLE_TYPE.PARAGRAPH)
+    last.element.set(qn("w:default"), "on")
+    last.font.strike = False
+    doc.styles.add_style("Other", WD_STYLE_TYPE.CHARACTER).element.set(qn("w:default"), "1")
+    document, result = _verify(doc, tmp_path / "superseded.docx")
+    assert document.coverage is Coverage.COMPLETE
+    assert result.status is CheckStatus.CONFIGURED
+    assert document.blocks[0].runs[0].strike_origin == "paragraph-style"
+
+
+@pytest.mark.parametrize("case", ["duplicate-default-id", "duplicate-reference", "bad-marker"])
+@pytest.mark.parametrize("setting", [_ON, _DOUBLE], ids=["single", "double"])
+def test_ambiguous_style_declarations_require_review_only_when_effective(tmp_path, case, setting):
+    doc = Docx()
+    paragraph = doc.add_paragraph("ALARM")
+    styles = doc.styles
+    other = styles.add_style("Other", WD_STYLE_TYPE.PARAGRAPH)
+    if case == "duplicate-default-id":
+        other.element.set(qn("w:styleId"), styles.default(WD_STYLE_TYPE.PARAGRAPH).style_id)
+    elif case == "duplicate-reference":
+        original = styles.add_style("Original", WD_STYLE_TYPE.PARAGRAPH)
+        paragraph.style = original
+        other.element.set(qn("w:styleId"), original.style_id)
+    else:
+        other.element.set(qn("w:default"), "invalid")
+    other.element.get_or_add_rPr().append(parse_xml(_alternate(setting, setting)))
+    document, result = _verify(doc, tmp_path / "ambiguous.docx")
+    assert result.resolution is Resolution.UNRESOLVED
+    assert result.review_reasons == ("unknown-strike-formatting",)
+    assert document.blocks[0].runs[0].effective_strike is None
+    assert document.coverage is Coverage.LIMITED
+
+    paragraph.runs[0].font.strike = False
+    overridden, result = _verify(doc, tmp_path / "overridden.docx")
+    assert result.status is (CheckStatus.CONFIGURED if setting == _ON else None)
+    assert overridden.coverage is Coverage.LIMITED
+
+
+def test_whole_document_defaults_with_unrelated_formatting_limit_affected_table(tmp_path):
+    doc = Docx()
+    doc.add_table(rows=1, cols=1).cell(0, 0).text = "ALARM"
+    styles = doc.styles.element
+    defaults = styles.find(qn("w:docDefaults"))
+    template = "<w:docDefaults><w:rPrDefault><w:rPr>{}</w:rPr></w:rPrDefault></w:docDefaults>"
+    markup = _alternate(template.format("<w:b/>"), template.format("<w:i/>"))
+    styles.replace(defaults, parse_xml(markup))
+    document, result = _verify(doc, tmp_path / "formatting-only.docx")
+    assert document.coverage is Coverage.LIMITED
+    assert document.limited_table_indices == {0}
+    assert not document.blocks[0].text_gaps
+    assert result.status is CheckStatus.CONFIGURED
+
+
+def test_duplicate_style_ids_within_a_choice_do_not_hide_conflicting_strike(tmp_path):
+    doc = Docx()
+    doc.add_paragraph("ALARM")
+    styles = doc.styles
+    old = styles.default(WD_STYLE_TYPE.PARAGRAPH).element
+    plain = '<w:style w:default="on" w:styleId="House"/>'
+    deleted = '<w:style w:styleId="House"><w:rPr><w:strike/></w:rPr></w:style>'
+    styles.element.replace(old, parse_xml(_alternate(plain + deleted, plain)))
+    document, result = _verify(doc, tmp_path / "duplicate-in-choice.docx")
+    assert result.resolution is Resolution.UNRESOLVED
+    assert "ambiguous-style-definition" in document.warnings
+    assert document.blocks[0].runs[0].effective_strike is None
+
+
+@pytest.mark.parametrize("fallback", [None, "", '<w:style w:default="off"/>'])
+def test_missing_default_in_one_branch_keeps_the_earlier_candidate(tmp_path, fallback):
+    doc = Docx()
+    doc.add_paragraph("ALARM")
+    doc.styles.default(WD_STYLE_TYPE.PARAGRAPH).font.strike = True
+    plain = '<w:style w:default="true"><w:rPr><w:strike w:val="0"/></w:rPr></w:style>'
+    doc.styles.element.append(parse_xml(_alternate(plain, fallback)))
+    document, result = _verify(doc, tmp_path / "last-in-choice.docx")
+    assert document.coverage is Coverage.LIMITED
+    assert document.blocks[0].runs[0].effective_strike is None
+    assert result.resolution is Resolution.UNRESOLVED
