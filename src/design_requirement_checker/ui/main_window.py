@@ -1096,9 +1096,13 @@ class MainWindow(QMainWindow):
             self._require_market_reload()
             QMessageBox.critical(self, "市场存储正被使用", "无法确认已保存的基准，请稍后重试。")
             return
-        if not loaded.ok:
+        if not loaded.ok or loaded.snapshot_unconfirmed:
             self._require_market_reload()
-            QMessageBox.critical(self, "无法重新加载基准", loaded.error or "读取市场基准失败。")
+            QMessageBox.critical(
+                self,
+                "无法重新加载基准",
+                loaded.error or "无法确认主基准文件状态。请检查主备文件权限后重试。",
+            )
             return
         self._activate_market(market, loaded)
         if self._document is not None:

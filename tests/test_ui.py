@@ -4599,3 +4599,59 @@ def test_only_market_busy_reload_retires_late_worker_after_fresh_run(
     assert window._document is document and window._detail_view.toPlainText() == detail
     assert window._result_list.count() == 1 and window._summary_cards_row.isVisible()
     assert window._run_button.isEnabled() and not window._cancel_button.isEnabled()
+
+
+@pytest.mark.parametrize("transient", [True, False])
+def test_busy_reload_retry_cannot_confirm_an_unreadable_primary(
+    f12_window, qapp, monkeypatch, transient
+):
+    from pathlib import Path
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    window, _ = f12_window
+    window.apply_market_catalog(app.delete_market(app.prepare_market_deletion("IT")).catalog)
+    document = _document(_block("body:p0", "最新"))
+    window.set_document(document)
+    window._nav_tabs.setCurrentIndex(1)
+    _market_action(window._management_page, "禁用").click()
+    draft = window._management_page.current_items()
+    window._nav_tabs.setCurrentIndex(0)
+    latest = (_item("latest", "最新"),)
+    app.save_market_baseline("UK", latest)
+    reload = _busy_reload(window, qapp)
+    path = store.market_baseline_path(store.default_path(), "UK")
+    read = Path.read_bytes
+    denied = False
+
+    def fail(file):
+        nonlocal denied
+        if file == path and (not transient or not denied):
+            denied = True
+            raise PermissionError("primary unavailable")
+        return read(file)
+
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: errors.append(args[-1]))
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", fail)
+        _answer_market_delete(QMessageBox.StandardButton.Yes, [])
+        reload.click()
+        assert denied and errors and "无法确认" in errors[-1]
+        assert window._management_page.current_items() == draft and window._has_pending_draft()
+        assert not window._run_button.isEnabled() and reload.isEnabled()
+        assert window._document is document and not window.results
+    _answer_market_delete(QMessageBox.StandardButton.Yes, [])
+    reload.click()
+    assert window._check_items == latest and not window._has_pending_draft()
+    window._run_button.click()
+    assert _process_until(
+        qapp, lambda: window.state is UiState.COMPLETED and not window._active_threads
+    )
+    assert (
+        window.results[0].check_item == latest[0]
+        and window.results[0].status is CheckStatus.CONFIGURED
+    )
