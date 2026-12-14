@@ -528,11 +528,21 @@ def _grid_properties(unit: Any, warnings: list[str]) -> _GridProperties:
     default = 0 if row else 1
 
     def collect(node: Any, grid: _GridProperties, inside: bool) -> None:
+        container_seen = False
         extent_seen = False
         for child in node:
             tag = child.tag
             if tag == container:
-                collect(child, grid, True)
+                if container_seen:
+                    # Retain the first coordinates, but inspect every possible exclusion.
+                    warnings.append("invalid-table-grid")
+                    duplicate = _GridProperties(default)
+                    collect(child, duplicate, True)
+                    grid.revised |= duplicate.revised
+                    grid.continuation |= duplicate.continuation
+                else:
+                    collect(child, grid, True)
+                    container_seen = True
             elif tag == _ALTERNATE:
                 warnings.append("alternate-content-excluded")
                 options: list[_GridProperties] = []
@@ -570,8 +580,10 @@ def _grid_properties(unit: Any, warnings: list[str]) -> _GridProperties:
                     warnings.append("invalid-table-grid")
                     continue
                 extent_seen = True
+                # Python int() also accepts underscores and non-ASCII decimal digits.
+                value = child.get(qn("w:val"), "")
                 try:
-                    width = int(child.get(qn("w:val"), ""))
+                    width = int(value) if value.isascii() and "_" not in value else -1
                 except ValueError:
                     width = -1
                 if width < default:

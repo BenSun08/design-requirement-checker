@@ -489,8 +489,11 @@ def test_legacy_merge_outside_description_leaves_valid_association(tmp_path):
     [
         _cell("ID", _SPAN + '<w:gridSpan w:val="1"/>'),
         f'<w:trPr>{_BEFORE}<w:gridBefore w:val="1"/></w:trPr>',
+        _cell("ID", _SPAN).replace("<w:p>", '<w:tcPr><w:gridSpan w:val="1"/></w:tcPr><w:p>'),
+        f'<w:trPr>{_BEFORE}</w:trPr><w:trPr><w:gridBefore w:val="1"/></w:trPr>',
+        f"<w:trPr>{_BEFORE}</w:trPr>" * 2,
     ],
-    ids=["span", "before"],
+    ids=["span", "before", "cell-properties", "row-properties", "repeated-row-properties"],
 )
 def test_duplicate_grid_properties_cannot_reassign_remarks(tmp_path, leading):
     # Non-conforming duplicate declarations. Keep first coordinates for inspection only.
@@ -501,3 +504,38 @@ def test_duplicate_grid_properties_cannot_reassign_remarks(tmp_path, leading):
     assert result.evidence[1].block_id == "t0r1c2:table-cell:p0"
     assert "invalid-table-grid" in doc.warnings
     assert doc.limited_table_indices == {0}
+
+
+@pytest.mark.parametrize("marker", [_IMPLICIT, '<w:cellDel w:id="1" w:author="Test"/>'])
+def test_duplicate_property_container_cannot_hide_continuation_or_revision(tmp_path, marker):
+    # A suspect cell still reserves its first width but cannot contribute a hit.
+    suspect = _cell("ALARM", _SPAN).replace("<w:p>", f"<w:tcPr>{marker}</w:tcPr><w:p>")
+    doc, (alarm, keep) = _check(tmp_path, [suspect + _cell("KEEP")], _ALARM, _KEEP)
+    assert alarm.status is CheckStatus.MISSING and not alarm.evidence
+    assert keep.evidence[0].location.cell == TableCellCoordinates(0, 0, 2)
+    assert "invalid-table-grid" in doc.warnings
+
+
+@pytest.mark.parametrize("row", [False, True], ids=["span", "before"])
+@pytest.mark.parametrize(
+    ("value", "valid"),
+    [("0_1", False), ("１", False), ("\u00a02", False), (" +002 ", True), ("2", True)],
+    ids=["underscore", "fullwidth", "non-xml-space", "signed", "plain"],
+)
+def test_grid_width_uses_xml_decimal_syntax(tmp_path, row, value, valid):
+    header = _cell("ID", _SPAN) + _cell("功能描述") + _cell("备注")
+    leading = (
+        f'<w:trPr><w:gridBefore w:val="{value}"/></w:trPr>'
+        if row
+        else _cell("ID", f'<w:gridSpan w:val="{value}"/>')
+    )
+    data = leading + _cell("Delay2s") + _cell("Remarks")
+    doc, (result,) = _check(tmp_path, [header, data], _GN, heading=True)
+    if valid:
+        assert doc.coverage is Coverage.COMPLETE
+        assert result.comparison_state is ComparisonState.SAME
+    else:
+        _assert_unlinked(result)
+        assert "invalid-table-grid" in doc.warnings
+        assert doc.limited_table_indices == {0}
+        assert result.evidence[1].block_id == f"t0r1c{0 if row else 1}:table-cell:p0"
