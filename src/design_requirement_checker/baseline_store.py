@@ -1207,6 +1207,16 @@ def _stage_identity(entry: os.stat_result) -> tuple[int, int, int]:
     return entry.st_dev, entry.st_ino, getattr(entry, "st_birthtime_ns", 0)
 
 
+def _matches_stage_identity(entry: os.stat_result, intent: LegacyAssignmentResult) -> bool:
+    actual = _stage_identity(entry)
+    recorded = intent.stage_identity
+    if recorded is None:
+        return False
+    if sys.platform == "win32" and recorded[2] == 0:
+        return actual[:2] == recorded[:2]
+    return actual == recorded
+
+
 def _prepare_legacy_copy(
     legacy_path: Path, workspace: MarketWorkspace, target: Path, raw: bytes
 ) -> MarketWorkspace:
@@ -1228,7 +1238,10 @@ def _prepare_legacy_copy(
             if _stage_identity(temp.lstat()) == identity:
                 temp.unlink()
             raise
-    intent = replace(intent, stage_identity=identity, install_token=uuid4().hex)
+    # NTFS tunneling can restore an earlier creation time when the same
+    # staging name is reused. Keep the full identity for the private temp.
+    recorded = (identity[0], identity[1], 0) if sys.platform == "win32" else identity
+    intent = replace(intent, stage_identity=recorded, install_token=uuid4().hex)
     workspace = replace(workspace, legacy_assignment=intent)
     try:
         save_market_workspace(legacy_path, workspace)
@@ -1275,7 +1288,7 @@ def _verified_legacy_copy(target: Path, intent: LegacyAssignmentResult) -> bool:
     if not stage.is_file() or not target.is_file() or not target.samefile(stage):
         return False
     entry = stage.lstat()
-    if entry.st_nlink != 2 or _stage_identity(entry) != intent.stage_identity:
+    if entry.st_nlink != 2 or not _matches_stage_identity(entry, intent):
         return False
     raw = target.read_bytes()
     if _digest(raw) != candidate.digest:
@@ -1301,7 +1314,7 @@ def _check_stage(
         if link is not None:
             raise ValueError(f"Missing staging file for legacy install: {link}") from None
         return False
-    if _stage_identity(entry) != assignment.stage_identity:
+    if not _matches_stage_identity(entry, assignment):
         raise ValueError(f"Cannot confirm legacy staging identity: {stage}")
     if _digest(stage.read_bytes()) != assignment.candidate.digest:
         raise ValueError(f"Cannot confirm legacy staging bytes: {stage}")

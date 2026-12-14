@@ -579,7 +579,10 @@ uninstalled pending intent under the same lock before occupying its empty
 destination. New schema 1 workspace and catalog
 records carry an optional `stageIdentity` array. Before exposing the
 flushed copy as `.legacy-copy`, the store records its device, file ID
-and birth time in nanoseconds (zero if unavailable) in the pending intent.
+and birth time in nanoseconds (zero if unavailable or unstable) in the
+pending intent. New Windows records use zero because NTFS can restore
+a previous creation time when a staging name is reused. The volume and
+file ID must still match. An existing nonzero birth time must also match.
 It retains these fields in the completed receipt. Recovery requires that
 identity, the confirmed digest, and the prescribed link relationship.
 Completion requires a verified target linked to the copy and no backup.

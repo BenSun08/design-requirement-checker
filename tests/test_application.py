@@ -1283,17 +1283,16 @@ def test_f11_restart_before_install(f11_legacy_root, monkeypatch, retry):
     assert _pair_snapshot(italy) == (None, None)
     assert app.selected_market() is Market.UK
     if retry == "complete":
-        assert app.assign_legacy_baseline(candidate, Market.IT).status.value == "completed"
+        receipt = app.assign_legacy_baseline(candidate, Market.IT)
+        assert receipt.status.value == "completed", receipt.detail
         assert _pair_snapshot(italy) == (raw, None)
     elif retry == "changed-source":
         changed = raw.replace(b"keep", b"revised")
         legacy.write_bytes(changed)
         assert app.assign_legacy_baseline(candidate, Market.IT).status.value == "conflict"
         assert _pair_snapshot(italy) == (None, None)
-        assert (
-            app.assign_legacy_baseline(app.inspect_legacy_baseline(), Market.IT).status.value
-            == "completed"
-        )
+        receipt = app.assign_legacy_baseline(app.inspect_legacy_baseline(), Market.IT)
+        assert receipt.status.value == "completed", receipt.detail
         assert _pair_snapshot(italy) == (changed, None)
     elif retry == "occupied":
         app.save_market_baseline(Market.IT, ())
@@ -1306,6 +1305,77 @@ def test_f11_restart_before_install(f11_legacy_root, monkeypatch, retry):
     assert _pair_snapshot(uk) == (None, None)
     if retry != "changed-source":
         assert _pair_snapshot(legacy) == (raw, None)
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_windows_legacy_retry_tolerates_tunneled_creation_time_only_for_original_file(
+    f11_legacy_root, monkeypatch, replacement
+):
+    """NTFS can restore the previous name's creation time during a retry rename."""
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    legacy, backup, italy, uk, raw = f11_legacy_root
+    legacy.write_bytes(raw)
+    backup.write_bytes(raw.replace(b"keep", b"prior"))
+    original = _pair_snapshot(legacy)
+    candidate = app.inspect_legacy_baseline()
+    app.initialize_market_catalog()
+    stage = italy.with_name(".legacy-copy")
+
+    def interrupt(*args):
+        raise _SimulatedInterruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_publish_legacy_copy", interrupt)
+        with pytest.raises(_SimulatedInterruption):
+            app.assign_legacy_baseline(candidate, "IT")
+
+    rename = store._rename_durably
+    lstat = Path.lstat
+    platform = store.sys
+    renamed = False
+
+    def rename_with_tunneling(source, destination, *, replace_existing):
+        nonlocal renamed
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "sys", platform)
+            rename(source, destination, replace_existing=replace_existing)
+        if destination == stage:
+            renamed = True
+            if replacement:
+                stage.rename(stage.with_name("original"))
+                stage.write_bytes(raw)
+
+    def metadata(path):
+        entry = lstat(path)
+        if path == stage and renamed:
+            return SimpleNamespace(
+                st_mode=entry.st_mode,
+                st_nlink=entry.st_nlink,
+                st_dev=entry.st_dev,
+                st_ino=entry.st_ino,
+                st_birthtime_ns=1,
+            )
+        return entry
+
+    with store.market_transaction(), monkeypatch.context() as patch:
+        patch.setattr(store, "sys", SimpleNamespace(platform="win32"))
+        patch.setattr(store, "_rename_durably", rename_with_tunneling)
+        patch.setattr(Path, "lstat", metadata)
+        result = store.assign_legacy_copy(legacy, candidate, "IT")
+    assert renamed and _pair_snapshot(legacy) == original and _pair_snapshot(uk) == (None, None)
+    if replacement:
+        assert result.status.value == "error" and not italy.exists()
+        assert stage.read_bytes() == raw and not stage.samefile(stage.with_name("original"))
+        assert app.current_market_catalog().legacy_assignment.status.value == "pending"
+    else:
+        assert result.status.value == "completed", result.detail
+        assert app.recover_legacy_assignment() == result
+        assert _pair_snapshot(italy) == (raw, None) and not stage.exists()
 
 
 @pytest.mark.parametrize("damage", ["none", "target", "intent"])

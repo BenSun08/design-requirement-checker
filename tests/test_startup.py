@@ -868,7 +868,8 @@ app.assign_legacy_baseline(app.inspect_legacy_baseline(), "IT")
             assert not app.retry_market_cleanup().cleanup_errors
             assert not link.exists() and stage.stat().st_nlink == 1
         receipt = app.assign_legacy_baseline(candidate, "IT")
-        assert receipt.status.value == "completed" and app.recover_legacy_assignment() == receipt
+        assert receipt.status.value == "completed", receipt.detail
+        assert app.recover_legacy_assignment() == receipt
         assert target.read_bytes() == original[0]
     assert not link.exists() and not stage.exists() and not target.with_suffix(".json.bak").exists()
     assert not app.delete_market(app.prepare_market_deletion("IT")).cleanup_errors
