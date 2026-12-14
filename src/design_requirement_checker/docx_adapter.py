@@ -414,6 +414,7 @@ def _grid_properties(unit: Any, warnings: list[str]) -> _GridProperties:
     default = 0 if row else 1
 
     def collect(node: Any, grid: _GridProperties, inside: bool) -> None:
+        extent_seen = False
         for child in node:
             tag = child.tag
             if tag == container:
@@ -453,6 +454,11 @@ def _grid_properties(unit: Any, warnings: list[str]) -> _GridProperties:
                     warnings.append(_BLOCK_WARNINGS[tag])
                 collect(child, grid, inside)
             elif inside and tag == extent_tag:
+                if extent_seen:
+                    # Keep the first direct coordinate for inspection only.
+                    warnings.append("invalid-table-grid")
+                    continue
+                extent_seen = True
                 try:
                     width = int(child.get(qn("w:val"), ""))
                 except ValueError:
@@ -464,7 +470,8 @@ def _grid_properties(unit: Any, warnings: list[str]) -> _GridProperties:
             elif inside and not row and tag in (qn("w:hMerge"), qn("w:vMerge")):
                 mode = child.get(qn("w:val"), "continue")
                 grid.continuation |= mode != "restart"
-                if mode not in ("restart", "continue"):
+                previous = grid.horizontal if tag == qn("w:hMerge") else grid.vertical
+                if previous is not None or mode not in ("restart", "continue"):
                     warnings.append("ambiguous-merged-cell")
                 elif tag == qn("w:hMerge"):
                     grid.horizontal = mode

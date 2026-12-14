@@ -329,9 +329,14 @@ def test_legacy_merge_on_gn_header_withholds_association(tmp_path):
     assert doc.coverage is Coverage.COMPLETE
 
 
-def test_orphan_empty_continuation_also_blocks_gn_association(tmp_path):
+@pytest.mark.parametrize(
+    "props",
+    [_IMPLICIT, _IMPLICIT + _HSTART, "<w:vMerge/>" + _VSTART],
+    ids=["orphan", "conflicting-horizontal", "conflicting-vertical"],
+)
+def test_ambiguous_empty_continuation_blocks_gn_association(tmp_path, props):
     header = _cell("ID") + _cell("功能描述") + _cell("备注")
-    data = _cell("", _IMPLICIT) + _cell("Delay2s") + _cell("Remarks")
+    data = _cell("", props) + _cell("Delay2s") + _cell("Remarks")
     doc, (result,) = _check(tmp_path, [header, data], _GN, cols=3, heading=True)
     _assert_unlinked(result)
     assert doc.limited_table_indices == {0}
@@ -384,3 +389,22 @@ def test_legacy_merge_outside_description_leaves_valid_association(tmp_path):
     assert result.comparison_state is ComparisonState.SAME
     (description,) = [e for e in result.evidence if e.match_type is MatchType.TABLE_DESCRIPTION]
     assert description.block_id == "t0r1c2:table-cell:p0"
+
+
+@pytest.mark.parametrize(
+    "leading",
+    [
+        _cell("ID", _SPAN + '<w:gridSpan w:val="1"/>'),
+        f'<w:trPr>{_BEFORE}<w:gridBefore w:val="1"/></w:trPr>',
+    ],
+    ids=["span", "before"],
+)
+def test_duplicate_grid_properties_cannot_reassign_remarks(tmp_path, leading):
+    # Non-conforming duplicate declarations. Keep first coordinates for inspection only.
+    header = _cell("ID", _SPAN) + _cell("功能描述") + _cell("备注")
+    data = leading + _cell("Delay2s") + _cell("Remarks")
+    doc, (result,) = _check(tmp_path, [header, data], _GN, heading=True)
+    _assert_unlinked(result)
+    assert result.evidence[1].block_id == "t0r1c2:table-cell:p0"
+    assert "invalid-table-grid" in doc.warnings
+    assert doc.limited_table_indices == {0}
