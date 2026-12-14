@@ -4655,3 +4655,61 @@ def test_busy_reload_retry_cannot_confirm_an_unreadable_primary(
         window.results[0].check_item == latest[0]
         and window.results[0].status is CheckStatus.CONFIGURED
     )
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_market_save_detects_stale_review_even_without_edits(
+    f12_window, qapp, monkeypatch, dirty, unreadable
+):
+    from pathlib import Path
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    window, _ = f12_window
+    window.apply_market_catalog(app.delete_market(app.prepare_market_deletion("IT")).catalog)
+    document = _document(_block("body:p0", "最新"))
+    window.set_document(document)
+    window._run_button.click()
+    assert _process_until(
+        qapp, lambda: window.state is UiState.COMPLETED and not window._active_threads
+    )
+    assert window.results and window._summary_cards_row.isVisible()
+    page = window._management_page
+    window._nav_tabs.setCurrentIndex(1)
+    if dirty:
+        _market_action(page, "禁用").click()
+    draft = page.current_items()
+    latest = (_item("latest", "最新"),)
+    app.save_market_baseline("UK", latest)
+    primary = store.market_baseline_path(store.default_path(), "UK")
+    read = Path.read_bytes
+
+    def deny(file):
+        if file == primary:
+            raise PermissionError("primary unavailable")
+        return read(file)
+
+    messages = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: messages.append(args[-1]))
+    with monkeypatch.context() as patch:
+        if unreadable:
+            patch.setattr(Path, "read_bytes", deny)
+        _market_action(page, "保存基准").click()
+    assert messages and ("无法确认" if unreadable else "另一实例") in messages[-1]
+    window._nav_tabs.setCurrentIndex(0)
+    assert window._market_reload_required and window.state is UiState.READY
+    assert window._document is document and window._has_pending_draft() is dirty
+    assert page.current_items() == draft and not window.results
+    assert window._result_list.count() == 0 and not window._detail_view.toPlainText()
+    assert window._summary_cards_row.isHidden() and not window._run_button.isEnabled()
+    assert "重新加载" in window._scope_label.text()
+    assert ("草稿" in window.statusBar().currentMessage()) is dirty
+    assert app.load_market_baseline("UK").items == latest
+    if dirty:
+        _answer_market_delete(QMessageBox.StandardButton.Yes, [])
+    _market_action(window, "重新加载基准").click()
+    assert window._check_items == latest and window._run_button.isEnabled()

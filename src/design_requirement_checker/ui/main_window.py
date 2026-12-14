@@ -2392,23 +2392,24 @@ class MainWindow(QMainWindow):
             )
             self.statusBar().showMessage("市场存储正被使用 — 草稿未保存")
             return False
-        except application.MarketBaselineSnapshotUnconfirmed:
-            QMessageBox.critical(
-                self,
-                "无法确认基准文件状态",
-                "无法确认当前市场的基准文件状态，草稿仍保留在本窗口。\n"
-                "请先记录要保留的编辑，检查主基准文件和权限后重新加载市场。",
+        except (
+            application.MarketBaselineSnapshotUnconfirmed,
+            application.MarketBaselineConflict,
+        ) as exc:
+            changed = isinstance(exc, application.MarketBaselineConflict)
+            self._require_market_reload(changed=changed)
+            title = "基准已变更" if changed else "无法确认基准文件状态"
+            reason = (
+                "当前市场的已保存基准可能已被另一实例更改。"
+                if changed
+                else "无法确认当前市场的基准文件状态，请检查主备文件权限。"
             )
-            self.statusBar().showMessage("无法确认基准文件状态 — 草稿未保存")
-            return False
-        except application.MarketBaselineConflict:
-            QMessageBox.critical(
-                self,
-                "基准已变更",
-                "当前市场的已保存基准可能已被另一实例更改。草稿仍保留在本窗口。\n"
-                "请先记录要保留的编辑，再点击「重新加载基准」。",
-            )
-            self.statusBar().showMessage("基准已变更 — 草稿未保存")
+            dirty = self._has_pending_draft()
+            if dirty:
+                reason += "草稿仍保留在本窗口，请先记录要保留的编辑。"
+            QMessageBox.critical(self, title, reason + "\n请点击「重新加载基准」。")
+            action = "草稿未保存" if dirty else "请重新加载基准"
+            self.statusBar().showMessage(f"{title} — {action}")
             return False
         except UnsupportedBaselineSchemaError:
             QMessageBox.critical(

@@ -485,7 +485,9 @@ the checklist. Both controller families use the same entry point.
   complete an explicit reload while the primary cannot be checked.
 - Before saving, compare the loaded baseline with the current market
   baseline under the market transaction lock. If the saved baseline has
-  changed, refuse to overwrite it and retain the draft. To resume editing
+  changed, refuse to overwrite it and retain the draft. A conflicting
+  or unconfirmed saved snapshot invalidates the displayed review even
+  when Save was clicked without editing the checklist. To resume editing
   from the latest baseline, record the draft edits and click
   `重新加载基准`.
 - A readable backup remains available for review when the file pair
