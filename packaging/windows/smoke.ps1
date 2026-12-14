@@ -69,9 +69,39 @@ function Find-SmokeName($parent, $name) {
     $parent.FindFirst($subtree, $condition)
 }
 
+# Windows Server can expose native file picker controls as generic UIA panes.
+# Match both ID and class inside this application's dialog. The outer combo
+# boxes share the edit's ID, and a file list item can share the Open button ID.
+function Find-PickerControl($id, $className) {
+    foreach ($control in $dialog.FindAll($subtree, $ownProcess)) {
+        $item = $control.Current
+        if ($item.AutomationId -eq $id -and $item.ClassName -eq $className -and
+            $item.NativeWindowHandle -ne 0) { return $control }
+    }
+}
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SmokePicker {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam,
+        string text, uint flags, uint timeout, out UIntPtr result);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
+    public static void Choose(int edit, int open, string path) {
+        const uint WM_SETTEXT = 0x000C, BM_CLICK = 0x00F5, SMTO_ABORTIFHUNG = 2;
+        UIntPtr result;
+        if (SendMessageTimeout(new IntPtr(edit), WM_SETTEXT, IntPtr.Zero, path,
+                SMTO_ABORTIFHUNG, 5000, out result) == IntPtr.Zero || result == UIntPtr.Zero)
+            throw new InvalidOperationException("Could not set the file name.");
+        if (!PostMessage(new IntPtr(open), BM_CLICK, IntPtr.Zero, IntPtr.Zero))
+            throw new InvalidOperationException("Could not request Open.");
+    }
+}
+'@
+
 $windows = [System.Windows.Automation.TreeScope]::Children
-$button = [System.Windows.Automation.ControlType]::Button
-$edit = [System.Windows.Automation.ControlType]::Edit
 $app = Start-Process -FilePath $exe -WorkingDirectory $env:RUNNER_TEMP -PassThru
 $ownProcess = [System.Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty, $app.Id)
 $picker = [PowerShell]::Create()
@@ -99,26 +129,9 @@ try {
             }
         }
     }
-    $id = $element::AutomationIdProperty
-    $file = Wait-SmokeControl 'file name' {
-        $field = $dialog.FindFirst($subtree, [System.Windows.Automation.PropertyCondition]::new($id, '1148'))
-        if ($field) {
-            if ($field.Current.ControlType -ne $edit) {
-                $child = $field.FindFirst($subtree, [System.Windows.Automation.PropertyCondition]::new($element::ControlTypeProperty, $edit))
-                if ($child) { $field = $child }
-            }
-            if ($field.GetCurrentPropertyValue($element::IsValuePatternAvailableProperty)) { return $field }
-        }
-    }
-    $file.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($sample)
-    $open = Wait-SmokeControl 'open file' {
-        $byId = [System.Windows.Automation.PropertyCondition]::new($id, '1')
-        foreach ($control in $dialog.FindAll($subtree, $byId)) {
-            if ($control.Current.ControlType -eq $button -and
-                $control.GetCurrentPropertyValue($element::IsInvokePatternAvailableProperty)) { return $control }
-        }
-    }
-    $open.GetCurrentPattern($invoke).Invoke()
+    $file = Wait-SmokeControl 'file name' { Find-PickerControl '1148' 'Edit' }
+    $open = Wait-SmokeControl 'open file' { Find-PickerControl '1' 'Button' }
+    [SmokePicker]::Choose($file.Current.NativeWindowHandle, $open.Current.NativeWindowHandle, $sample)
     $run = Wait-SmokeControl 'enabled verification button' { Find-SmokeName $main '开始核查' }
     $null = $picker.EndInvoke($pending)
     if ($picker.HadErrors) { throw 'The packaged import command failed.' }

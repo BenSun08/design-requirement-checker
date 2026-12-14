@@ -56,3 +56,23 @@ def test_windows_smoke_guards_synthetic_profile_and_checks_results():
     assert "qwindows.dll" in script and "python313.dll" in script
     assert "$app.ExitCode -ne 0" in script
     assert "(Get-FileHash $sample -Algorithm SHA256).Hash -ne $before" in script
+
+
+def test_windows_smoke_handles_native_picker_controls_exposed_as_panes():
+    # Hosted Windows reported three nested controls with ID 1148, plus a list item
+    # and a button with ID 1. Neither required control offered its usual UIA role.
+    script = (Path(__file__).resolve().parents[1] / "packaging/windows/smoke.ps1").read_text(
+        encoding="utf-8-sig"
+    )
+    assert "Find-PickerControl '1148' 'Edit'" in script
+    assert "Find-PickerControl '1' 'Button'" in script
+    selector = script.split("function Find-PickerControl", 1)[1].split("\n}", 1)[0]
+    assert "$dialog.FindAll($subtree, $ownProcess)" in selector
+    assert ".AutomationId" in selector and ".ClassName" in selector
+    assert ".NativeWindowHandle -ne 0" in selector
+    assert ".ControlType" not in selector
+    assert "WM_SETTEXT" in script and "BM_CLICK" in script
+    assert "SendMessageTimeout" in script
+    choose = script.index("[SmokePicker]::Choose(")
+    assert script.index("Wait-SmokeControl 'file picker'") < choose
+    assert choose < script.index("Wait-SmokeControl 'enabled verification button'")
