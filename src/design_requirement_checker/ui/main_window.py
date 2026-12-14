@@ -2416,10 +2416,11 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("基准版本不兼容 — 未保存")
             return False
         except (OSError, ValueError) as exc:
+            reason = "基准读写权限不足" if isinstance(exc, PermissionError) else "磁盘写入错误"
             QMessageBox.critical(
                 self,
                 "基准保存失败",
-                f"基准读写失败：{exc}\n\n请检查主文件和备份文件的权限后重试。草稿仍保留。",
+                f"{reason}：{exc}\n\n请检查磁盘空间和主备文件权限后重试。草稿仍保留。",
             )
             self.statusBar().showMessage("基准保存失败 — 未变更")
             return False

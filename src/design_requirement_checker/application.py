@@ -332,10 +332,10 @@ class BaselineLoadResult:
         return self.source in ("backup", "load-error") and self.damaged_files is None
 
 
-def load_baseline_from(path: Path) -> BaselineLoadResult:
+def load_baseline_from(path: Path, *, observe_pair: bool = False) -> BaselineLoadResult:
     """Load a baseline snapshot from ``path``.
 
-    Wraps :func:`baseline_store.load_baseline` and converts any persistent
+    Wraps :func:`baseline_store.load_baseline_with_provenance` and converts any persistent
     failure into an explicit error rather than propagating exceptions. On
     success returns the item tuple (immutable snapshot), baseline_id, and
     the source token indicating whether it came from primary or backup.
@@ -350,11 +350,11 @@ def load_baseline_from(path: Path) -> BaselineLoadResult:
     """
     from design_requirement_checker.baseline_store import (
         UnsupportedBaselineSchemaError,
-        load_baseline,
+        load_baseline_with_provenance,
     )
 
     try:
-        items, baseline_id, source = load_baseline(Path(path))
+        read = load_baseline_with_provenance(Path(path))
     except UnsupportedBaselineSchemaError as exc:
         return BaselineLoadResult(
             items=None,
@@ -362,19 +362,23 @@ def load_baseline_from(path: Path) -> BaselineLoadResult:
             source="unsupported-schema",
             error=str(exc),
         )
-    except (OSError, ValueError) as exc:
-        return BaselineLoadResult(
-            items=None,
-            baseline_id=None,
-            source="load-error",
-            error=str(exc),
-        )
-    return BaselineLoadResult(
-        items=items,
-        baseline_id=baseline_id,
-        source=source.value,
-        error=None,
-    )
+    except OSError as exc:
+        return BaselineLoadResult(None, None, "load-error", str(exc))
+    except ValueError as exc:
+        loaded = BaselineLoadResult(None, None, "load-error", str(exc))
+    else:
+        loaded = BaselineLoadResult(read.items, read.baseline_id, read.source.value, None)
+        if read.primary_unreadable:
+            # A second successful read cannot verify the earlier fallback.
+            return loaded
+    if observe_pair and loaded.source in ("backup", "load-error"):
+        try:
+            return replace(loaded, damaged_files=baseline_store.observe_baseline_pair(path))
+        except (OSError, ValueError):
+            if loaded.source != "backup":
+                raise
+            # Keep an unconfirmed backup viewable, without authorizing a save.
+    return loaded
 
 
 def save_baseline_to(
@@ -405,20 +409,7 @@ def save_baseline_to(
 
 
 def _load_market_snapshot(path: Path) -> BaselineLoadResult:
-    loaded = load_baseline_from(path)
-    # When the primary is valid, a backup rotation alone does not change
-    # the loaded baseline. A recovery save also depends on the damaged pair.
-    if loaded.source in ("backup", "load-error"):
-        try:
-            pair = baseline_store.observe_baseline_pair(path)
-        except (OSError, ValueError):
-            if loaded.source != "backup":
-                raise
-            # The backup is usable for review even when the pair cannot be
-            # confirmed for saving.
-            return loaded
-        return replace(loaded, damaged_files=pair)
-    return loaded
+    return load_baseline_from(path, observe_pair=True)
 
 
 class MarketBaselineConflict(ValueError):
@@ -468,7 +459,9 @@ def save_market_baseline(
             raise ValueError("; ".join(error.message for error in validation.errors))
         baseline_store.reconcile_legacy_before_market_save(legacy_path, workspace, market)
         try:
-            _, existing_id, _ = baseline_store.load_baseline(path)
+            existing_id = baseline_store.load_baseline_with_provenance(
+                path, for_save=True
+            ).baseline_id
         except baseline_store.UnsupportedBaselineSchemaError:
             raise
         except ValueError:

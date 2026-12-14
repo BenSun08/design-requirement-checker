@@ -351,6 +351,7 @@ class BaselineRead:
     source: BaselineLoadSource
     path: Path | None = None
     sha256: str | None = None
+    primary_unreadable: bool = False
 
 
 def load_baseline(
@@ -381,7 +382,7 @@ def load_baseline(
     return loaded.items, loaded.baseline_id, loaded.source
 
 
-def load_baseline_with_provenance(primary_path: Path) -> BaselineRead:
+def load_baseline_with_provenance(primary_path: Path, *, for_save: bool = False) -> BaselineRead:
     """Load using the normal recovery policy and identify the bytes actually read."""
     primary_path = Path(primary_path)
     backup_path = _backup_path(primary_path)
@@ -392,14 +393,18 @@ def load_baseline_with_provenance(primary_path: Path) -> BaselineRead:
     ):
         try:
             loaded = _try_load_file(path)
-        except FileNotFoundError:
-            continue
         except OSError as exc:
+            if isinstance(exc, FileNotFoundError) and not _occupied(path):
+                continue
+            if for_save:
+                raise
             read_error = exc
             continue  # A readable backup is still available for review.
         if loaded is not None:
             baseline_id, items, raw = loaded
-            return BaselineRead(items, baseline_id, source, path, _digest(raw))
+            return BaselineRead(
+                items, baseline_id, source, path, _digest(raw), read_error is not None
+            )
 
     if read_error is not None:
         raise read_error

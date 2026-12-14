@@ -2728,3 +2728,38 @@ def test_legacy_assignment_without_stage_identity(f11_legacy_root, state):
         else:
             assert stage.samefile(italy)
     assert workspace.read_bytes() == original and legacy.read_bytes() == raw and not uk.exists()
+
+
+@pytest.mark.parametrize("fail_at", [1, 2])
+def test_market_save_single_primary_failure_never_adopts_backup_id(
+    f11_legacy_root, monkeypatch, fail_at
+):
+    from pathlib import Path
+
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    _, _, _, path, _ = f11_legacy_root
+    app.initialize_market_catalog()
+    store.save_baseline(path, (), "previous")
+    store.save_baseline(path, (), "current")
+    before = _pair_snapshot(path)
+    saved = app.load_market_baseline("UK")
+    read = Path.read_bytes
+    calls = 0
+
+    def once(file):
+        nonlocal calls
+        if file == path:
+            calls += 1
+            if calls == fail_at:
+                raise PermissionError("transient read")
+        return read(file)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", once)
+        with pytest.raises((OSError, app.MarketBaselineSnapshotUnconfirmed)):
+            app.save_market_baseline("UK", (), expected=saved)
+    assert calls >= fail_at
+    assert _pair_snapshot(path) == before
+    assert app.save_market_baseline("UK", (), expected=saved) == "current"
