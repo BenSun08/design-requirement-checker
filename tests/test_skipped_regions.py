@@ -194,6 +194,43 @@ def test_historical_header_reference_does_not_report_current_header_content(tmp_
     assert alarm.comparison_state is ComparisonState.SAME
 
 
+@pytest.mark.parametrize("part", PARTS)
+@pytest.mark.parametrize("container", ["control", "custom", "nested"])
+def test_current_section_in_an_excluded_block_still_reports_its_parts(tmp_path, part, container):
+    path = fixtures.build_skipped_part(tmp_path / "block.docx", part, "chunk")
+    doc = Word(path)
+    doc.add_section()
+    paragraph = doc.sections[0]._sectPr.getparent().getparent()
+    block = parse_xml(f"<w:customXml {fixtures.NSDECL} w:element='Note'/>")
+    if container != "control":
+        block.append(paragraph)
+    if container != "custom":
+        control = parse_xml(f"<w:sdt {fixtures.NSDECL}><w:sdtContent/></w:sdt>")
+        control[0].append(paragraph if container == "control" else block)
+        block = control
+    if container == "nested":
+        _wrap_element(paragraph)
+    doc.element.body.insert(0, block)
+    doc.save(path)
+    document, alarm = _review(path)
+    assert document.coverage is Coverage.LIMITED
+    assert f"{part.split('_')[-1]}-content-not-checked" in document.warnings
+    assert document.body_gaps == {0} and not document.limited_table_indices
+    assert alarm.status is CheckStatus.CONFIGURED
+    assert alarm.comparison_state is ComparisonState.SAME
+
+
+def test_table_paragraph_is_not_a_current_section_break(tmp_path):
+    path = fixtures.build_skipped_part(tmp_path / "cell.docx", "header", "hyphen")
+    doc = Word(path)
+    # Word ignores a section break in a table. It must not become a body section.
+    doc.tables[0].cell(1, 1).paragraphs[0]._p.get_or_add_pPr().append(doc.sections[0]._sectPr)
+    doc.save(path)
+    document, alarm = _review(path)
+    assert "header-content-not-checked" not in document.warnings
+    assert alarm.comparison_state is ComparisonState.SAME
+
+
 @pytest.mark.parametrize("change", ["grid", "exceptions", "section"])
 def test_prior_grid_or_property_snapshot_is_not_current(tmp_path, change):
     path = fixtures.build_skipped_part(tmp_path / "table.docx", "continuation", "empty")

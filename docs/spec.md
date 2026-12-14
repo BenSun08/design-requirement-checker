@@ -354,6 +354,9 @@ scope. Header and footer variants
 containing only block content controls are also excluded and reported.
 Compatibility branches in or around current section properties limit
 coverage. This includes final body sections and paragraph section breaks.
+Body-level content controls and custom XML may enclose section breaks.
+Inspect those references while retaining the block omission. Do not
+take section breaks from table cells or text boxes.
 Check each internally referenced header and footer for excluded content
 without selecting a branch, extracting its text or introducing a body
 gap. Historical section properties are outside that lookup. Only GN

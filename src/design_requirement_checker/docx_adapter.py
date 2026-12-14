@@ -975,12 +975,19 @@ def _section_children(parent: Any, *tags: str) -> Iterator[Any]:
             yield child
 
 
-def _current_sections(body: Any) -> Iterator[Any]:
-    # A section ends at the body or a paragraph. Never read historical snapshots.
-    yield from _section_children(body, qn("w:sectPr"))
-    for paragraph in _section_children(body, qn("w:p")):
-        for properties in _section_children(paragraph, qn("w:pPr")):
-            yield from _section_children(properties, qn("w:sectPr"))
+def _current_sections(container: Any) -> Iterator[Any]:
+    """Find final and paragraph sections, without entering tables or prior revisions."""
+    if container.tag == qn("w:body"):
+        yield from _section_children(container, qn("w:sectPr"))
+    for block in _section_children(container, qn("w:p"), qn("w:customXml"), qn("w:sdt")):
+        if block.tag == qn("w:p"):
+            for properties in _section_children(block, qn("w:pPr")):
+                yield from _section_children(properties, qn("w:sectPr"))
+        elif block.tag == qn("w:sdt"):
+            for content in _section_children(block, qn("w:sdtContent")):
+                yield from _current_sections(content)
+        else:
+            yield from _current_sections(block)
 
 
 def _collect_header_footer_warnings(doc: Any, warnings: list[str]) -> None:
