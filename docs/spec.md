@@ -320,7 +320,11 @@ produce a coverage warning. Table grid and table property exception
 revisions limit the containing top-level table. Extraction reads the
 current properties and keeps prior property snapshots outside the checked
 scope. Header and footer variants
-containing only block content controls are also excluded and reported. Only GN
+containing only block content controls are also excluded and reported.
+Compatibility branches in current section properties limit coverage.
+Check each internally referenced header and footer for excluded content
+without selecting a branch, extracting its text or introducing a body
+gap. Historical section properties are outside that lookup. Only GN
 description comparison combines paragraphs within a reliably identified cell.
 
 ## 8. Review workspace UX

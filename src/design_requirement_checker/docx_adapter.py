@@ -42,6 +42,7 @@ from docx.opc.exceptions import PackageNotFoundError
 from docx.oxml import OxmlElement
 from docx.oxml.exceptions import InvalidXmlError as OxmlInvalidXmlError
 from docx.oxml.ns import qn
+from docx.parts.hdrftr import FooterPart, HeaderPart
 from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
@@ -807,6 +808,19 @@ def _collect_header_footer_warnings(doc: Any, warnings: list[str]) -> None:
     of a linked container would create a part in the in-memory package.
     """
     for section in doc.sections:
+        # python-docx only exposes direct references. Inspect every alternative
+        # at this level, ignoring old section snapshots and external targets.
+        for alternate in section._sectPr.iterchildren(_ALTERNATE):
+            warnings.append(_BLOCK_WARNINGS[_ALTERNATE])
+            for ref in _alternate_members(alternate):
+                if ref.tag not in (qn("w:headerReference"), qn("w:footerReference")):
+                    continue
+                target = doc.part.related_parts.get(ref.get(qn("r:id")))
+                if isinstance(target, (HeaderPart, FooterPart)) and _has_excluded_content(
+                    target.element
+                ):
+                    side = "header" if isinstance(target, HeaderPart) else "footer"
+                    warnings.append(f"{side}-content-not-checked")
         variants = (
             (section.header, "header"),
             (section.first_page_header, "header"),

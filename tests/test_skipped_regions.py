@@ -1,5 +1,7 @@
 """Coverage in regions deliberately omitted from searchable body text."""
 
+from copy import deepcopy
+
 import fixture_factory as fixtures
 import pytest
 from docx import Document as Word
@@ -76,6 +78,60 @@ def test_empty_or_formatting_only_region_is_not_content(tmp_path, part, content)
     assert document.coverage is Coverage.COMPLETE and not document.warnings
     assert not document.limited_table_indices
     assert alarm.status is CheckStatus.CONFIGURED
+    assert alarm.comparison_state is ComparisonState.SAME
+
+
+def _wrap_reference(section, side, *, nested=False):
+    """Retain the real internal relationship, beyond python-docx's direct lookup."""
+    reference = section.find(qn(f"w:{side}Reference"))
+    alternative = parse_xml(
+        "<mc:AlternateContent "
+        'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+        'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">'
+        '<mc:Choice Requires="w14"/><mc:Fallback/></mc:AlternateContent>'
+    )
+    section.replace(reference, alternative)
+    alternative[0].append(deepcopy(reference))
+    if nested:
+        alternative[1].append(deepcopy(alternative))
+    else:
+        alternative[1].append(reference)
+    return alternative
+
+
+@pytest.mark.parametrize("part", PARTS)
+@pytest.mark.parametrize("content", ["chunk", "hyphen", "layout"])
+def test_compatible_section_references_are_reported_without_a_body_gap(tmp_path, part, content):
+    path = fixtures.build_skipped_part(tmp_path / "refs.docx", part, content)
+    doc = Word(path)
+    side = part.split("_")[-1]
+    _wrap_reference(doc.element.body.sectPr, side, nested=content == "hyphen")
+    doc.save(path)
+    document, alarm = _review(path)
+    assert document.coverage is Coverage.LIMITED
+    expected = {"alternate-content-excluded"}
+    if content != "layout":
+        expected.add(f"{side}-content-not-checked")
+    assert set(document.warnings) == expected
+    assert not document.limited_table_indices and not document.body_gaps
+    assert alarm.status is CheckStatus.CONFIGURED
+    assert alarm.comparison_state is ComparisonState.SAME
+
+
+def test_historical_header_reference_does_not_report_current_header_content(tmp_path):
+    path = fixtures.build_skipped_part(tmp_path / "prior.docx", "header", "chunk")
+    doc = Word(path)
+    section = doc.element.body.sectPr
+    alternate = _wrap_reference(section, "header")
+    change = parse_xml(
+        f'<w:sectPrChange {fixtures.NSDECL} w:id="7" w:author="A"><w:sectPr/></w:sectPrChange>'
+    )
+    change[0].append(alternate)
+    section.append(change)
+    doc.save(path)
+    document, alarm = _review(path)
+    assert document.warnings == ("tracked-revisions-unsupported",)
+    assert not document.body_gaps and not document.limited_table_indices
     assert alarm.comparison_state is ComparisonState.SAME
 
 
