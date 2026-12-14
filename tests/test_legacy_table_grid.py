@@ -672,3 +672,52 @@ def test_ignored_offset_does_not_expand_the_grid_for_the_next_row(tmp_path):
     assert doc.blocks[0].location.cell == TableCellCoordinates(0, 0, 0)
     assert keep.evidence[0].location.cell == TableCellCoordinates(0, 1, 0)
     assert doc.warnings == ("invalid-table-grid",)
+
+
+@pytest.mark.parametrize(
+    "case,expected_column",
+    [
+        ("empty-choices", 0),
+        ("old-grid", 0),
+        ("equal-columns", 0),
+        ("equal-grids", 0),
+        ("nested", 0),
+        ("different-columns", 6),
+        ("different-grids", 6),
+        ("absent-grid", 6),
+        ("duplicate", 6),
+    ],
+)
+def test_grid_before_uses_only_an_agreed_current_grid_width(tmp_path, case, expected_column):
+    source = WordDocument()
+    source.add_paragraph("GN36：ALARM")
+    table = source.add_table(0, 3)._tbl
+    column = '<w:gridCol w:w="2000"/>'
+    grid = f"<w:tblGrid>{column * 3}</w:tblGrid>"
+    wide = f"<w:tblGrid>{column * 8}</w:tblGrid>"
+    if case in ("equal-grids", "different-grids", "absent-grid", "duplicate"):
+        other = {"equal-grids": grid, "different-grids": wide, "absent-grid": "", "duplicate": grid}
+        choice = _node(_alternate(grid, fallback=other[case]))
+        if case == "duplicate":
+            table.append(choice)
+        else:
+            table.replace(table.tblGrid, choice)
+    elif case in ("old-grid", "empty-choices"):
+        old = f'<w:tblGridChange w:id="4">{wide}</w:tblGridChange>'
+        table.tblGrid.append(_node(_alternate(old if case == "old-grid" else "", fallback="")))
+    else:
+        fallback = _alternate(column, fallback=column) if case == "nested" else column
+        count = 6 if case == "different-columns" else 1
+        table.tblGrid.replace(
+            table.tblGrid[0], _node(_alternate(column * count, fallback=fallback))
+        )
+    header = _cell("ID") + _cell("功能描述") + _cell("备注")
+    table.append(_node(f"<w:tr>{header}</w:tr>"))
+    offset = '<w:trPr><w:gridBefore w:val="6"/></w:trPr>'
+    table.append(_node(f"<w:tr>{offset}{_cell('KEEP')}{_cell('Delay2s')}</w:tr>"))
+    doc, (alarm, keep) = _check_document(tmp_path, source, _GN, _KEEP)
+    _assert_unlinked(alarm)
+    assert doc.coverage is Coverage.LIMITED and doc.limited_table_indices == {0}
+    assert keep.evidence[0].location.cell == TableCellCoordinates(0, 1, expected_column)
+    assert alarm.evidence[1].location.cell == TableCellCoordinates(0, 1, expected_column + 1)
+    assert ("invalid-table-grid" in doc.warnings) is (expected_column == 0 or case == "duplicate")

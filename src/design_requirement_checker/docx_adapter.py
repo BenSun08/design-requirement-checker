@@ -810,6 +810,32 @@ def _uncertain_grid_width(warnings: list[str]) -> bool:
     return "ambiguous-alternate-grid" in warnings or "invalid-table-grid" in warnings
 
 
+def _grid_widths(parent: Any, tag: str) -> tuple[int, ...] | None:
+    """Return widths of current grids, or unit widths of their columns.
+
+    Only same-level declarations contribute. An old grid inside tblGridChange
+    cannot enlarge the current grid. Disagreement leaves the bound unknown.
+    """
+    widths: list[int] = []
+    for child in parent.iterchildren(tag, _ALTERNATE):
+        if child.tag == _ALTERNATE:
+            options = {
+                _grid_widths(branch, tag)
+                for branch in child.iterchildren(_MC + "Choice", _MC + "Fallback")
+            }
+            if len(options) != 1 or (agreed := options.pop()) is None:
+                return None
+            widths.extend(agreed)
+        elif tag == qn("w:tblGrid"):
+            columns = _grid_widths(child, qn("w:gridCol"))
+            if columns is None:
+                return None
+            widths.append(len(columns))
+        else:
+            widths.append(1)
+    return tuple(widths)
+
+
 def _collect_table(
     table: Table,
     ancestor_path: tuple[TableCellCoordinates, ...],
@@ -840,12 +866,12 @@ def _collect_table(
         warnings.append("alternate-content-excluded")
     # A direct gridBefore larger than the known grid is ignored.
     # Grid spans may expand it. Do not clamp fallback or inferred coordinates.
-    grids = table._tbl.findall(qn("w:tblGrid"))
+    grids = _grid_widths(table._tbl, qn("w:tblGrid"))
     grid_bound: int | None = None
-    if len(grids) > 1:
+    if grids and len(grids) > 1:
         warnings.append("invalid-table-grid")
-    elif grids and grids[0].find(_ALTERNATE) is None:
-        grid_bound = len(grids[0].findall(qn("w:gridCol"))) or None
+    elif grids:
+        grid_bound = grids[0] or None
     row_index = 0
     vertical: set[tuple[int, int]] = set()
     for tbl_child in table._tbl:
