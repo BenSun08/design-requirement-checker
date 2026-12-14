@@ -129,7 +129,9 @@ def build_gn_description_runs(
 
 def build_gn_grid_table(
     path: Path,
-    layout: Literal["leading-omission", "excluded-cell", "merged-header", "nested-description"],
+    layout: Literal[
+        "leading-omission", "custom-cell", "excluded-cell", "merged-header", "nested-description"
+    ],
 ) -> Path:
     """A description column whose Word grid position can differ from cell order."""
     doc = Document()
@@ -154,6 +156,10 @@ def build_gn_grid_table(
         if layout == "leading-omission":
             row.remove(first_cell)
             row.insert(0, _raw(f'<w:trPr {NSDECL}><w:gridBefore w:val="1"/></w:trPr>'))
+        elif layout == "custom-cell":
+            wrapper = _raw(f'<w:customXml {NSDECL} w:element="hidden"/>')
+            row.replace(first_cell, wrapper)
+            wrapper.append(first_cell)
         else:
             wrapper = _raw(f"<w:sdt {NSDECL}><w:sdtContent/></w:sdt>")
             row.replace(first_cell, wrapper)
@@ -768,5 +774,52 @@ def build_compatibility_gap(
         link = _raw(f'<w:hyperlink {NSDECL} w:anchor="target"/>')
         link.extend(list(paragraph._p))
         paragraph._p.append(link)
+    doc.save(path)
+    return path
+
+
+def build_block_gap(path: Path, level: str, wrapper: str) -> Path:
+    """Wrap a native block or grid unit without changing its contents."""
+    doc = Document()
+    if level == "body":
+        target = doc.add_paragraph("ALARM")._p
+        doc.add_paragraph("KEEP")
+    else:
+        table = doc.add_table(rows=2, cols=3)
+        if level == "nested":
+            table = table.cell(0, 0).add_table(rows=2, cols=3)
+        first = table.cell(0, 0).merge(table.cell(0, 1))
+        first.text = "ALARM"
+        if level == "row":
+            table.cell(1, 2).text = "KEEP"
+            target = table.rows[0]._tr
+        else:
+            table.cell(0, 2).text = "KEEP"
+            target = first.paragraphs[0]._p if level == "paragraph" else first._tc
+    parent = target.getparent()
+    if wrapper in ("alternate", "unequal"):
+        from copy import deepcopy
+
+        outer = _raw(
+            f"<mc:AlternateContent {NSDECL} "
+            'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+            'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">'
+            '<mc:Choice Requires="w14"/><mc:Fallback/></mc:AlternateContent>'
+        )
+        outer[1].append(deepcopy(target))
+        container = outer[0]
+        if wrapper == "unequal":
+            container.append(deepcopy(target))
+    else:
+        outer = _raw(f'<w:customXml {NSDECL} w:element="hidden"/>')
+        container = outer
+        if wrapper == "control":
+            outer = _raw(f"<w:sdt {NSDECL}><w:sdtContent/></w:sdt>")
+            outer[0].append(container)
+        elif wrapper == "revision":
+            outer = _raw(f'<w:ins {NSDECL} w:id="1" w:author="test"/>')
+            outer.append(container)
+    parent.replace(target, outer)
+    container.append(target)
     doc.save(path)
     return path

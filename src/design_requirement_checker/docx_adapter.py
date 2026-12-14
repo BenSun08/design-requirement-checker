@@ -60,14 +60,18 @@ from design_requirement_checker.domain import (
 _ON = frozenset({"true", "1", "on"})
 _OFF = frozenset({"false", "0", "off"})
 _REVISION_TAGS = (qn("w:ins"), qn("w:del"), qn("w:moveFrom"), qn("w:moveTo"))
+_MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+_ALTERNATE = _MC + "AlternateContent"
+_BLOCK_WARNINGS = {
+    _ALTERNATE: "alternate-content-excluded",
+    qn("w:customXml"): "custom-xml-content-excluded",
+    qn("w:sdt"): "content-control-content-excluded",
+    **dict.fromkeys(_REVISION_TAGS, "tracked-revisions-unsupported"),
+}
 #: Paragraph-level structures that can hide visible text but stay outside the
 #: supported extraction scope; each maps to one stable LIMITED warning token.
 _STRUCTURE_WARNINGS: tuple[tuple[str, str], ...] = (
-    # Omit the entire inline wrapper without selecting or combining its branches.
-    (
-        "{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent",
-        "alternate-content-excluded",
-    ),
+    (_ALTERNATE, _BLOCK_WARNINGS[_ALTERNATE]),
     (qn("w:sym"), "symbol-excluded"),
     (qn("w:drawing"), "drawing-content-excluded"),
     (qn("w:pict"), "drawing-content-excluded"),
@@ -78,7 +82,7 @@ _STRUCTURE_WARNINGS: tuple[tuple[str, str], ...] = (
     (qn("w:fldSimple"), "field-code-content-excluded"),
     (qn("w:footnoteReference"), "footnote-or-endnote-content-excluded"),
     (qn("w:endnoteReference"), "footnote-or-endnote-content-excluded"),
-    (qn("w:customXml"), "custom-xml-content-excluded"),
+    (qn("w:customXml"), _BLOCK_WARNINGS[qn("w:customXml")]),
     (qn("w:object"), "embedded-object-excluded"),
     (qn("w:smartTag"), "smart-tag-content-excluded"),
 )
@@ -371,6 +375,33 @@ def _has_visible_text(element: Any) -> bool:
     return any((node.text or "").strip() != "" for node in element.findall(f".//{qn('w:t')}"))
 
 
+def _excluded_extent(element: Any, unit: str, warnings: list[str]) -> int:
+    """Count only same-level rows or grid columns, never nested table descendants."""
+    if element.tag in _BLOCK_WARNINGS:
+        warnings.append(_BLOCK_WARNINGS[element.tag])
+    if element.tag == _ALTERNATE:
+        # Branches replace one another. Count a shared extent only once.
+        sizes: set[int] = set()
+        fallback = 0
+        for branch in element:
+            if branch.tag in (_MC + "Choice", _MC + "Fallback"):
+                size = _excluded_extent(branch, unit, warnings)
+                sizes.add(size)
+                if branch.tag == _MC + "Fallback":
+                    fallback = size
+        if len(sizes) > 1:
+            warnings.append("ambiguous-alternate-grid")
+            return fallback
+        return next(iter(sizes), 0)
+    extent = 0
+    for child in element:
+        if child.tag == unit:
+            extent += child.grid_span if unit == qn("w:tc") else 1
+        elif child.tag in _BLOCK_WARNINGS or child.tag == qn("w:sdtContent"):
+            extent += _excluded_extent(child, unit, warnings)
+    return extent
+
+
 def _collect_table(
     table: Table,
     ancestor_path: tuple[TableCellCoordinates, ...],
@@ -396,13 +427,8 @@ def _collect_table(
         warnings.append("tracked-revisions-unsupported")
     row_index = 0
     for tbl_child in table._tbl:
-        if tbl_child.tag == qn("w:sdt"):
-            warnings.append("content-control-content-excluded")
-            row_index += len(tbl_child.findall(f"{qn('w:sdtContent')}/{qn('w:tr')}"))
-            continue
-        if tbl_child.tag in _REVISION_TAGS:
-            warnings.append("tracked-revisions-unsupported")
-            row_index += len(tbl_child.findall(qn("w:tr")))
+        if tbl_child.tag in _BLOCK_WARNINGS:
+            row_index += _excluded_extent(tbl_child, qn("w:tr"), warnings)
             continue
         if tbl_child.tag != qn("w:tr"):
             continue
@@ -416,16 +442,8 @@ def _collect_table(
                 warnings.append("tracked-revisions-unsupported")
         column_cursor = tbl_child.grid_before
         for row_child in tbl_child:
-            if row_child.tag == qn("w:sdt"):
-                warnings.append("content-control-content-excluded")
-                column_cursor += sum(
-                    cell.grid_span
-                    for cell in row_child.findall(f"{qn('w:sdtContent')}/{qn('w:tc')}")
-                )
-                continue
-            if row_child.tag in _REVISION_TAGS:
-                warnings.append("tracked-revisions-unsupported")
-                column_cursor += sum(cell.grid_span for cell in row_child.findall(qn("w:tc")))
+            if row_child.tag in _BLOCK_WARNINGS:
+                column_cursor += _excluded_extent(row_child, qn("w:tc"), warnings)
                 continue
             if row_child.tag != qn("w:tc"):
                 continue
@@ -487,10 +505,8 @@ def _collect_table(
                         warnings,
                     )
                     nested_index += 1
-                elif child.tag == qn("w:sdt"):
-                    warnings.append("content-control-content-excluded")
-                elif child.tag in _REVISION_TAGS:
-                    warnings.append("tracked-revisions-unsupported")
+                elif child.tag in _BLOCK_WARNINGS:
+                    warnings.append(_BLOCK_WARNINGS[child.tag])
             column_cursor += grid_span
         row_index += 1
 
@@ -532,10 +548,8 @@ def _collect_body(
             if len(warnings) > warning_count or child.find(f".//{qn('w:altChunk')}") is not None:
                 limited_tables.add(table_index)
             table_index += 1
-        elif child.tag == qn("w:sdt"):
-            warnings.append("content-control-content-excluded")
-        elif child.tag in _REVISION_TAGS:
-            warnings.append("tracked-revisions-unsupported")
+        elif child.tag in _BLOCK_WARNINGS:
+            warnings.append(_BLOCK_WARNINGS[child.tag])
     return frozenset(limited_tables)
 
 

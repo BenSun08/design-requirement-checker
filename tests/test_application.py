@@ -498,7 +498,7 @@ class TestGNTableVerification:
         assert description.block_id == "t0r1c1:table-cell:p0"
         assert description.raw_text == "采集ON信号，延时30min；停止驱动（D30）"
 
-    @pytest.mark.parametrize("layout", ["excluded-cell", "merged-header"])
+    @pytest.mark.parametrize("layout", ["excluded-cell", "custom-cell", "merged-header"])
     def test_ambiguous_description_grid_requires_review(self, tmp_path, layout) -> None:
         result = self._verify(fixtures.build_gn_grid_table(tmp_path / "gn.docx", layout))
 
