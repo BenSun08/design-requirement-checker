@@ -195,3 +195,77 @@ def test_math_run_property_is_only_formatting(tmp_path):
     assert alarm.status is CheckStatus.CONFIGURED
     (hit,) = alarm.evidence
     assert hit.matched_span == (0, 5)
+
+
+_XML_METADATA = ["<!--HIDDEN-->", "<?note HIDDEN?>", "<!--one--><?note two?>"]
+
+
+@pytest.mark.parametrize("metadata", _XML_METADATA)
+@pytest.mark.parametrize("split", [False, True])
+def test_xml_metadata_preserves_all_character_data_in_struck_text(tmp_path, metadata, split):
+    doc = Word()
+    paragraph = doc.add_paragraph()
+    run = paragraph.add_run()
+    run.font.strike = True
+    run._r.append(parse_xml(f"<w:t {fixtures.NSDECL}>AL{metadata}X</w:t>"))
+    run.add_text("ARM。")
+    if split:
+        run._r.append(OxmlElement("w:sym"))
+    run._r.append(parse_xml(f"<w:t {fixtures.NSDECL}>AL{metadata}ARM</w:t>"))
+    link = parse_xml(
+        f'<w:hyperlink {fixtures.NSDECL} w:anchor="target"><w:dir w:val="ltr"/></w:hyperlink>'
+    )
+    link[0].append(run._r)
+    paragraph._p.append(link)
+    document, alarm = _verify(tmp_path, doc)
+    (block,) = document.blocks
+    assert block.text == "ALXARM。ALARM"
+    assert block.text_gaps == ((7,) if split else ())
+    assert document.warnings == (("symbol-excluded",) if split else ())
+    assert document.coverage is (Coverage.LIMITED if split else Coverage.COMPLETE)
+    assert alarm.status is CheckStatus.STRUCK_OUT
+    (hit,) = alarm.evidence
+    assert hit.matched_span == (7, 12) and hit.strike_coverage is StrikeCoverage.FULL
+
+
+@pytest.mark.parametrize("metadata", _XML_METADATA)
+def test_xml_metadata_before_a_visible_heading_preserves_the_new_scope(tmp_path, metadata):
+    doc = Word()
+    doc.add_paragraph("GN36：ALARM")
+    doc.add_paragraph().add_run()._r.append(
+        parse_xml(f"<w:t {fixtures.NSDECL}>{metadata}GN37：Other</w:t>")
+    )
+    table = doc.add_table(2, 1)
+    table.cell(0, 0).text = "功能描述"
+    table.cell(1, 0).text = "Delay2s"
+    document, alarm = _verify(tmp_path, doc)
+    assert document.blocks[1].text == "GN37：Other"
+    assert document.coverage is Coverage.COMPLETE and not document.body_gaps
+    assert alarm.comparison_state is ComparisonState.NOT_COMPARED
+    assert [(e.match_type, e.block_id) for e in alarm.evidence] == [
+        (MatchType.EXACT, "body:p0"),
+        (MatchType.EXPECTED_DESCRIPTION, "t0r1c0:table-cell:p0"),
+    ]
+
+
+@pytest.mark.parametrize("part", ["header", "footer", "continuation"])
+@pytest.mark.parametrize("tail", ["HIDDEN", " "])
+def test_skipped_region_character_data_after_xml_metadata(tmp_path, part, tail):
+    doc = Word(fixtures.build_skipped_part(tmp_path / "gn.docx", part, "empty"))
+    if part == "continuation":
+        paragraph = doc.tables[0].rows[2]._tr.tc_lst[0].find(qn("w:p"))
+        warning = "merged-cell-continuation-content-excluded"
+    else:
+        paragraph = getattr(doc.sections[0], part).paragraphs[0]._p
+        warning = f"{part}-content-not-checked"
+    paragraph.append(
+        parse_xml(f"<w:r {fixtures.NSDECL}><w:t><!--HIDDEN--><?note other?>{tail}</w:t></w:r>")
+    )
+    document, alarm = _verify(tmp_path, doc)
+    assert document.warnings == ((warning,) if tail.strip() else ())
+    if part == "continuation" and tail.strip():
+        assert document.limited_table_indices == {0}
+        assert alarm.resolution is Resolution.UNRESOLVED
+    else:
+        assert not document.limited_table_indices
+        assert alarm.comparison_state is ComparisonState.SAME

@@ -565,7 +565,7 @@ def _collect_paragraph(
 def _has_excluded_content(element: Any) -> bool:
     """Count visible nontext and revisions, but not layout or ordinary formatting."""
     return any(
-        node.tag != qn("w:t") or (node.text or "").strip()
+        node.tag != qn("w:t") or any(text.strip() for text in node.xpath("text()"))
         for node in element.iter(qn("w:t"), *_SKIPPED_REGION_MARKERS)
     )
 
@@ -895,6 +895,9 @@ def _collect_body(
 ) -> tuple[frozenset[int], frozenset[int]]:
     body_gaps: set[int] = set()
     body = doc.element.body
+    # Run.text reads only w:t.text. Join character data after XML metadata
+    # in the private parse tree, retaining all Word elements and boundaries.
+    etree.strip_tags(body, etree.Comment, etree.ProcessingInstruction)
     if next(body.iter(qn("w:sectPrChange")), None) is not None:
         warnings.append("tracked-revisions-unsupported")
     if body.findall(f".//{qn('w:altChunk')}"):

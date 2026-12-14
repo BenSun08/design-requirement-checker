@@ -243,6 +243,8 @@ effective strike resolved through the full style chain.
 Directional wrappers (`w:dir` and `w:bdo`) preserve runs in logical source
 order, including runs inside a single hyperlink. They do not reset
 hyperlink nesting or remove boundaries around unsupported content.
+Within `w:t`, retain character data on both sides of XML comments and
+processing instructions. The XML metadata adds no visible text or gap.
 
 Excluded and surfaced as `Coverage.LIMITED` when detected: tracked
 revisions, text boxes, content controls, field codes, footnote/endnote
