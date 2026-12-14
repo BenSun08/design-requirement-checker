@@ -891,3 +891,70 @@ def add_interrupted_paragraph(doc, left: str, omitted: str, right: str, wrapper:
     paragraph._p.append(_raw(xml))
     paragraph.add_run(right)
     return paragraph
+
+
+def build_skipped_part(path: Path, location: str, content: str) -> Path:
+    """Use an explicit section part or a real vMerge continuation with no w:t."""
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    from docx.opc.packuri import PackURI
+    from docx.opc.part import Part
+    from docx.oxml import OxmlElement
+
+    doc = Document()
+    doc.add_paragraph("GN36：ALARM")
+    table = doc.add_table(rows=3, cols=2)
+    table.cell(0, 1).text = "功能描述"
+    table.cell(1, 1).text = "Delay2s"
+    table.cell(1, 0).merge(table.cell(2, 0)).text = "KEEP"
+    if location == "continuation":
+        container = table.rows[2]._tr.tc_lst[0]
+        part = doc.part
+    else:
+        region = getattr(doc.sections[0], location)
+        container = region._element
+        part = region.part
+    paragraph = container.find(qn("w:p"))
+    if content == "chunk":
+        # Add an internal Alternative Format Import Part, never a live URL.
+        imported = Part(PackURI("/word/extra.html"), "text/html", b"<p>HIDDEN</p>", part.package)
+        rid = part.relate_to(imported, RT.A_F_CHUNK)
+        chunk = OxmlElement("w:altChunk")
+        chunk.set(qn("r:id"), rid)
+        container.insert(container.index(paragraph), chunk)
+    elif content == "paragraph-change":
+        paragraph.append(
+            _raw(
+                f'<w:pPr {NSDECL}><w:pPrChange w:id="2" w:author="A">'
+                "<w:pPr><w:keepNext/></w:pPr></w:pPrChange></w:pPr>"
+            )
+        )
+    elif content == "run-change":
+        paragraph.append(
+            _raw(
+                f'<w:r {NSDECL}><w:rPr><w:rPrChange w:id="2" w:author="A">'
+                "<w:rPr><w:strike/></w:rPr></w:rPrChange></w:rPr></w:r>"
+            )
+        )
+    elif content == "hyphen":
+        paragraph.append(_raw(f"<w:r {NSDECL}><w:noBreakHyphen/></w:r>"))
+    elif content == "nested":
+        paragraph.append(
+            _raw(
+                f"<w:sdt {NSDECL}><w:sdtContent><w:r><w:noBreakHyphen/></w:r>"
+                "</w:sdtContent></w:sdt>"
+            )
+        )
+    elif content == "layout":
+        paragraph.append(_raw(f"<w:pPr {NSDECL}><w:keepNext/></w:pPr>"))
+        paragraph.append(_raw(f'<w:bookmarkStart {NSDECL} w:id="2" w:name="b"/>'))
+        paragraph.append(
+            _raw(
+                f"<w:r {NSDECL}><w:rPr><w:b/></w:rPr>"
+                "<w:lastRenderedPageBreak/><w:softHyphen/></w:r>"
+            )
+        )
+        paragraph.append(_raw(f'<w:bookmarkEnd {NSDECL} w:id="2"/>'))
+    elif content != "empty":
+        raise ValueError(content)
+    doc.save(path)
+    return path

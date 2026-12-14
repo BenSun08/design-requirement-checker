@@ -99,8 +99,24 @@ _INLINE_EXCLUSIONS = {
     qn("w:sdt"),
     *(tag for tag, _ in _STRUCTURE_WARNINGS),
 }
-_REVISION_PROPERTIES = {qn("w:trPrChange"), qn("w:tcPrChange"), qn("w:cellMerge")}
+_REVISION_PROPERTIES = {
+    qn("w:rPrChange"),
+    qn("w:pPrChange"),
+    qn("w:sectPrChange"),
+    qn("w:tblPrChange"),
+    qn("w:tblGridChange"),
+    qn("w:tblPrExChange"),
+    qn("w:trPrChange"),
+    qn("w:tcPrChange"),
+}
 _CELL_REVISION_TAGS = {qn("w:cellDel"), qn("w:cellIns"), qn("w:cellMerge")}
+_SKIPPED_REGION_MARKERS = {
+    *_INLINE_EXCLUSIONS,
+    *_REVISION_PROPERTIES,
+    *_CELL_REVISION_TAGS,
+    qn("w:altChunk"),
+    qn("w:noBreakHyphen"),
+}
 #: Known library-level failures of the package-open phase. lxml ships no type
 #: stubs (see the type-ignore on its import); only XMLSyntaxError is used.
 _OPEN_ERRORS: tuple[type[BaseException], ...] = (
@@ -379,10 +395,10 @@ def _collect_paragraph(
 
 
 def _has_excluded_content(element: Any) -> bool:
-    """Skipped parts can contain symbols or other exclusions without a w:t."""
+    """Count visible nontext and revisions, but not layout or ordinary formatting."""
     return any(
-        node.tag in _INLINE_EXCLUSIONS or (node.text or "").strip()
-        for node in element.iter(qn("w:t"), *_INLINE_EXCLUSIONS)
+        node.tag != qn("w:t") or (node.text or "").strip()
+        for node in element.iter(qn("w:t"), *_SKIPPED_REGION_MARKERS)
     )
 
 
@@ -434,7 +450,9 @@ def _collect_table(
     supported scope like body/cell-level content controls and must raise the
     same explicit warning — their text never vanishes silently.
     """
-    if table._tbl.find(f"{qn('w:tblPr')}/{qn('w:tblPrChange')}") is not None:
+    # Property snapshots can occur in the grid or in skipped continuations.
+    # Only the current properties contribute coordinates and searchable text.
+    if next(table._tbl.iter(*_REVISION_PROPERTIES), None) is not None:
         warnings.append("tracked-revisions-unsupported")
     row_index = 0
     for tbl_child in table._tbl:
@@ -449,8 +467,6 @@ def _collect_table(
                 warnings.append("tracked-revisions-unsupported")
                 row_index += 1
                 continue
-            if any(child.tag in _REVISION_PROPERTIES for child in row_properties):
-                warnings.append("tracked-revisions-unsupported")
         column_cursor = tbl_child.grid_before
         for row_child in tbl_child:
             if row_child.tag in _BLOCK_WARNINGS:
@@ -468,9 +484,8 @@ def _collect_table(
                     span_value: str | None = span_el.get(qn("w:val"))
                     grid_span = int(span_value) if span_value else 1
                 properties = {child.tag for child in tc_pr}
-                if properties & (_CELL_REVISION_TAGS | _REVISION_PROPERTIES):
-                    warnings.append("tracked-revisions-unsupported")
                 if properties & _CELL_REVISION_TAGS:
+                    warnings.append("tracked-revisions-unsupported")
                     column_cursor += grid_span
                     continue
                 v_merge = tc_pr.find(qn("w:vMerge"))
@@ -531,6 +546,8 @@ def _collect_body(
 ) -> tuple[frozenset[int], frozenset[int]]:
     body_gaps: set[int] = set()
     body = doc.element.body
+    if next(body.iter(qn("w:sectPrChange")), None) is not None:
+        warnings.append("tracked-revisions-unsupported")
     if body.findall(f".//{qn('w:altChunk')}"):
         # w:altChunk imports external content at render time; it is never
         # extracted and must not allow a silent COMPLETE result.

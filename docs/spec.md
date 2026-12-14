@@ -257,8 +257,11 @@ additional warnings for structures inside the alternatives.
 
 Field markers create a boundary and a field warning even without instruction
 text. Consecutive omissions at one offset share one boundary. Direct result
-runs remain searchable. Headers, footers and merged continuation cells
-also report detected exclusions that contain no text nodes.
+runs remain searchable. All header and footer variants and merged
+continuation cells report detected exclusions even without text nodes.
+These include imported chunks, nonbreaking hyphens and tracked property
+changes. Empty paragraphs, ordinary formatting, bookmarks, discretionary
+hyphens and last-rendered page breaks alone do not limit coverage.
 
 Block custom XML and compatibility alternatives remain outside extraction.
 Within tables their warnings limit the containing top-level table, including
@@ -278,9 +281,11 @@ truncated by an omission
 before its delimiter cannot establish a description comparison. Trailing
 layout whitespace alone does not close a sentence before an omission. Table
 coordinates retain excluded revision positions when numbering subsequent
-rows. Tracked run, paragraph and table property changes also produce a
-coverage warning. Extraction reads the current properties and keeps prior
-property snapshots outside the checked scope. Header and footer variants
+rows. Tracked run, paragraph, section and table property changes also
+produce a coverage warning. Table grid and table property exception
+revisions limit the containing top-level table. Extraction reads the
+current properties and keeps prior property snapshots outside the checked
+scope. Header and footer variants
 containing only block content controls are also excluded and reported. Only GN
 description comparison combines paragraphs within a reliably identified cell.
 
