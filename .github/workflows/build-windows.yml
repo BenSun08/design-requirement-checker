@@ -50,6 +50,11 @@ jobs:
             throw "Expected packaged executable was not produced."
           }
 
+      - name: Run synthetic verification with the packaged application
+        shell: powershell
+        timeout-minutes: 3
+        run: ./packaging/windows/smoke.ps1
+
       - name: Upload portable application
         uses: actions/upload-artifact@v7
         with:
