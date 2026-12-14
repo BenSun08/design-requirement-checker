@@ -30,7 +30,7 @@ code-point indices with half-open ``[start, end)`` ranges.
 import hashlib
 import io
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -136,13 +136,33 @@ class _InvalidStrike:
 _INVALID_STRIKE = _InvalidStrike()
 
 
-def _parse_on_off_element(rpr: Any, tag: str) -> bool | None | _InvalidStrike:
-    """Read an ST_OnOff element (e.g. ``w:strike``, ``w:dstrike``) from an rPr."""
-    if rpr is None:
-        return None
-    element = rpr.find(tag)
-    if element is None:
-        return None
+class _AmbiguousFormatting(Exception):
+    """The possible property declarations do not agree."""
+
+
+def _alternate_members(alternate: Any) -> Iterator[Any]:
+    """Inspect the same markup level across branches, including nested alternatives."""
+    for branch in alternate.iterchildren(_MC + "Choice", _MC + "Fallback"):
+        for child in branch:
+            if child.tag == _ALTERNATE:
+                yield from _alternate_members(child)
+            else:
+                yield child
+
+
+def _style_id(element: Any) -> str:
+    return str(element.get(qn("w:val"), ""))
+
+
+def _default_paragraph_id(style: Any) -> str | None:
+    if style.get(qn("w:type")) == "paragraph" and style.get(qn("w:default")) == "1":
+        style_id: str | None = style.get(qn("w:styleId"))
+        return style_id
+    return None
+
+
+def _parse_on_off_element(element: Any) -> bool | _InvalidStrike:
+    """Compare ST_OnOff values by meaning, including bare elements."""
     val = element.get(qn("w:val"))
     if val is None:
         return True  # a bare element means on
@@ -156,87 +176,151 @@ def _parse_on_off_element(rpr: Any, tag: str) -> bool | None | _InvalidStrike:
 class _StyleResolver:
     """Style-table lookups for effective-strike chain resolution."""
 
-    def __init__(self, doc: Any) -> None:
+    def __init__(self, doc: Any, warnings: list[str]) -> None:
         styles_element = doc.styles.element
+        self.styles = styles_element
+        self.warnings = warnings
         self.style_map: dict[str, Any] = {
             style.get(qn("w:styleId")): style for style in styles_element.findall(qn("w:style"))
         }
-        doc_defaults = styles_element.find(qn("w:docDefaults"))
-        rpr_default = doc_defaults.find(qn("w:rPrDefault")) if doc_defaults is not None else None
-        self.doc_default_run_properties = (
-            rpr_default.find(qn("w:rPr")) if rpr_default is not None else None
-        )
         # The default paragraph style is the one marked w:default="1" — its
         # styleId is not necessarily "Normal" in enterprise templates. When the
         # marker is absent or ambiguous, no default style is fabricated.
-        default_styles = [
-            style
-            for style in styles_element.findall(qn("w:style"))
-            if style.get(qn("w:type")) == "paragraph"
-            and style.get(qn("w:default")) == "1"
-            and style.get(qn("w:styleId")) is not None
+        defaults = [
+            sid
+            for style in self.style_map.values()
+            if (sid := _default_paragraph_id(style)) is not None
         ]
-        self.default_paragraph_style_id: str | None = (
-            default_styles[0].get(qn("w:styleId")) if len(default_styles) == 1 else None
-        )
+        self.default_id = defaults[0] if len(defaults) == 1 else None
+        wrapped = [
+            style
+            for alt in self.styles.iterchildren(_ALTERNATE)
+            for style in _alternate_members(alt)
+            if style.tag == qn("w:style")
+        ]
+        self.wrapped_ids = {style.get(qn("w:styleId")) for style in wrapped}
+        self.wrapped_default = any(_default_paragraph_id(style) is not None for style in wrapped)
+
+    @property
+    def default_paragraph_style_id(self) -> str | None:
+        if self.wrapped_default:
+            return self.property_value(self.styles, (qn("w:style"),), _default_paragraph_id)
+        return self.default_id
+
+    def property_value[T](
+        self, parent: Any, path: tuple[str, ...], decode: Callable[[Any], T]
+    ) -> T | None:
+        """Follow only the current property path, never prior revision snapshots.
+
+        A consumer may select any supported Choice or use the fallback. Accept
+        an explicit setting only when every branch declares the same value.
+        Absence throughout still permits the next layer of inheritance.
+        """
+        value = None
+        for child in parent.iterchildren(path[0], _ALTERNATE):
+            if child.tag == _ALTERNATE:
+                values = {
+                    self.property_value(branch, path, decode)
+                    for branch in child.iterchildren(_MC + "Choice", _MC + "Fallback")
+                }
+                if child.find(_MC + "Fallback") is None:
+                    values.add(None)
+                # Skip unrelated definitions in the styles registry. Within a
+                # used style, warn even if the alternatives affect only bold etc.
+                if values == {None} and parent.tag in (
+                    qn("w:styles"),
+                    _MC + "Choice",
+                    _MC + "Fallback",
+                ):
+                    continue
+                self.warnings.append(_BLOCK_WARNINGS[_ALTERNATE])
+                if len(values) > 1:
+                    raise _AmbiguousFormatting
+                current = next(iter(values), None)
+            elif len(path) > 1:
+                current = self.property_value(child, path[1:], decode)
+            else:
+                current = decode(child)
+            if current is not None:
+                if value is not None and current != value:
+                    raise _AmbiguousFormatting
+                value = current
+        return value
+
+    def _style_entry(
+        self, style_id: str, tag: str
+    ) -> tuple[bool | None | _InvalidStrike, str | None] | None:
+        """Resolve the requested style's declaration or the next style in the chain."""
+
+        def read(style: Any) -> tuple[bool | None | _InvalidStrike, str | None] | None:
+            if style.get(qn("w:styleId")) != style_id:
+                return None
+            value = self.property_value(style, (qn("w:rPr"), tag), _parse_on_off_element)
+            if value is not None:
+                return value, None
+            return None, self.property_value(style, (qn("w:basedOn"),), _style_id)
+
+        if style_id in self.wrapped_ids:
+            return self.property_value(self.styles, (qn("w:style"),), read)
+        style = self.style_map.get(style_id)
+        return read(style) if style is not None else None
 
     def chain_property(self, style_id: str, tag: str) -> tuple[bool | None | _InvalidStrike, str]:
         """Walk a basedOn chain; returns (value, "") or (None, unknown_reason)."""
         visited: set[str] = set()
-        current: Any = self.style_map.get(style_id)
-        if current is None:
-            return (None, "orphan-style-reference")
-        while current is not None:
-            sid: str | None = current.get(qn("w:styleId"))
-            if sid is None or sid in visited:
-                return (None, "style-chain-cycle")
-            visited.add(sid)
-            value = _parse_on_off_element(current.find(qn("w:rPr")), tag)
-            if value is not None:
-                return (value, "")
-            based_on = current.find(qn("w:basedOn"))
+        while style_id not in visited:
+            entry = self._style_entry(style_id, tag)
+            if entry is None:
+                return None, "broken-style-chain" if visited else "orphan-style-reference"
+            visited.add(style_id)
+            value, based_on = entry
             if based_on is None:
-                return (None, "")
-            current = self.style_map.get(based_on.get(qn("w:val")))
-            if current is None:
-                return (None, "broken-style-chain")
-        return (None, "")
+                return value, ""
+            style_id = based_on
+        return None, "style-chain-cycle"
 
 
 def _resolve_run_property(
-    run_properties: Any, paragraph_style_id: str | None, resolver: _StyleResolver, tag: str
+    run: Run, paragraph: Paragraph, resolver: _StyleResolver, tag: str
 ) -> tuple[bool | None | _InvalidStrike, str, str]:
-    direct = _parse_on_off_element(run_properties, tag)
+    direct = resolver.property_value(run._r, (qn("w:rPr"), tag), _parse_on_off_element)
     if direct is not None:
         return direct, "direct", ""
-    character = run_properties.find(qn("w:rStyle")) if run_properties is not None else None
-    style_layers = []
-    if character is not None:
-        style_layers.append((character.get(qn("w:val")), "character-style"))
-    if paragraph_style_id is not None:
-        style_layers.append((paragraph_style_id, "paragraph-style"))
-    default_style = resolver.default_paragraph_style_id
-    if default_style is not None and paragraph_style_id != default_style:
-        style_layers.append((default_style, "paragraph-style"))
-    for style_id, origin in style_layers:
+
+    def style_layers() -> Iterator[tuple[str, str]]:
+        character = resolver.property_value(run._r, (qn("w:rPr"), qn("w:rStyle")), _style_id)
+        if character is not None:
+            yield character, "character-style"
+        explicit = resolver.property_value(paragraph._p, (qn("w:pPr"), qn("w:pStyle")), _style_id)
+        if explicit is not None:
+            yield explicit, "paragraph-style"
+        default = resolver.default_paragraph_style_id
+        if default is not None and default != explicit:
+            yield default, "paragraph-style"
+
+    for style_id, origin in style_layers():
         value, reason = resolver.chain_property(style_id, tag)
         if value is not None or reason:
             return value, origin, reason
-    defaults = _parse_on_off_element(resolver.doc_default_run_properties, tag)
+    defaults = resolver.property_value(
+        resolver.styles,
+        (qn("w:docDefaults"), qn("w:rPrDefault"), qn("w:rPr"), tag),
+        _parse_on_off_element,
+    )
     return defaults, "doc-defaults" if defaults is not None else "default-off", ""
 
 
 def _resolve_strike(
-    run: Run, paragraph_style_id: str | None, resolver: _StyleResolver
+    run: Run, paragraph: Paragraph, resolver: _StyleResolver
 ) -> tuple[bool | None, str, str, bool | None]:
     """Return effective strike, origin, uncertainty reason and double-strike state."""
-    properties = run._r.find(qn("w:rPr"))
-    single, origin, reason = _resolve_run_property(
-        properties, paragraph_style_id, resolver, qn("w:strike")
-    )
-    double, double_origin, double_reason = _resolve_run_property(
-        properties, paragraph_style_id, resolver, qn("w:dstrike")
-    )
+    try:
+        single, origin, reason = _resolve_run_property(run, paragraph, resolver, qn("w:strike"))
+        double, double_origin, double_reason = _resolve_run_property(
+            run, paragraph, resolver, qn("w:dstrike")
+        )
+    except _AmbiguousFormatting:
+        return None, "ambiguous-formatting", "ambiguous-strike-formatting", None
     if isinstance(single, _InvalidStrike):
         reason = "invalid-strike-value"
     if reason:
@@ -250,13 +334,12 @@ def _resolve_strike(
     return single is True, origin, "", double
 
 
-def _paragraph_style_id(paragraph: Paragraph) -> str | None:
-    properties = paragraph._p.find(qn("w:pPr"))
-    style = properties.find(qn("w:pStyle")) if properties is not None else None
-    return style.get(qn("w:val"), "") if style is not None else None
+def _only_properties(alternate: Any, tag: str) -> bool:
+    """A choice of property sets affects formatting without omitting any text."""
+    return {child.tag for child in _alternate_members(alternate)} == {tag}
 
 
-def _iter_paragraph_content(element: Any, paragraph: Paragraph) -> Iterator[Run | None]:
+def _iter_paragraph_content(element: Any, paragraph: Paragraph) -> Iterator[tuple[Run, str] | None]:
     """Yield supported runs and boundaries where source content was skipped."""
     for child in element:
         if child.tag == qn("w:r"):
@@ -264,31 +347,34 @@ def _iter_paragraph_content(element: Any, paragraph: Paragraph) -> Iterator[Run 
             # Split it into visible pieces without changing formatting or text order.
             run = Run(child, paragraph)
             if not any(part.tag in _INLINE_EXCLUSIONS for part in child):
-                yield run
+                yield run, run.text
                 continue
             visible_parts: list[Any] = []
             for part in child:
                 if part.tag in _INLINE_EXCLUSIONS:
+                    if part.tag == _ALTERNATE and _only_properties(part, qn("w:rPr")):
+                        continue
                     if visible_parts:
-                        yield _run_fragment(run, visible_parts)
+                        yield run, _run_fragment(run, visible_parts)
                         visible_parts = []
                     yield None
                 elif part.tag != qn("w:rPr"):
                     visible_parts.append(part)
             if visible_parts:
-                yield _run_fragment(run, visible_parts)
+                yield run, _run_fragment(run, visible_parts)
+        elif child.tag == _ALTERNATE and _only_properties(child, qn("w:pPr")):
+            continue
         elif child.tag == qn("w:hyperlink") and element is paragraph._p:
             yield from _iter_paragraph_content(child, paragraph)
         elif child.tag in _INLINE_EXCLUSIONS or child.tag == qn("w:hyperlink"):
             yield None
 
 
-def _run_fragment(run: Run, parts: list[Any]) -> Run:
+def _run_fragment(run: Run, parts: list[Any]) -> str:
+    """Extract only visible text. Formatting always comes from the original run."""
     fragment = OxmlElement("w:r")
-    if run._r.rPr is not None:
-        fragment.append(deepcopy(run._r.rPr))
     fragment.extend(deepcopy(part) for part in parts)
-    return Run(fragment, run._parent)
+    return Run(fragment, run._parent).text
 
 
 def _block_id(
@@ -331,18 +417,17 @@ def _collect_paragraph(
 ) -> None:
     p_el: Any = paragraph._p
     _detect_paragraph_exclusions(p_el, warnings)
-    style_id = _paragraph_style_id(paragraph)
     runs: list[TextRun] = []
     offset = 0
     gaps: set[int] = set()
-    for run in _iter_paragraph_content(p_el, paragraph):
-        if run is None:
+    for fragment in _iter_paragraph_content(p_el, paragraph):
+        if fragment is None:
             gaps.add(offset)
             continue
-        text: str = run.text
+        run, text = fragment
         if not text:
             continue  # e.g. w:fldChar / w:instrText carrier runs carry no text
-        strike, origin, reason, double = _resolve_strike(run, style_id, resolver)
+        strike, origin, reason, double = _resolve_strike(run, paragraph, resolver)
         runs.append(
             TextRun(
                 text=text,
@@ -619,7 +704,7 @@ def read_document(path: Path) -> Document:
     try:
         warnings: list[str] = []
         blocks: list[DocumentBlock] = []
-        resolver = _StyleResolver(package)
+        resolver = _StyleResolver(package, warnings)
         limited_tables, body_gaps = _collect_body(package, document_id, resolver, blocks, warnings)
         _collect_header_footer_warnings(package, warnings)
     except Exception as exc:
