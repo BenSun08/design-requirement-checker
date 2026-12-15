@@ -1,13 +1,18 @@
 <a name="top"></a>
-<h1 align="center">设计开发要求核查<br>Design Requirement Checker</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banners/readme-dark.png">
+    <img src="assets/banners/readme-light.png" width="100%" alt="设计开发要求核查 · Design Requirement Checker">
+  </picture>
+</h1>
 
 <p align="center">
   <a href="#中文指南">简体中文</a> · <a href="#english">English</a>
 </p>
 
 <p align="center">
-  对照市场清单核查 Word 工程要求，逐条查看原文、划除内容和参数差异。<br>
-  Review Word requirements against a market checklist and trace each match to its source.
+  对照清单核查 Word 要求，逐项追溯原文。<br>
+  Check Word requirements against a market checklist and trace each match to its source.
 </p>
 
 <p align="center">
@@ -19,20 +24,31 @@
 
 <p align="center">
   <a href="#上手步骤">快速开始</a> · <a href="#quick-start">Quick start</a> ·
-  <a href="#architecture">Architecture</a> · <a href="#current-limitations">Limits</a> ·
+  <a href="#architecture">Architecture</a><br> <a href="#current-limitations">Limits</a> ·
   <a href="https://github.com/BenSun08/design-requirement-checker/issues">反馈 / Issues</a>
 </p>
 
-[![核查界面中，左侧选中 FD-GN36，右侧并排显示预期描述与文档原文。The review pane shows an active 30-minute delay and a struck-out 60-minute delay.](assets/review.png)](assets/review.png)
-
-<p align="center"><em>30 分钟还是 60 分钟？点击图片放大查看。 · Which delay applies? Open the screenshot for a closer look.</em></p>
+<p align="center">
+  <strong>30 分钟，还是 <s>60 分钟</s>？<br>Which delay applies?</strong><br>
+  <a href="assets/demo/walkthrough.gif">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="assets/demo/walkthrough-poster.png">
+      <img src="assets/demo/walkthrough.gif" width="100%" alt="合成示例演示导入 DOCX、核查和切换证据。FD-GN36 retains 30 minutes. FD-GN37 has conflicting delays of 45 and 30 minutes.">
+    </picture>
+  </a><br>
+  合成示例 · Synthetic data · <a href="assets/demo/walkthrough-poster.png">静态大图 / Still image</a>
+</p>
 
 ## 中文指南
 
-同一条功能要求可能在文档里出现多次。核查工具会保留各处匹配证据，方便工程师逐处对照。文件在本机处理，应用不会上传或改写原始 `.docx`。
+演示中的 FD-GN37 在两处分别写着 **45 分钟** 和 **30 分钟**。即使当前选中的一处与基准一致，整体仍提示描述有差异。核查工具保留两处原文，方便逐条复核。
+
+文件在本机处理，应用不会上传或改写原始 `.docx`。
 
 <details>
 <summary><strong>看图判断 · 为什么 FD-GN36 显示“部分划线”和“描述一致”？</strong></summary>
+
+[查看单项核查截图](assets/review.png)
 
 检查基准要求收到启用信号后延时 **30 分钟**。右侧「文档原文」还保留了 ~~延时 60 分钟~~，但这段已被划除。「有效描述」保留了 30 分钟，与预期一致。
 
@@ -78,11 +94,14 @@
 
 The desktop app reads local `.docx` files without uploading or modifying them.
 It checks enabled requirements using exact phrases, conservative normalization
-and aliases. When a requirement appears several times, you can compare each
-occurrence and investigate conflicting parameters. The interface is in Chinese.
+and aliases. In the demo, FD-GN37 appears twice, with delays of **45 minutes** and
+**30 minutes**. Selecting the matching occurrence leaves the overall difference
+visible so you can investigate both sources. The interface is in Chinese.
 
 <details>
 <summary><strong>Reading the screenshot · Why does the description match?</strong></summary>
+
+[Open the single-item screenshot](assets/review.png)
 
 The checklist specifies a **30-minute** delay. The source still shows
 ~~60 minutes~~, but that text is struck out. The active description retains
@@ -150,9 +169,9 @@ above the filters shows what the next run will check (Italy, one item).
 
 Before upgrading, close the app and back up the complete per-user data
 directory. On Windows the usual location is
-`%APPDATA%\Design Requirement Checker`. Saved checklists live in the per-user
-`QStandardPaths.AppDataLocation/markets/<marketId>/baseline.json` and
-`baseline.json.bak`. The local market catalog lives in
+`%APPDATA%\Design Requirement Checker`. Under
+`QStandardPaths.AppDataLocation`, each market stores `baseline.json` and
+`baseline.json.bak` in `markets/<marketId>/`. The local market catalog lives in
 `markets/catalog/index.json`. Application replacement preserves those
 folders. An existing root-level `baseline.json` and `baseline.json.bak`
 remain available for explicit assignment to an unused market or for
@@ -221,8 +240,8 @@ when transferring the packaged application.
 ## Offline repository study pack
 
 In GitHub, open **Actions → Build Repository Study Pack → Run workflow**.
-When it finishes, download the single
-`DesignRequirementChecker-repository-study-pack` artifact ZIP. Transfer the ZIP to the offline PC, extract it, and open `repository-study-pack/index.html`.
+Download the artifact ZIP named
+<code>DesignRequirementChecker-<wbr>repository-study-pack</code>. Transfer the ZIP to the offline PC, extract it, and open `repository-study-pack/index.html`.
 
 The generated pack is fully static and intended for offline company PCs:
 no Internet, Python, Node.js, LLM/API key, browser extension or local server
@@ -232,7 +251,7 @@ For a local build, a custom `--output` basename supplies the extracted folder
 and ZIP name. The builder refuses to replace an existing archive.
 
 The committed [.ua graph](.ua/meta.json) describes historical source commit
-`91d4a2138387418e327e66f555b333c905af85af` (2026-11-04). The study pack
+[`91d4a2138387`](https://github.com/BenSun08/design-requirement-checker/commit/91d4a2138387418e327e66f555b333c905af85af) (2026-11-04). The study pack
 builds its source shelf and diagrams from the current checkout.
 
 ## Windows build
