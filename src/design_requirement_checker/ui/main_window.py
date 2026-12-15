@@ -654,6 +654,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self._legacy_notice, 1)
         self._legacy_close = QPushButton("关闭")
         self._legacy_close.setAccessibleName("关闭旧版基准归属提示")
+        self._legacy_close.setEnabled(False)
         self._legacy_close.clicked.connect(self._dismiss_legacy_notice)
         row.addWidget(self._legacy_close)
         self._legacy_banner.hide()
@@ -663,6 +664,7 @@ class MainWindow(QMainWindow):
         # Catalog refresh replays the receipt. A changed message (e.g. retirement)
         # must still be shown, and dismissal never alters the durable assignment.
         self._dismissed_legacy_message = self._legacy_notice.text()
+        self._legacy_close.setEnabled(False)
         self._legacy_banner.hide()
 
     def _build_workspace_page(self) -> QWidget:
@@ -1337,12 +1339,12 @@ class MainWindow(QMainWindow):
                 )
                 self._legacy_available = True
         completed = result.status is LegacyAssignmentStatus.COMPLETED
+        visible = bool(message) and not (completed and message == self._dismissed_legacy_message)
         self._legacy_banner.setStyleSheet(style.legacy_banner_stylesheet(completed=completed))
         self._legacy_notice.setText(message)
         self._legacy_close.setVisible(completed)
-        self._legacy_banner.setVisible(
-            bool(message) and not (completed and message == self._dismissed_legacy_message)
-        )
+        self._legacy_close.setEnabled(completed and visible)
+        self._legacy_banner.setVisible(visible)
         self._legacy_resume.setVisible(self._legacy_available)
         self._update_actions()
 

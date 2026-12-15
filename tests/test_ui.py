@@ -3534,9 +3534,10 @@ def test_dismiss_completed_assignment_survives_refresh_but_keeps_warnings(
         ),
         None,
     )
-    assert close is not None and close.isVisible()
+    assert close is not None and close.isVisible() and close.isEnabled()
     close.click()
     assert not window._legacy_notice.isVisible() and not close.isVisible()
+    assert not close.isEnabled()
     window._nav_tabs.setCurrentIndex(1)
     window.apply_market_catalog(app.current_market_catalog())
     window._nav_tabs.setCurrentIndex(0)
@@ -3550,7 +3551,7 @@ def test_dismiss_completed_assignment_survives_refresh_but_keeps_warnings(
         app.LegacyAssignmentResult(app.LegacyAssignmentStatus.CONFLICT, detail="目标已有基准")
     )
     assert window._legacy_notice.isVisible() and "目标已有基准" in window._legacy_notice.text()
-    assert not close.isVisible()
+    assert not close.isVisible() and not close.isEnabled()
     window._nav_tabs.setCurrentIndex(1)
     assert window._legacy_resume.isVisible()
 
