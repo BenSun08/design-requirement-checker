@@ -381,6 +381,13 @@ At compact window sizes, search moves below the filters and import-card
 whitespace contracts while the header and text retain their scale. The
 default window is 1440 × 900 with a 1024 × 600 minimum.
 
+- The header groups the product title and shared market controls. The
+  navigation row keeps the local-processing privacy note. The document bar
+  groups the filename, current action or rerun prompt, coverage, block count
+  and fingerprint. Renaming the current market updates a visible switch
+  prompt without replacing a later status.
+- Before verification, the market and enabled count remain in view while
+  the reviewer scrolls the codes and names under `本次核查范围`.
 - Detail shows canonical name/category/code, status, match method, expected
   vs actual text, difference (`2s → 3s` style rendering), review reasons,
   and reconstructed prev/current/next source context with requirement-span

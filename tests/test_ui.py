@@ -396,7 +396,8 @@ class TestBackgroundImport:
         window._start_import(str(path))
         assert window.state is UiState.IMPORTING
         assert _process_until(qapp, lambda: window.state is UiState.READY)
-        assert "normal.docx" in window._summary_label.text()
+        assert window._doc_name_label.text() == "normal.docx"
+        assert "文本块：5" in window._summary_label.text()
         window.close()
 
     def test_late_stale_background_import_does_not_replace_current(
@@ -431,7 +432,8 @@ class TestBackgroundImport:
                 lambda: window.state is UiState.READY and thread_b not in window._active_threads,
                 timeout_ms=5000,
             )
-            assert "b.docx" in window._summary_label.text()
+            assert window._doc_name_label.text() == "b.docx"
+            assert "文本块：5" in window._summary_label.text()
             assert thread_a.isRunning()
             assert thread_a in window._active_threads
             assert window._thread is None
@@ -441,7 +443,8 @@ class TestBackgroundImport:
             # Check after A's actual completion and ownership cleanup, not
             # after a predicate that returns True on the first event pass.
             assert window.state is UiState.READY
-            assert "b.docx" in window._summary_label.text()
+            assert window._doc_name_label.text() == "b.docx"
+            assert "文本块：5" in window._summary_label.text()
             assert window._thread is None
             assert window._worker is None
             assert not window._thread_for_generation
@@ -512,7 +515,8 @@ class TestBackgroundImport:
                 timeout_ms=5000,
             )
             assert finished_b.count() == 1
-            assert "b.docx" in window._summary_label.text()
+            assert window._doc_name_label.text() == "b.docx"
+            assert "文本块：5" in window._summary_label.text()
             assert window._thread is None
             assert window._worker is None
             assert not window._thread_for_generation
@@ -1205,7 +1209,7 @@ class TestReviewWorkspaceShell:
         document = import_document(fixtures.build_normal(tmp_path / "normal.docx"))
         window = MainWindow(check_items=(_item("a", "plain"),))
         window.set_document(document)
-        assert "normal.docx" in window._summary_label.text()
+        assert window._doc_name_label.text() == "normal.docx"
         # The document blocks view still exists somewhere in the workspace.
         from PySide6.QtWidgets import QTextBrowser
 
@@ -2463,7 +2467,7 @@ class TestWindowDisplay:
         window = MainWindow()
         document = import_document(fixtures.build_normal(tmp_path / "normal.docx"))
         window.show_import_outcome(document)
-        assert "normal.docx" in window._summary_label.text()
+        assert window._doc_name_label.text() == "normal.docx"
         assert "完全" in window._summary_label.text()
         assert "文本块：5" in window._summary_label.text()
         assert "plain body paragraph one" in window._detail_view.toPlainText()
@@ -3156,7 +3160,7 @@ def test_f11_market_workspace(f11_window, monkeypatch):
     window._nav_tabs.setCurrentIndex(0)
     window.set_document(_document(_block("body:p0", "功能")))
     assert window._run_button.isEnabled()
-    assert "本次核查范围" in window._scope_label.text()
+    assert "本次核查范围" in window._scope_title.text()
     assert "IT" in window._scope_label.text() and "name-it" in window._scope_label.text()
 
 
@@ -3408,6 +3412,95 @@ def f12_window(f11_window):
     window, _ = f11_window
     window.show()
     return window, application.initialize_market_catalog()
+
+
+def test_market_header_keeps_privacy_note_without_duplicate_badges(f12_window, qapp):
+    from PySide6.QtWidgets import QLabel
+
+    from design_requirement_checker.ui import style
+
+    style.apply_app_style(qapp)
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    qapp.processEvents()
+    labels = {label.text() for label in window.findChildren(QLabel) if label.isVisible()}
+    assert "设计开发要求核查" in labels and "本地运行 · 不上传文件" in labels
+    assert not {"DR", "本地"} & labels
+    selector = window._market_selector
+    assert selector.height() >= window._market_reload.height()
+    assert selector.width() >= selector.fontMetrics().horizontalAdvance("意大利市场") + 36
+
+
+@pytest.mark.parametrize("size", [(1024, 600), (1440, 900)])
+def test_market_switch_uses_available_width_and_shows_filename_once(f12_window, qapp, size):
+    from PySide6.QtWidgets import QLabel
+
+    from design_requirement_checker.ui import style
+
+    style.apply_app_style(qapp)
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    window.resize(*size)
+    window.set_document(_document(_block("body:p0", "功能")))
+    window._market_selector.setCurrentIndex(1)
+    qapp.processEvents()
+    state = window._doc_state_label
+    assert state.isVisible() and "意大利" in state.text() and "重新核查" in state.text()
+    assert state.contentsRect().width() >= state.fontMetrics().horizontalAdvance(state.text())
+    labels = [label.text() for label in window.findChildren(QLabel) if label.isVisible()]
+    assert sum("ui.docx" in text for text in labels) == 1
+    assert window._doc_name_label.isVisible() and window._summary_label.isVisible()
+    assert (
+        "覆盖范围" in window._summary_label.text() and "文本块：1" in window._summary_label.text()
+    )
+    assert window._scope_scroll.verticalScrollBar().maximum() == 0
+    assert window._run_button.isEnabled()
+
+
+def test_market_scope_keeps_market_and_count_visible_when_scrolling(f12_window, qapp):
+    from PySide6.QtWidgets import QLabel
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    window.set_check_items(tuple(_item(f"check-{i}") for i in range(100)))
+    window.set_document(_document(_block("body:p0", "功能")))
+    window.resize(1024, 600)
+    qapp.processEvents()
+    scroll = window._scope_scroll
+    bar = scroll.verticalScrollBar()
+    assert bar.maximum() > 0
+    bar.setValue(bar.maximum())
+    qapp.processEvents()
+    fixed_labels = [
+        label.text()
+        for label in window.findChildren(QLabel)
+        if label.isVisible() and not scroll.isAncestorOf(label)
+    ]
+    assert "本次核查范围" in fixed_labels
+    assert any("英国" in text and "100 项" in text for text in fixed_labels)
+    assert "CHECK-99" in window._scope_label.text()
+    window._market_selector.setCurrentIndex(1)
+    qapp.processEvents()
+    assert bar.value() == 0 and "CHECK-99" not in window._scope_label.text()
+    assert "name-it" in window._scope_label.text()
+    window.start_verification()
+    assert not window._scope_label.isVisible()
+
+
+def test_rename_refreshes_market_switch_prompt_without_replacing_later_feedback(f12_window):
+    from design_requirement_checker import application
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    window.set_document(_document(_block("body:p0", "功能")))
+    window._market_selector.setCurrentIndex(1)
+    window.apply_market_catalog(application.rename_market("IT", "南欧"))
+    assert "南欧" in window._scope_summary.text()
+    assert "南欧" in window._doc_state_label.text()
+    assert "意大利" not in window._doc_state_label.text()
+    window._market_reload.click()
+    window.apply_market_catalog(application.rename_market("IT", "意大利"))
+    assert "重新加载" in window._doc_state_label.text()
 
 
 def test_dismiss_completed_assignment_survives_refresh_but_keeps_warnings(

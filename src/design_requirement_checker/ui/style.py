@@ -105,6 +105,40 @@ QMainWindow, QDialog {{
     color: {TEXT};
 }}
 QLabel {{ color: {TEXT}; }}
+#documentBar, #marketScope {{
+    background: {CARD};
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+}}
+#marketScope QScrollArea, #marketScope QScrollArea > QWidget {{
+    background: transparent;
+}}
+QComboBox#marketSelector {{
+    background: {PANEL_TINT};
+    color: {PRIMARY_DARK};
+    border: 1px solid #a8bedc;
+    border-radius: 5px;
+    font-weight: 600;
+    min-height: 20px;
+    padding: 6px 12px;
+}}
+QComboBox#marketSelector:hover, QComboBox#marketSelector:focus,
+QComboBox#marketSelector:on {{
+    background: {PRIMARY_LIGHT};
+    border-color: {FOCUS_RING};
+}}
+QComboBox#marketSelector:disabled {{ color: {MUTED}; border-color: {BORDER}; }}
+QComboBox#marketSelector::drop-down {{ width: 30px; border: none; }}
+QComboBox#marketSelector::down-arrow {{ image: none; width: 0; height: 0; }}
+QComboBox#marketSelector QAbstractItemView {{
+    background: {CARD};
+    color: {TEXT};
+    border: 1px solid {INFO_BORDER};
+    selection-background-color: {PRIMARY_LIGHT};
+    selection-color: {PRIMARY_DARK};
+    outline: 0;
+}}
+QComboBox#marketSelector QAbstractItemView::item {{ padding: 7px 12px; }}
 QLineEdit, QPlainTextEdit, QTextEdit {{
     background: {CARD};
     color: {TEXT};
