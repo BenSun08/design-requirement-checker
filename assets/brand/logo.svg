@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Design Requirement Checker</title>
+  <defs>
+    <linearGradient id="sheet" x1="0" y1="0" x2=".6" y2="1">
+      <stop stop-color="#6edfff"/><stop offset=".48" stop-color="#2886ff"/><stop offset="1" stop-color="#183dc9"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2=".8">
+      <stop stop-color="#2257df"/><stop offset="1" stop-color="#10257b"/>
+    </linearGradient>
+    <linearGradient id="trace" x2=".4" y2="1">
+      <stop stop-color="#aefff5"/><stop offset="1" stop-color="#19decd"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sheet)" d="M29 5h42l30 30v65q0 14-14 14H29q-15 0-15-15V20Q14 5 29 5Z"/>
+  <path fill="#163cbd" opacity=".33" d="M74 31l27 26V35Z"/>
+  <path fill="#c2f6ff" d="M71 5v18q0 12 12 12h18Z"/>
+  <path stroke="#fff" stroke-linecap="round" stroke-width="6" d="M32 28h20M32 44h35"/>
+  <rect x="40" y="55" width="81" height="67" rx="16" fill="url(#glass)" stroke="#91dfff" stroke-width="1.5"/>
+  <path stroke="url(#trace)" stroke-width="8" fill="none" d="M30 69h30c24 0 9 32 33 32h8"/>
+  <circle cx="30" cy="69" r="10" fill="#fff"/>
+  <circle cx="101" cy="101" r="10" fill="#25e6cf"/>
+  <circle cx="101" cy="101" r="4" fill="#112e82"/>
+  <path stroke="#c6edff" stroke-linecap="round" stroke-width="5" d="M89 74h15M55 103h10"/>
+</svg>

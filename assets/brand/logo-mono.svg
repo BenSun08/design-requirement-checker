@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Design Requirement Checker</title>
+  <g fill="none" stroke="#122752" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M32 113H27Q14 113 14 100V20Q14 6 28 6H71L101 36V45M71 7V24Q71 36 83 36H100M32 28H51M32 44H64"/>
+    <path d="M43 60Q47 55 56 55H104Q120 55 120 71V105Q120 120 104 120H56Q40 120 40 104V88"/>
+    <path d="M34 71H60C81 71 70 100 94 100M90 74H104M55 103H65"/>
+    <circle cx="30" cy="71" r="5"/>
+    <circle cx="101" cy="100" r="7"/>
+  </g>
+</svg>
