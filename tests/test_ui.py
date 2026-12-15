@@ -5,6 +5,7 @@ list, one-based locations, strike formatting, LIMITED warnings, and explicit
 failure — with only implemented operations enabled.
 """
 
+import sys
 import threading
 import time
 import weakref
@@ -12,7 +13,7 @@ import weakref
 import fixture_factory as fixtures
 import pytest
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import QTextDocument
+from PySide6.QtGui import QTextCursor, QTextDocument
 from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QPushButton
 
@@ -334,6 +335,21 @@ def worker_window(qapp, monkeypatch):
     qapp.processEvents()
 
 
+@pytest.fixture
+def check_slot_errors(monkeypatch):
+    """A failing PySide slot can print a traceback and leave the UI state intact."""
+    errors = []
+    report = sys.excepthook
+
+    def record(kind, error, traceback):
+        errors.append((kind, str(error)))
+        report(kind, error, traceback)
+
+    monkeypatch.setattr(sys, "excepthook", record)
+    yield
+    assert not errors
+
+
 class TestBackgroundImport:
     def test_start_import_sets_importing_state(self, qapp, worker_window) -> None:
         window = worker_window()
@@ -384,7 +400,7 @@ class TestBackgroundImport:
         window.close()
 
     def test_late_stale_background_import_does_not_replace_current(
-        self, qapp, tmp_path, monkeypatch
+        self, qapp, tmp_path, monkeypatch, check_slot_errors
     ) -> None:
         import design_requirement_checker.application as app_mod
 
@@ -438,7 +454,7 @@ class TestBackgroundImport:
             assert _process_until(qapp, lambda: not window._active_threads, timeout_ms=5000)
 
     def test_stale_import_does_not_clear_current_thread_refs(
-        self, qapp, tmp_path, monkeypatch
+        self, qapp, tmp_path, monkeypatch, check_slot_errors
     ) -> None:
         import design_requirement_checker.application as app_mod
 
@@ -571,26 +587,88 @@ class TestBackgroundImport:
         assert not window._worker_for_thread
         assert worker() is None
 
+    @pytest.mark.parametrize("operation", ["import", "verification"])
+    @pytest.mark.parametrize("failure", [False, True])
+    def test_worker_destruction_shares_gui_thread_with_result_rendering(
+        self, qapp, tmp_path, monkeypatch, worker_window, operation, failure
+    ) -> None:
+        """Qt can hold a connection mutex while disconnectNotify enters Python.
+
+        Observe native destruction directly instead of waiting for a chance
+        collision with QTextEdit.setHtml on the GUI thread.
+        """
+        from PySide6.QtCore import QEvent, Qt
+
+        import design_requirement_checker.application as app_mod
+
+        gui = threading.get_ident()
+        ran = []
+        destroyed = []
+        release = threading.Event()
+        path = fixtures.build_normal(tmp_path / "source.docx")
+        target = "import_document" if operation == "import" else "verify_document"
+        original = getattr(app_mod, target)
+
+        def controlled(*args, **kwargs):
+            ran.append(threading.get_ident())
+            assert release.wait(5)
+            if failure:
+                raise RuntimeError("controlled failure")
+            return original(*args, **kwargs)
+
+        def record_destruction():
+            destroyed.append(threading.get_ident())
+
+        monkeypatch.setattr(app_mod, target, controlled)
+        window = worker_window(check_items=(_item(),))
+        try:
+            if operation == "import":
+                window._start_import(str(path))
+                expected = UiState.READY
+            else:
+                window.set_document(import_document(path))
+                window._on_run_clicked()
+                expected = UiState.COMPLETED
+            window._worker.destroyed.connect(record_destruction, Qt.ConnectionType.DirectConnection)
+        finally:
+            release.set()
+        assert _process_until(qapp, lambda: not window._active_threads, timeout_ms=5000)
+        assert window.state is (UiState.FAILED if failure else expected)
+        assert not window._worker_for_thread and not window._thread_for_generation
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert len(ran) == 1 and ran[0] != gui
+        assert destroyed == [gui]
+
     def test_on_thread_finished_joins_thread_before_releasing_ownership(self, qapp) -> None:
         """``QThread.finished`` is emitted *before* the OS thread terminates,
         so ownership must only be released once the thread has fully stopped.
         Otherwise a close/quit that observes an empty ``_active_threads`` can
         destroy a still-terminating QThread — the Windows fast-fail 0xC0000409
         the subprocess startup test hit on CI."""
-        from PySide6.QtCore import QThread
+        from PySide6.QtCore import Qt, QThread
+
+        finishing = threading.Event()
+        release = threading.Event()
+
+        def hold_during_finished():
+            finishing.set()
+            release.wait(5)
 
         window = MainWindow()
         thread = QThread()
+        thread.finished.connect(hold_during_finished, Qt.ConnectionType.DirectConnection)
         thread.start()
         window._active_threads = [thread]
-
-        # The thread's event loop is quit from a side Python thread after a
-        # short delay. Without the join in _on_thread_finished, ownership is
-        # released while the thread is still running and isFinished() below
-        # fails deterministically (quit has not even been requested yet).
-        threading.Timer(0.1, thread.quit).start()
-        window._on_thread_finished(thread)
-
+        thread.quit()
+        try:
+            assert finishing.wait(2)
+            # The GUI must remain responsive while finished is being delivered.
+            window._on_thread_finished(thread)
+            assert window._active_threads == [thread]
+            assert not thread.wait(0)
+        finally:
+            release.set()
+            assert _process_until(qapp, lambda: not window._active_threads, timeout_ms=5000)
         assert window._active_threads == []
         assert thread.isFinished()
         assert not thread.isRunning()
@@ -733,6 +811,41 @@ class TestBackgroundVerification:
         assert window.state is UiState.VERIFYING
         assert _process_until(qapp, lambda: window.state is UiState.COMPLETED)
         assert len(window.results) == 1
+        window.close()
+
+    @pytest.mark.parametrize(
+        ("operation", "state", "message"),
+        [
+            ("complete", UiState.COMPLETED, "核查完成"),
+            ("cancel", UiState.CANCELLED, "已取消核查 — 可重新核查"),
+            ("invalidate", UiState.READY, "已导入 · 尚未核查"),
+        ],
+    )
+    def test_footer_follows_current_run(self, qapp, worker_window, operation, state, message):
+        window = worker_window(check_items=(_item(),))
+        window.set_document(_document(_block("body:p0", "功能")))
+        window._run_button.click()
+        assert window.statusBar().currentMessage() == "正在核查…"
+        # No GUI events have been dispatched since the thread was launched.
+        if operation == "cancel":
+            window._cancel_button.click()
+        elif operation == "invalidate":
+            window.set_check_items(())
+        assert _process_until(qapp, lambda: window.state is state and not window._active_threads)
+        assert window._doc_state_label.text() == message
+        assert window.statusBar().currentMessage() == message
+        assert not window._cancel_button.isEnabled()
+        window.set_check_items(())
+        assert window.statusBar().currentMessage() == "已导入 · 尚未核查"
+        window.close()
+
+    def test_footer_preserves_newer_market_feedback(self, qapp, worker_window):
+        window = worker_window(check_items=(_item(),))
+        window.set_document(_document(_block("body:p0", "功能")))
+        window._run_button.click()
+        window.statusBar().showMessage("市场文件清理待重试，请打开市场管理。")
+        assert _process_until(qapp, lambda: window.state is UiState.COMPLETED)
+        assert window.statusBar().currentMessage() == "市场文件清理待重试，请打开市场管理。"
         window.close()
 
     def test_cancel_then_new_run_ignores_late_first_run(self, qapp) -> None:
@@ -981,24 +1094,36 @@ class TestDeferredClose:
         # Clean up the finished thread's bookkeeping as if its handler ran.
         window._on_thread_finished(t_done)
 
-        t_alive = QThread()
-        t_alive.start()
+        quitting = threading.Event()
+        release = threading.Event()
+
+        class RetiringThread(QThread):
+            def run(self):
+                super().run()
+                quitting.set()
+                release.wait()
+
+        t_alive = RetiringThread()
         t_alive.finished.connect(lambda th=t_alive: window._on_thread_finished(th))
         window._active_threads = [t_alive]
-        window._close_requested = True
-
-        # closeEvent should ignore because t_alive is still running.
-        window.close()
-        assert window.isVisible()
-        assert t_alive.isRunning()
-
-        # Now t_alive finishes; its finished signal fires _on_thread_finished.
-        t_alive.quit()
-        assert t_alive.wait(2000)
+        t_alive.start()
+        try:
+            # closeEvent requests quit. Hold the thread between event-loop
+            # exit and finished so the ownership assertions cannot race exit.
+            window.close()
+            assert quitting.wait(2)
+            assert window._close_requested and window.isVisible()
+            assert t_alive.isRunning()
+            assert window._active_threads == [t_alive]
+        finally:
+            release.set()
+            t_alive.quit()
+            assert t_alive.wait(2000)
         qapp.processEvents()
         # With no threads left and close_requested, the deferred retry should
         # accept and the window disappears.
         assert _process_until(qapp, lambda: not window.isVisible(), timeout_ms=2000)
+        assert not window._active_threads
 
     def test_final_cleanup_removes_thread_from_all_ownership_structures(
         self, qapp, tmp_path, monkeypatch
@@ -1303,6 +1428,19 @@ class TestFiltersAndSearch:
         window.close()
 
 
+def _rendered_characters(document: QTextDocument, text: str):
+    """Inspect Qt's actual per-character formatting for a BMP text sample."""
+    cursor = document.find(text)
+    assert not cursor.isNull(), text
+    start = cursor.selectionStart()
+    result = []
+    for offset in range(len(text)):
+        cursor.setPosition(start + offset)
+        cursor.setPosition(start + offset + 1, QTextCursor.MoveMode.KeepAnchor)
+        result.append(cursor.charFormat())
+    return result
+
+
 class TestDescriptionDiff:
     """Presentation-only diff rendering for 描述有差异 results."""
 
@@ -1315,22 +1453,37 @@ class TestDescriptionDiff:
         # Character-level: only the differing digit is struck/marked; the
         # shared unit "s" stays plain — the swap is visible in place.
         assert 'text-decoration: line-through">2<' in diff
-        assert "<mark>3</mark>" in diff
+        assert '<span style="background-color: #ffdc73; color: #243247">3</span>' in diff
         assert "s功能" in diff
 
     def test_identical_texts_render_without_marks(self) -> None:
         diff = _description_diff_html("延时3s输出", "延时3s输出")
-        assert "<mark>" not in diff
+        assert diff == "延时3s输出"
         assert "line-through" not in diff
         assert "延时3s输出" in diff
 
     def test_insertions_and_deletions_are_both_shown(self) -> None:
         diff = _description_diff_html("车门打开时点亮", "车门打开时室内灯点亮")
-        assert "<mark>室内灯</mark>" in diff
+        assert '<span style="background-color: #ffdc73; color: #243247">室内灯</span>' in diff
 
     def test_html_special_characters_are_escaped(self) -> None:
         assert 'line-through">&lt;b&gt;</span>' in _description_diff_html("<b>", "")
-        assert "<mark>&lt;i&gt;</mark>" in _description_diff_html("", "<i>")
+        assert _description_diff_html("", "<i>") == (
+            '<span style="background-color: #ffdc73; color: #243247">&lt;i&gt;</span>'
+        )
+
+    def test_qt_renders_only_replaced_characters_with_emphasis(self, qapp) -> None:
+        document = QTextDocument()
+        document.setHtml(_description_diff_html("延时2s", "延时3s"))
+        formats = _rendered_characters(document, "延时23s")
+        assert [x.fontStrikeOut() for x in formats] == [False, False, True, False, False]
+        assert [x.background().color().name() == "#ffdc73" for x in formats] == [
+            False,
+            False,
+            False,
+            True,
+            False,
+        ]
 
 
 class TestResultDetail:
@@ -1962,9 +2115,47 @@ class TestSourceContext:
         window = MainWindow(check_items=(_item(),))
         window.set_document(document)
         window._show_detail(result)
-        html = window._detail_view.toHtml()
-        assert "background" in html or "mark" in html
-        window.close()
+        try:
+            formats = _rendered_characters(window._detail_view.document(), "门控延时功能已配置")
+            assert all(x.background().color().name() == "#ffdc73" for x in formats[:4])
+            assert all(x.background().color().name() != "#ffdc73" for x in formats[4:])
+        finally:
+            window.close()
+
+    @pytest.mark.parametrize("strike", [False, True])
+    def test_highlight_follows_each_occurrence_without_covering_gap(self, qapp, tmp_path, strike):
+        from docx import Document as WordDocument
+
+        path = fixtures.build_inline_omission(
+            tmp_path / "selection.docx", "sym", "body", "ALARM。", "ALARM。"
+        )
+        if strike:
+            source = WordDocument(path)
+            for run in source.paragraphs[0].runs:
+                run.font.strike = True
+            source.save(path)
+        original = path.read_bytes()
+        document = import_document(path)
+        item = _item(phrase="ALARM")
+        results = verify_document(document, (item,)).results
+        assert [hit.requirement_span for hit in results[0].evidence] == [(0, 5), (6, 11)]
+        window = MainWindow(check_items=(item,))
+        try:
+            window.set_document(document)
+            assert window.complete_verification(window.start_verification(), results)
+            view = window._detail_view
+            text = "ALARM。〔有内容未检查〕ALARM。"
+            for index, start in ((0, 0), (1, text.rindex("ALARM")), (0, 0)):
+                view.anchorClicked.emit(QUrl(f"evidence-location:{index}"))
+                actual = _rendered_characters(view.document(), text)
+                assert [
+                    i for i, f in enumerate(actual) if f.background().color().name() == "#ffdc73"
+                ] == list(range(start, start + 5))
+                assert all(f.fontStrikeOut() == strike for f in actual[:6] + actual[-6:])
+                assert not any(f.fontStrikeOut() for f in actual[6:-6])
+            assert path.read_bytes() == original
+        finally:
+            window.close()
 
     def test_missing_has_no_source_context(self, qapp) -> None:
         document = self._doc_with_three_blocks()
@@ -4549,7 +4740,7 @@ def test_only_market_busy_reload_invalidates_results_and_keeps_draft(
 
 @pytest.mark.parametrize("terminal", ["success", "cancelled", "error"])
 def test_only_market_busy_reload_retires_late_worker_after_fresh_run(
-    f12_window, qapp, monkeypatch, terminal
+    f12_window, qapp, monkeypatch, terminal, check_slot_errors
 ):
     from design_requirement_checker import application as app
 
@@ -4781,3 +4972,17 @@ def test_save_cannot_confirm_market_scope(f12_window, qapp, monkeypatch, obstacl
             _answer_market_delete(QMessageBox.StandardButton.Yes, [])
         _market_action(window, "重新加载基准").click()
         assert window._run_button.isEnabled() and not window.results
+
+
+@pytest.mark.parametrize("kind", ["sym", "markers", "drawing"])
+def test_omission_preview_and_coverage(qapp, tmp_path, kind):
+    document = import_document(
+        fixtures.build_inline_omission(tmp_path / "gap.docx", kind, "body", "AL", "ARM")
+    )
+    window = MainWindow()
+    try:
+        window.show_import_outcome(document)
+        assert "受限" in window._summary_label.text()
+        assert "AL〔有内容未检查〕ARM" in window._detail_view.toPlainText()
+    finally:
+        window.close()

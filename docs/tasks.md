@@ -10,6 +10,7 @@ semantics ([spec.md](spec.md)), engineering invariants
 ```text
 [x]  implemented and merged to main
 [ ]  open / not started
+CANDIDATE  implemented on a review branch, pending merge
 DEFERRED  intentionally postponed by the owner for the v0.1 milestone
 BLOCKED   cannot proceed without external input (evidence, decision, access)
 AUTHORIZED  requires explicit owner authorization before starting
@@ -137,6 +138,115 @@ object controls passed. After repair, all 22 omission cases passed locally.
 The split identity produced MISSING with no evidence and a gap at offset 2.
 The interrupted description ended at offset 10 and was NOT_COMPARED.
 The intact occurrences on both sides remained SAME.
+
+## DOCX candidate findings
+
+Review base `e48b4ea` (PR #30 merged). On Python 3.13.7, all 26 focused
+omission tests and the full 1,048-test suite passed. Separate synthetic probes
+used `read_document` and, for identity checks, `verify_document` with
+detection phrase `ALARM` and name `AlarmName`. These are observations
+from local probes recorded in `0ac91ba`. The entries preserve the original
+reproductions. CANDIDATE refers to the repair in this branch. Only the
+earlier PR #30 fixes above had merged at the review base.
+
+- **P1 · CANDIDATE · High — false CONFIGURED across a symbol.** Put a run containing
+  `w:sym` (Wingdings, `F0FC`) between separate runs `AL` and `ARM`.
+  The adapter returned `ALARM` with no gaps or warnings and COMPLETE
+  coverage. Verification returned CONFIGURED. Add a regression requiring
+  LIMITED and a boundary at offset 2 with no cross-gap evidence. Check
+  same-run text and intact hits on either side as controls.
+- **P2 · CANDIDATE · High — missing evidence and displaced table locations.** Wrap
+  the only `ALARM` paragraph in body or cell `w:customXml`, or wrap its
+  row or cell. All four probes returned COMPLETE and MISSING. In a 2×2
+  table, wrapping the first row moved the second row to index 0. Wrapping
+  the first cell moved the next cell to column 0. The limited-table set
+  stayed empty. Require LIMITED for exclusions, mark the affected table
+  and preserve grid positions, including spans.
+- **P3 · CANDIDATE · Coverage warning missing for field markers.** Insert consecutive
+  `w:fldChar` begin, separate and end runs without `w:instrText` between
+  `AL` and `ARM`. The adapter records a boundary but reports COMPLETE.
+  Require LIMITED while retaining the boundary. Keep ordinary fields
+  with instruction text as a control.
+
+### Original local remediation evidence
+
+Commits `a40dba0` (P1 and P3), `3754551` (P2), `78310c0` (skipped
+regions), `67bc1e2` (ruby and generated text), `1dbff71` (adjacent
+evidence) and `3cbd26e` (body gaps) precede the local report `e5fa903`.
+That report recorded 187 focused and 1,140 full-suite passes. Independent
+review still blocked that candidate. Its 305 paired synthetic DOCX cases
+compared the reviewed main with the local candidate. Replaying both sides
+reproduced the original outputs. The additional findings concern
+directional content, retained paragraphs, grid properties, strike, legacy
+merges, conflict revisions, skipped regions and branch status (R1–R8).
+Source CI, packaging, merge and release each require separate evidence.
+The following results describe the original local run.
+
+- The inline application and Qt selection initially had 24 failures and
+  14 passes. Symbols between and within runs and inline equations produced
+  false hits. Drawings, pict and marker-only fields already split runs but
+  lacked warnings. The repaired selection including compatibility controls
+  passed all 52 cases. Intact flanking descriptions retain source offsets.
+  Direct objects, inline alternatives and instructed fields were controls.
+- The grid and GN selection initially had 17 failures and 6 passes. Wrapped
+  rows and spanned cells shifted following evidence, including through
+  controls and revisions. The GN probe compared remarks as DIFFERENT.
+  All 23 passed after repair. Excluded text stays unchecked. Supported
+  siblings remain searchable and affected tables require review.
+- Two unequal-branch cases failed before applying the owner's fallback
+  coordinate decision. Both passed in the 69-case grid and GN selection.
+  Nested tables retain their ancestor path. Equal branches count once.
+- Four symbol/drawing cases in headers and merged continuations reported
+  COMPLETE before repair. All 74 adapter tests then passed.
+- Ruby and legacy page/date placeholders produced 24 false identity hits
+  across paragraphs, hyperlinks and cells. All 24 cases passed after repair.
+- A symbol within the GN prefix already produced UNRESOLVED with no
+  description comparison once the adapter recorded the gap. Layout probes
+  for a discretionary hyphen and a last-rendered page break kept contiguous
+  text searchable. These do not establish an intervening visible character
+  independent of rendering. No layout or normalization change was made.
+- A hidden GN37 heading between GN36 and its table gave RESOLVED and SAME
+  for both custom XML and content controls. The two intervening cases failed
+  and four outside-section controls passed before the approved change.
+  All six now pass. Only an intervening body exclusion blocks the link.
+- Five application controls confirmed MISSING without evidence for excluded
+  ALARM and CONFIGURED with the original span for adjacent KEEP.
+
+### Candidate review and verification (R1–R8)
+
+**CANDIDATE.** The following repairs build on `e5fa903`. The R numbers
+refer to the later 305-case review, independently of PR #30's earlier list.
+
+| Finding | Repair and regression coverage |
+|---|---|
+| R1 · directional containers | `f5482c1` retains visible text and boundaries inside dir/bdo, hyperlinks and table cells. Spans and strike remain tied to the original runs. |
+| R2 · possible omitted heading | `375887e` applies [the first-gap rule](spec.md#6-matching-semantics) before the relevant table. Independent hits survive. The rule revision is `gn-prefix-omission-v14`. |
+| R3 · alternate grid properties | `25c2d4e` preserves sibling coordinates and limits unsafe associations. Equal extents count once. Disagreement uses the fallback, including zero for an absent whole row or cell. |
+| R4 · alternate strike properties | `232a6f0` resolves compatible declarations through styles and defaults. Uncertain strike stays unknown. Formatting metadata alone adds no omission. |
+| R5 · horizontal merge | `0c06821` emits the master with the group width. Continuations cannot supply independent hits or an unambiguous one-column description header. |
+| R6 · conflict revisions | `704e4e0` excludes both conflict directions and separates the searchable segments. |
+| R7 · skipped regions | `8f76500` reports revisions and nontext content in skipped parts, continuations and table grids. Empty parts and ordinary layout markers alone leave coverage complete. |
+| R8 · review status | `4f5fce9` and `bddc801` distinguish candidate repairs, proposed work and merged history. |
+
+Follow-up probes covered related content, equations, orphan deletion
+markers, XML comments, default styles and inherited formatting, malformed
+geometry, historical properties, tracked numbering and current section
+references. Further fixes retain reliable coordinates through nested
+alternatives and preserve evidence selection, highlight, strike and
+current progress text in Qt. For malformed default-style markers with
+identical effective declarations, the checker warns and retains the
+agreed result. One independent label expected unknown even when both
+paths inherited off. That difference is recorded separately from the
+836 matching labels in that probe.
+
+At `1b2c2c2`, local Python 3.13.7 collected and passed 1,667 tests.
+Lint, formatting, type, dependency and whitespace checks passed.
+The 305-case replay checked 72 changed and 233 unchanged observations.
+Fresh independent application checks covered 65 synthetic documents,
+90 expected outcomes and 274 raw spans with unchanged source files.
+P1–P3 and R1–R8 have candidate evidence. These observations predate
+the distribution version update. See [worker retirement](#worker-retirement-review)
+for the additional lifecycle checks.
 
 ## Matching follow-up
 
@@ -512,7 +622,7 @@ Windows packaging and deployment, and power-loss recovery are **NOT RUN**.
   simulated interruption, process exit and power-loss evidence separately.
   Commit `test(markets): accept desktop catalog and retirement workflows`.
 
-## V0.2 backlog (CANDIDATE — unscheduled, not committed)
+## V0.2 backlog (PROPOSED — unscheduled, not committed)
 
 Feature definitions and constraints: [spec.md §14](spec.md). Phasing:
 [plan.md §8](plan.md). No dates are assigned; each item requires an explicit
@@ -590,14 +700,21 @@ Commit `9f8cc7c` repaired the two direct-element cases. The subsequent
 PR #30 review exposed a separate gap for compatibility wrappers.
 See [DOCX inline omissions](#docx-inline-omissions) for the regression results.
 
-### Worker retirement review (deferred)
+### Worker retirement review
 
-- [ ] **Unverified UI latency risk.** In `MainWindow._on_thread_finished`,
-  the GUI calls `thread.wait()` without a timeout after `finished`. The
-  join protects thread ownership, but the code provides no bound for the
-  remaining teardown time. No freeze was reproduced. Exercise delayed
-  teardown with a controlled event and check GUI responsiveness, ownership
-  through actual exit and deferred close before changing this safeguard.
+**CANDIDATE.** The PR #29 review identified an unbounded GUI
+`thread.wait()` after `finished`. It did not reproduce a freeze. A later
+offscreen reimport at `328aa66` stalled during simultaneous worker
+destruction and GUI rendering. The [threading decision](plan.md#3-architecture)
+records that distinct lock conflict.
+
+In `1b2c2c2`, the worker returns to the GUI thread before destruction.
+The GUI retains ownership and retries `wait(0)` on a timer until actual
+exit. The regression checks capture uncaught slot failures, exercise
+both terminal signals and hold native thread exit open. Independent
+offscreen runs observed 87 worker destructions on the GUI thread. A
+separate delayed-exit probe held nine threads per round for four rounds.
+GUI timers remained responsive and close waited for the last thread.
 
 ## Whole-repository review remediation
 

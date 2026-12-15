@@ -74,6 +74,7 @@ INFO_BORDER = "#c4d3e6"
 
 # Evidence / diff accents (HTML fragments rendered inside QTextBrowser).
 DIFF_DELETE = "#842029"
+TEXT_HIGHLIGHT = "#ffdc73"
 TABLE_CELL_TINT = "#eef4fb"
 
 # Result review workspace (prototype .workspace-grid / .result-row / .context).

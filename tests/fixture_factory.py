@@ -129,7 +129,9 @@ def build_gn_description_runs(
 
 def build_gn_grid_table(
     path: Path,
-    layout: Literal["leading-omission", "excluded-cell", "merged-header", "nested-description"],
+    layout: Literal[
+        "leading-omission", "custom-cell", "excluded-cell", "merged-header", "nested-description"
+    ],
 ) -> Path:
     """A description column whose Word grid position can differ from cell order."""
     doc = Document()
@@ -154,6 +156,10 @@ def build_gn_grid_table(
         if layout == "leading-omission":
             row.remove(first_cell)
             row.insert(0, _raw(f'<w:trPr {NSDECL}><w:gridBefore w:val="1"/></w:trPr>'))
+        elif layout == "custom-cell":
+            wrapper = _raw(f'<w:customXml {NSDECL} w:element="hidden"/>')
+            row.replace(first_cell, wrapper)
+            wrapper.append(first_cell)
         else:
             wrapper = _raw(f"<w:sdt {NSDECL}><w:sdtContent/></w:sdt>")
             row.replace(first_cell, wrapper)
@@ -672,7 +678,7 @@ def build_review_segments(path: Path, segments: tuple[tuple[str, bool], ...]) ->
 
 def build_inline_omission(
     path: Path,
-    kind: Literal["customXml", "object"],
+    kind: str,
     location: Literal["body", "hyperlink", "cell"],
     before: str,
     after: str,
@@ -689,8 +695,34 @@ def build_inline_omission(
         link = _raw(f'<w:hyperlink {NSDECL} w:anchor="target"/>')
         parent.append(link)
         parent = link
-    parent.append(paragraph.add_run(before)._r)
-    if kind == "customXml":
+    first = paragraph.add_run(before)
+    parent.append(first._r)
+    symbol = '<w:sym w:font="Wingdings" w:char="F0FC"/>'
+    if kind == "same-run":
+        first._r.append(_raw(f'<w:sym {NSDECL} w:font="Wingdings" w:char="F0FC"/>'))
+        first.add_text(after)
+        doc.save(path)
+        return path
+    if kind == "math":
+        parent.append(
+            _raw(
+                '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>X</m:t></m:r></m:oMath>'
+            )
+        )
+    elif kind == "ruby":
+        parent.append(
+            _raw(
+                f"<w:r {NSDECL}><w:ruby><w:rubyPr/>"
+                "<w:rt><w:r><w:t>Reading</w:t></w:r></w:rt>"
+                "<w:rubyBase><w:r><w:t>X</w:t></w:r></w:rubyBase></w:ruby></w:r>"
+            )
+        )
+    elif kind in ("markers", "field"):
+        for marker in ("begin", "separate", "end"):
+            parent.append(_raw(f'<w:r {NSDECL}><w:fldChar w:fldCharType="{marker}"/></w:r>'))
+            if marker == "begin" and kind == "field":
+                parent.append(_raw(f"<w:r {NSDECL}><w:instrText>PAGE</w:instrText></w:r>"))
+    elif kind == "customXml":
         parent.append(
             _raw(
                 f'<w:customXml {NSDECL} w:element="hidden">'
@@ -698,7 +730,8 @@ def build_inline_omission(
             )
         )
     else:
-        parent.append(_raw(f"<w:r {NSDECL}><w:object/></w:r>"))
+        part = symbol if kind == "sym" else f"<w:{kind}/>"
+        parent.append(_raw(f"<w:r {NSDECL}>{part}</w:r>"))
     parent.append(paragraph.add_run(after)._r)
     doc.save(path)
     return path
@@ -749,5 +782,179 @@ def build_compatibility_gap(
         link = _raw(f'<w:hyperlink {NSDECL} w:anchor="target"/>')
         link.extend(list(paragraph._p))
         paragraph._p.append(link)
+    doc.save(path)
+    return path
+
+
+def build_block_gap(path: Path, level: str, wrapper: str) -> Path:
+    """Wrap a native block or grid unit without changing its contents."""
+    doc = Document()
+    if level == "body":
+        target = doc.add_paragraph("ALARM")._p
+        doc.add_paragraph("KEEP")
+    else:
+        table = doc.add_table(rows=2, cols=3)
+        if level == "nested":
+            table = table.cell(0, 0).add_table(rows=2, cols=3)
+        first = table.cell(0, 0).merge(table.cell(0, 1))
+        first.text = "ALARM"
+        if level == "row":
+            table.cell(1, 2).text = "KEEP"
+            target = table.rows[0]._tr
+        else:
+            table.cell(0, 2).text = "KEEP"
+            target = first.paragraphs[0]._p if level == "paragraph" else first._tc
+    parent = target.getparent()
+    if wrapper in ("alternate", "unequal"):
+        from copy import deepcopy
+
+        outer = _raw(
+            f"<mc:AlternateContent {NSDECL} "
+            'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+            'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">'
+            '<mc:Choice Requires="w14"/><mc:Fallback/></mc:AlternateContent>'
+        )
+        outer[1].append(deepcopy(target))
+        container = outer[0]
+        if wrapper == "unequal":
+            container.append(deepcopy(target))
+    else:
+        outer = _raw(f'<w:customXml {NSDECL} w:element="hidden"/>')
+        container = outer
+        if wrapper == "control":
+            outer = _raw(f"<w:sdt {NSDECL}><w:sdtContent/></w:sdt>")
+            outer[0].append(container)
+        elif wrapper == "revision":
+            outer = _raw(f'<w:ins {NSDECL} w:id="1" w:author="test"/>')
+            outer.append(container)
+    parent.replace(target, outer)
+    container.append(target)
+    doc.save(path)
+    return path
+
+
+def build_nontext_exclusion(path: Path, location: str, kind: str) -> Path:
+    """Insert unsupported content without w:t in a part skipped by normal traversal."""
+    doc = Document()
+    if location == "header":
+        paragraph = doc.sections[0].header.paragraphs[0]._p
+    else:
+        table = doc.add_table(rows=2, cols=1)
+        table.cell(0, 0).merge(table.cell(1, 0)).text = "KEEP"
+        paragraph = table.rows[1]._tr.tc_lst[0].find(qn("w:p"))
+    part = '<w:sym w:font="Wingdings" w:char="F0FC"/>' if kind == "sym" else "<w:drawing/>"
+    paragraph.append(_raw(f"<w:r {NSDECL}>{part}</w:r>"))
+    doc.save(path)
+    return path
+
+
+def build_gn_body_gap(path: Path, position: str, wrapper: str) -> Path:
+    """Place a hidden second heading around a valid GN section."""
+    doc = Document(build_gn_grid_table(path, "leading-omission"))
+    hidden = _raw(
+        f"<w:{wrapper} {NSDECL}><w:p><w:r><w:t>GN37：Other</w:t></w:r></w:p></w:{wrapper}>"
+    )
+    if wrapper == "sdt":
+        content = _raw(f"<w:sdtContent {NSDECL}/>")
+        content.append(hidden[0])
+        hidden.append(content)
+    if position == "before":
+        doc.paragraphs[0]._p.addprevious(hidden)
+    elif position == "between":
+        doc.paragraphs[0]._p.addnext(hidden)
+    else:
+        doc.tables[0]._tbl.addnext(hidden)
+    doc.save(path)
+    return path
+
+
+def add_interrupted_paragraph(doc, left: str, omitted: str, right: str, wrapper: str):
+    """Keep a real body paragraph, wrapping just its middle run in unsupported OOXML."""
+    paragraph = doc.add_paragraph(left)
+    run = f"<w:r><w:t>{omitted}</w:t></w:r>"
+    if wrapper == "sdt":
+        xml = f"<w:sdt {NSDECL}><w:sdtContent>{run}</w:sdtContent></w:sdt>"
+    elif wrapper == "customXml":
+        xml = f'<w:customXml {NSDECL} w:element="section">{run}</w:customXml>'
+    elif wrapper == "alternate":
+        xml = (
+            f"<mc:AlternateContent {NSDECL} "
+            'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+            'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">'
+            f'<mc:Choice Requires="w14">{run}</mc:Choice>'
+            f"<mc:Fallback>{run}</mc:Fallback></mc:AlternateContent>"
+        )
+    elif wrapper == "ins":
+        xml = f'<w:ins {NSDECL} w:id="3" w:author="test">{run}</w:ins>'
+    else:
+        raise ValueError(wrapper)
+    paragraph._p.append(_raw(xml))
+    paragraph.add_run(right)
+    return paragraph
+
+
+def build_skipped_part(path: Path, location: str, content: str) -> Path:
+    """Use an explicit section part or a real vMerge continuation with no w:t."""
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    from docx.opc.packuri import PackURI
+    from docx.opc.part import Part
+    from docx.oxml import OxmlElement
+
+    doc = Document()
+    doc.add_paragraph("GN36：ALARM")
+    table = doc.add_table(rows=3, cols=2)
+    table.cell(0, 1).text = "功能描述"
+    table.cell(1, 1).text = "Delay2s"
+    table.cell(1, 0).merge(table.cell(2, 0)).text = "KEEP"
+    if location == "continuation":
+        container = table.rows[2]._tr.tc_lst[0]
+        part = doc.part
+    else:
+        region = getattr(doc.sections[0], location)
+        container = region._element
+        part = region.part
+    paragraph = container.find(qn("w:p"))
+    if content == "chunk":
+        # Add an internal Alternative Format Import Part, never a live URL.
+        imported = Part(PackURI("/word/extra.html"), "text/html", b"<p>HIDDEN</p>", part.package)
+        rid = part.relate_to(imported, RT.A_F_CHUNK)
+        chunk = OxmlElement("w:altChunk")
+        chunk.set(qn("r:id"), rid)
+        container.insert(container.index(paragraph), chunk)
+    elif content == "paragraph-change":
+        paragraph.append(
+            _raw(
+                f'<w:pPr {NSDECL}><w:pPrChange w:id="2" w:author="A">'
+                "<w:pPr><w:keepNext/></w:pPr></w:pPrChange></w:pPr>"
+            )
+        )
+    elif content == "run-change":
+        paragraph.append(
+            _raw(
+                f'<w:r {NSDECL}><w:rPr><w:rPrChange w:id="2" w:author="A">'
+                "<w:rPr><w:strike/></w:rPr></w:rPrChange></w:rPr></w:r>"
+            )
+        )
+    elif content == "hyphen":
+        paragraph.append(_raw(f"<w:r {NSDECL}><w:noBreakHyphen/></w:r>"))
+    elif content == "nested":
+        paragraph.append(
+            _raw(
+                f"<w:sdt {NSDECL}><w:sdtContent><w:r><w:noBreakHyphen/></w:r>"
+                "</w:sdtContent></w:sdt>"
+            )
+        )
+    elif content == "layout":
+        paragraph.append(_raw(f"<w:pPr {NSDECL}><w:keepNext/></w:pPr>"))
+        paragraph.append(_raw(f'<w:bookmarkStart {NSDECL} w:id="2" w:name="b"/>'))
+        paragraph.append(
+            _raw(
+                f"<w:r {NSDECL}><w:rPr><w:b/></w:rPr>"
+                "<w:lastRenderedPageBreak/><w:softHyphen/></w:r>"
+            )
+        )
+        paragraph.append(_raw(f'<w:bookmarkEnd {NSDECL} w:id="2"/>'))
+    elif content != "empty":
+        raise ValueError(content)
     doc.save(path)
     return path

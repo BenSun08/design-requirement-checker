@@ -10,8 +10,8 @@ footnote/endnote references, ``w:altChunk``, smart tags, nested hyperlinks).
 
 Conservative policies enforced here (docs/constitution.md §5–§6):
 - effective strike resolves run rPr -> character style chain -> paragraph
-  style chain (rooted at the style marked ``w:default="1"``, not an assumed
-  "Normal" id) -> docDefaults -> default off;
+  style chain -> last enabled default paragraph style -> docDefaults ->
+  default off;
 - unresolvable formatting (invalid values, orphan references, broken chains,
   double strike pending a product decision) stays unknown with a reason and
   is never silently converted to False;
@@ -30,8 +30,9 @@ code-point indices with half-open ``[start, end)`` ranges.
 import hashlib
 import io
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from copy import deepcopy
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,7 @@ from docx.opc.exceptions import PackageNotFoundError
 from docx.oxml import OxmlElement
 from docx.oxml.exceptions import InvalidXmlError as OxmlInvalidXmlError
 from docx.oxml.ns import qn
+from docx.parts.hdrftr import FooterPart, HeaderPart
 from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
@@ -59,36 +61,88 @@ from design_requirement_checker.domain import (
 
 _ON = frozenset({"true", "1", "on"})
 _OFF = frozenset({"false", "0", "off"})
-_REVISION_TAGS = (qn("w:ins"), qn("w:del"), qn("w:moveFrom"), qn("w:moveTo"))
+_REVISION_TAGS = (
+    qn("w:ins"),
+    qn("w:del"),
+    qn("w:moveFrom"),
+    qn("w:moveTo"),
+    qn("w14:conflictIns"),
+    qn("w14:conflictDel"),
+)
+_MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+_ALTERNATE = _MC + "AlternateContent"
+_BLOCK_WARNINGS = {
+    _ALTERNATE: "alternate-content-excluded",
+    qn("m:oMath"): "math-content-excluded",
+    qn("m:oMathPara"): "math-content-excluded",
+    qn("w:contentPart"): "content-part-excluded",
+    qn("w:customXml"): "custom-xml-content-excluded",
+    qn("w:sdt"): "content-control-content-excluded",
+    **dict.fromkeys(_REVISION_TAGS, "tracked-revisions-unsupported"),
+}
+# OMML objects may occur directly in a Word paragraph without an oMath wrapper.
+# Keep this to paragraph content, excluding properties such as w:rPr/w:oMath.
+_MATH_CONTENT = tuple(
+    qn(f"m:{name}")
+    for name in (
+        "acc bar borderBox box d eqArr f func groupChr limLow limUpp m nary "
+        "oMath oMathPara phant r rad sPre sSub sSubSup sSup"
+    ).split()
+)
 #: Paragraph-level structures that can hide visible text but stay outside the
 #: supported extraction scope; each maps to one stable LIMITED warning token.
 _STRUCTURE_WARNINGS: tuple[tuple[str, str], ...] = (
-    # Omit the entire inline wrapper without selecting or combining its branches.
-    (
-        "{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent",
-        "alternate-content-excluded",
-    ),
+    (_ALTERNATE, _BLOCK_WARNINGS[_ALTERNATE]),
+    (qn("w:ruby"), "ruby-content-excluded"),
+    (qn("w:pgNum"), "generated-text-excluded"),
+    (qn("w:dayLong"), "generated-text-excluded"),
+    (qn("w:dayShort"), "generated-text-excluded"),
+    (qn("w:monthLong"), "generated-text-excluded"),
+    (qn("w:monthShort"), "generated-text-excluded"),
+    (qn("w:yearLong"), "generated-text-excluded"),
+    (qn("w:yearShort"), "generated-text-excluded"),
+    (qn("w:sym"), "symbol-excluded"),
+    (qn("w:drawing"), "drawing-content-excluded"),
+    (qn("w:pict"), "drawing-content-excluded"),
+    (qn("w:contentPart"), _BLOCK_WARNINGS[qn("w:contentPart")]),
+    (qn("w:fldChar"), "field-code-content-excluded"),
     (qn("w:instrText"), "field-code-content-excluded"),
+    # Keep the omission boundary even when the enclosing deletion is missing.
+    (qn("w:delText"), "tracked-revisions-unsupported"),
+    (qn("w:delInstrText"), "tracked-revisions-unsupported"),
     (qn("w:fldSimple"), "field-code-content-excluded"),
     (qn("w:footnoteReference"), "footnote-or-endnote-content-excluded"),
     (qn("w:endnoteReference"), "footnote-or-endnote-content-excluded"),
-    (qn("w:customXml"), "custom-xml-content-excluded"),
+    (qn("w:subDoc"), "subdocument-content-excluded"),
+    (qn("w:customXml"), _BLOCK_WARNINGS[qn("w:customXml")]),
     (qn("w:object"), "embedded-object-excluded"),
     (qn("w:smartTag"), "smart-tag-content-excluded"),
 )
 _INLINE_EXCLUSIONS = {
     *_REVISION_TAGS,
+    *_MATH_CONTENT,
     qn("w:sdt"),
     *(tag for tag, _ in _STRUCTURE_WARNINGS),
 }
-_INLINE_RUN_EXCLUSIONS = {
-    *(tag for tag, _ in _STRUCTURE_WARNINGS),
-    qn("w:fldChar"),
-    qn("w:drawing"),
-    qn("w:pict"),
+_REVISION_PROPERTIES = {
+    qn("w:numberingChange"),
+    qn("w:rPrChange"),
+    qn("w:pPrChange"),
+    qn("w:sectPrChange"),
+    qn("w:tblPrChange"),
+    qn("w:tblGridChange"),
+    qn("w:tblPrExChange"),
+    qn("w:trPrChange"),
+    qn("w:tcPrChange"),
 }
-_REVISION_PROPERTIES = {qn("w:trPrChange"), qn("w:tcPrChange"), qn("w:cellMerge")}
 _CELL_REVISION_TAGS = {qn("w:cellDel"), qn("w:cellIns"), qn("w:cellMerge")}
+_SKIPPED_REGION_MARKERS = {
+    *_INLINE_EXCLUSIONS,
+    *_REVISION_PROPERTIES,
+    *_CELL_REVISION_TAGS,
+    qn("w:altChunk"),
+    qn("w:noBreakHyphen"),
+}
 #: Known library-level failures of the package-open phase. lxml ships no type
 #: stubs (see the type-ignore on its import); only XMLSyntaxError is used.
 _OPEN_ERRORS: tuple[type[BaseException], ...] = (
@@ -122,15 +176,66 @@ class _InvalidStrike:
 
 
 _INVALID_STRIKE = _InvalidStrike()
+type _StyleEntry = tuple[bool | None | _InvalidStrike, str | None]
 
 
-def _parse_on_off_element(rpr: Any, tag: str) -> bool | None | _InvalidStrike:
-    """Read an ST_OnOff element (e.g. ``w:strike``, ``w:dstrike``) from an rPr."""
-    if rpr is None:
-        return None
-    element = rpr.find(tag)
-    if element is None:
-        return None
+class _AmbiguousFormatting(Exception):
+    """The possible property declarations do not agree."""
+
+
+def _alternate_members(alternate: Any) -> Iterator[Any]:
+    """Inspect the same markup level across branches, including nested alternatives."""
+    for branch in alternate.iterchildren(_MC + "Choice", _MC + "Fallback"):
+        for child in branch:
+            if child.tag in (etree.Comment, etree.ProcessingInstruction):
+                continue  # XML metadata contributes no Word content.
+            if child.tag == _ALTERNATE:
+                yield from _alternate_members(child)
+            else:
+                yield child
+
+
+def _has_current_alternatives(properties: Any) -> bool:
+    """Include nested layout choices, excluding prior property snapshots."""
+    return any(
+        not any(a.tag in _REVISION_PROPERTIES for a in alternate.iterancestors())
+        for alternate in properties.iter(_ALTERNATE)
+    )
+
+
+def _style_id(element: Any) -> str:
+    return str(element.get(qn("w:val"), ""))
+
+
+def _paragraph_defaults(parent: Any) -> list[Any]:
+    """Last enabled default in each possible branch (ISO 29500-1 §17.7.4.17).
+
+    An omitted type means paragraph. Keep the declaration itself since styleId
+    is optional. None means a branch leaves the preceding default in force.
+    """
+    defaults: list[Any] = [None]
+    for child in parent.iterchildren(qn("w:style"), _ALTERNATE):
+        if child.tag == _ALTERNATE:
+            options = [
+                style
+                for branch in child.iterchildren(_MC + "Choice", _MC + "Fallback")
+                for style in _paragraph_defaults(branch)
+            ]
+            if None not in options and child.find(_MC + "Fallback") is not None:
+                defaults.clear()
+            defaults.extend(style for style in options if style is not None)
+        elif child.get(qn("w:type"), "paragraph") == "paragraph":
+            marker = child.get(qn("w:default"), "0")
+            if marker in _ON:
+                defaults = [child]
+            elif marker not in _OFF:
+                # A malformed marker might select this style or leave the prior one.
+                defaults.append(child)
+    return defaults
+
+
+def _parse_on_off_element(element: Any) -> bool | _InvalidStrike:
+    """Compare ST_OnOff values by meaning, including bare elements."""
     val = element.get(qn("w:val"))
     if val is None:
         return True  # a bare element means on
@@ -144,87 +249,192 @@ def _parse_on_off_element(rpr: Any, tag: str) -> bool | None | _InvalidStrike:
 class _StyleResolver:
     """Style-table lookups for effective-strike chain resolution."""
 
-    def __init__(self, doc: Any) -> None:
+    def __init__(self, doc: Any, warnings: list[str]) -> None:
         styles_element = doc.styles.element
-        self.style_map: dict[str, Any] = {
-            style.get(qn("w:styleId")): style for style in styles_element.findall(qn("w:style"))
-        }
-        doc_defaults = styles_element.find(qn("w:docDefaults"))
-        rpr_default = doc_defaults.find(qn("w:rPrDefault")) if doc_defaults is not None else None
-        self.doc_default_run_properties = (
-            rpr_default.find(qn("w:rPr")) if rpr_default is not None else None
-        )
-        # The default paragraph style is the one marked w:default="1" — its
-        # styleId is not necessarily "Normal" in enterprise templates. When the
-        # marker is absent or ambiguous, no default style is fabricated.
-        default_styles = [
-            style
-            for style in styles_element.findall(qn("w:style"))
-            if style.get(qn("w:type")) == "paragraph"
-            and style.get(qn("w:default")) == "1"
-            and style.get(qn("w:styleId")) is not None
-        ]
-        self.default_paragraph_style_id: str | None = (
-            default_styles[0].get(qn("w:styleId")) if len(default_styles) == 1 else None
-        )
+        self.styles = styles_element
+        self.warnings = warnings
+        self.default_styles = _paragraph_defaults(styles_element)
+        self.style_map: dict[str, Any] = {}
+        self.duplicate_ids: set[str] = set()
+        self.wrapped_ids: set[str] = set()
+        self.wrapped_doc_defaults = False
+        self._index_styles(styles_element)
+
+    def _index_styles(self, parent: Any) -> set[str]:
+        """Only declarations that can coexist can have duplicate identifiers."""
+        seen: set[str] = set()
+        for child in parent.iterchildren(qn("w:style"), qn("w:docDefaults"), _ALTERNATE):
+            if child.tag == _ALTERNATE:
+                ids = {
+                    style_id
+                    for branch in child.iterchildren(_MC + "Choice", _MC + "Fallback")
+                    for style_id in self._index_styles(branch)
+                }
+                self.wrapped_ids.update(ids)
+            elif child.tag == qn("w:docDefaults"):
+                if parent.tag != qn("w:styles"):
+                    self.wrapped_doc_defaults = True
+                continue
+            elif style_id := child.get(qn("w:styleId")):
+                self.style_map[style_id] = child
+                ids = {style_id}
+            else:
+                continue
+            self.duplicate_ids.update(seen & ids)
+            seen.update(ids)
+        return seen
+
+    def property_value[T](
+        self, parent: Any, path: tuple[str, ...], decode: Callable[[Any], T]
+    ) -> T | None:
+        """Follow only the current property path, never prior revision snapshots.
+
+        A consumer may select any supported Choice or use the fallback. Accept
+        an explicit setting only when every branch declares the same value.
+        Absence throughout still permits the next layer of inheritance.
+        """
+        # Only the consulted style or defaults affect coverage. Include
+        # paragraph metadata outside the run property path, but never use
+        # historical declarations to resolve current formatting.
+        if parent.tag in (qn("w:style"), qn("w:docDefaults")):
+            if next(parent.iter(*_REVISION_PROPERTIES, *_REVISION_TAGS), None) is not None:
+                self.warnings.append("tracked-revisions-unsupported")
+            if _has_current_alternatives(parent):
+                self.warnings.append(_BLOCK_WARNINGS[_ALTERNATE])
+        value = None
+        for child in parent.iterchildren(path[0], _ALTERNATE):
+            if child.tag == _ALTERNATE:
+                values = {
+                    self.property_value(branch, path, decode)
+                    for branch in child.iterchildren(_MC + "Choice", _MC + "Fallback")
+                }
+                if child.find(_MC + "Fallback") is None:
+                    values.add(None)
+                # Skip unrelated definitions in the styles registry. Within a
+                # used style, warn even if the alternatives affect only bold etc.
+                if values == {None} and parent.tag in (
+                    qn("w:styles"),
+                    _MC + "Choice",
+                    _MC + "Fallback",
+                ):
+                    continue
+                self.warnings.append(_BLOCK_WARNINGS[_ALTERNATE])
+                if len(values) > 1:
+                    raise _AmbiguousFormatting
+                current = next(iter(values), None)
+            elif len(path) > 1:
+                current = self.property_value(child, path[1:], decode)
+            else:
+                current = decode(child)
+            if current is not None:
+                if value is not None and current != value:
+                    raise _AmbiguousFormatting
+                value = current
+        return value
+
+    def _declaration(self, style: Any, tag: str) -> _StyleEntry:
+        value = self.property_value(style, (qn("w:rPr"), tag), _parse_on_off_element)
+        if value is not None:
+            return value, None
+        return None, self.property_value(style, (qn("w:basedOn"),), _style_id)
+
+    def _style_entry(self, style_id: str, tag: str) -> _StyleEntry | None:
+        """Resolve the requested style's declaration or the next style in the chain."""
+
+        def read(style: Any) -> _StyleEntry | None:
+            if style.get(qn("w:styleId")) != style_id:
+                return None
+            return self._declaration(style, tag)
+
+        if style_id in self.duplicate_ids:
+            self.warnings.append("ambiguous-style-definition")
+        if style_id in self.wrapped_ids or style_id in self.duplicate_ids:
+            return self.property_value(self.styles, (qn("w:style"),), read)
+        style = self.style_map.get(style_id)
+        return read(style) if style is not None else None
+
+    def default_property(self, tag: str) -> tuple[bool | None | _InvalidStrike, str]:
+        """Compare only the property still needed at the default paragraph layer."""
+        declarations: set[_StyleEntry | None] = set()
+        for style in self.default_styles:
+            if style is None:
+                declarations.add((None, None))
+                continue
+            if style.getparent().tag != qn("w:styles"):
+                self.warnings.append(_BLOCK_WARNINGS[_ALTERNATE])
+            if style.get(qn("w:default")) not in _ON:
+                self.warnings.append("ambiguous-style-definition")
+            style_id = style.get(qn("w:styleId"))
+            if style_id in self.duplicate_ids:
+                declarations.add(self._style_entry(style_id, tag))
+            else:
+                declarations.add(self._declaration(style, tag))
+        if len(declarations) != 1 or (entry := declarations.pop()) is None:
+            raise _AmbiguousFormatting
+        value, based_on = entry
+        if based_on is None:
+            return value, ""
+        value, reason = self.chain_property(based_on, tag)
+        return value, "broken-style-chain" if reason == "orphan-style-reference" else reason
 
     def chain_property(self, style_id: str, tag: str) -> tuple[bool | None | _InvalidStrike, str]:
         """Walk a basedOn chain; returns (value, "") or (None, unknown_reason)."""
         visited: set[str] = set()
-        current: Any = self.style_map.get(style_id)
-        if current is None:
-            return (None, "orphan-style-reference")
-        while current is not None:
-            sid: str | None = current.get(qn("w:styleId"))
-            if sid is None or sid in visited:
-                return (None, "style-chain-cycle")
-            visited.add(sid)
-            value = _parse_on_off_element(current.find(qn("w:rPr")), tag)
-            if value is not None:
-                return (value, "")
-            based_on = current.find(qn("w:basedOn"))
+        while style_id not in visited:
+            entry = self._style_entry(style_id, tag)
+            if entry is None:
+                return None, "broken-style-chain" if visited else "orphan-style-reference"
+            visited.add(style_id)
+            value, based_on = entry
             if based_on is None:
-                return (None, "")
-            current = self.style_map.get(based_on.get(qn("w:val")))
-            if current is None:
-                return (None, "broken-style-chain")
-        return (None, "")
+                return value, ""
+            style_id = based_on
+        return None, "style-chain-cycle"
 
 
 def _resolve_run_property(
-    run_properties: Any, paragraph_style_id: str | None, resolver: _StyleResolver, tag: str
+    run: Run, paragraph: Paragraph, resolver: _StyleResolver, tag: str
 ) -> tuple[bool | None | _InvalidStrike, str, str]:
-    direct = _parse_on_off_element(run_properties, tag)
+    direct = resolver.property_value(run._r, (qn("w:rPr"), tag), _parse_on_off_element)
     if direct is not None:
         return direct, "direct", ""
-    character = run_properties.find(qn("w:rStyle")) if run_properties is not None else None
-    style_layers = []
-    if character is not None:
-        style_layers.append((character.get(qn("w:val")), "character-style"))
-    if paragraph_style_id is not None:
-        style_layers.append((paragraph_style_id, "paragraph-style"))
-    default_style = resolver.default_paragraph_style_id
-    if default_style is not None and paragraph_style_id != default_style:
-        style_layers.append((default_style, "paragraph-style"))
-    for style_id, origin in style_layers:
+
+    def style_layers() -> Iterator[tuple[str, str]]:
+        character = resolver.property_value(run._r, (qn("w:rPr"), qn("w:rStyle")), _style_id)
+        if character is not None:
+            yield character, "character-style"
+        explicit = resolver.property_value(paragraph._p, (qn("w:pPr"), qn("w:pStyle")), _style_id)
+        if explicit is not None:
+            yield explicit, "paragraph-style"
+
+    for style_id, origin in style_layers():
         value, reason = resolver.chain_property(style_id, tag)
         if value is not None or reason:
             return value, origin, reason
-    defaults = _parse_on_off_element(resolver.doc_default_run_properties, tag)
+    value, reason = resolver.default_property(tag)
+    if value is not None or reason:
+        return value, "paragraph-style", reason
+    if resolver.wrapped_doc_defaults:
+        resolver.warnings.append(_BLOCK_WARNINGS[_ALTERNATE])
+    defaults = resolver.property_value(
+        resolver.styles,
+        (qn("w:docDefaults"), qn("w:rPrDefault"), qn("w:rPr"), tag),
+        _parse_on_off_element,
+    )
     return defaults, "doc-defaults" if defaults is not None else "default-off", ""
 
 
 def _resolve_strike(
-    run: Run, paragraph_style_id: str | None, resolver: _StyleResolver
+    run: Run, paragraph: Paragraph, resolver: _StyleResolver
 ) -> tuple[bool | None, str, str, bool | None]:
     """Return effective strike, origin, uncertainty reason and double-strike state."""
-    properties = run._r.find(qn("w:rPr"))
-    single, origin, reason = _resolve_run_property(
-        properties, paragraph_style_id, resolver, qn("w:strike")
-    )
-    double, double_origin, double_reason = _resolve_run_property(
-        properties, paragraph_style_id, resolver, qn("w:dstrike")
-    )
+    try:
+        single, origin, reason = _resolve_run_property(run, paragraph, resolver, qn("w:strike"))
+        double, double_origin, double_reason = _resolve_run_property(
+            run, paragraph, resolver, qn("w:dstrike")
+        )
+    except _AmbiguousFormatting:
+        return None, "ambiguous-formatting", "ambiguous-strike-formatting", None
     if isinstance(single, _InvalidStrike):
         reason = "invalid-strike-value"
     if reason:
@@ -238,45 +448,52 @@ def _resolve_strike(
     return single is True, origin, "", double
 
 
-def _paragraph_style_id(paragraph: Paragraph) -> str | None:
-    properties = paragraph._p.find(qn("w:pPr"))
-    style = properties.find(qn("w:pStyle")) if properties is not None else None
-    return style.get(qn("w:val"), "") if style is not None else None
+def _only_properties(alternate: Any, tag: str) -> bool:
+    """A choice of property sets affects formatting without omitting any text."""
+    return {child.tag for child in _alternate_members(alternate)} == {tag}
 
 
-def _iter_paragraph_content(element: Any, paragraph: Paragraph) -> Iterator[Run | None]:
+def _iter_paragraph_content(
+    element: Any, paragraph: Paragraph, *, in_hyperlink: bool = False
+) -> Iterator[tuple[Run, str] | None]:
     """Yield supported runs and boundaries where source content was skipped."""
     for child in element:
         if child.tag == qn("w:r"):
             # A run can itself contain a field boundary or excluded drawing.
             # Split it into visible pieces without changing formatting or text order.
             run = Run(child, paragraph)
-            if not any(part.tag in _INLINE_RUN_EXCLUSIONS for part in child):
-                yield run
+            if not any(part.tag in _INLINE_EXCLUSIONS for part in child):
+                yield run, run.text
                 continue
             visible_parts: list[Any] = []
             for part in child:
-                if part.tag in _INLINE_RUN_EXCLUSIONS:
+                if part.tag in _INLINE_EXCLUSIONS:
+                    if part.tag == _ALTERNATE and _only_properties(part, qn("w:rPr")):
+                        continue
                     if visible_parts:
-                        yield _run_fragment(run, visible_parts)
+                        yield run, _run_fragment(run, visible_parts)
                         visible_parts = []
                     yield None
                 elif part.tag != qn("w:rPr"):
                     visible_parts.append(part)
             if visible_parts:
-                yield _run_fragment(run, visible_parts)
-        elif child.tag == qn("w:hyperlink") and element is paragraph._p:
-            yield from _iter_paragraph_content(child, paragraph)
+                yield run, _run_fragment(run, visible_parts)
+        elif child.tag == _ALTERNATE and _only_properties(child, qn("w:pPr")):
+            continue
+        elif child.tag in (qn("w:dir"), qn("w:bdo")):
+            # Direction affects display. Keep logical source order and link ancestry.
+            yield from _iter_paragraph_content(child, paragraph, in_hyperlink=in_hyperlink)
+        elif child.tag == qn("w:hyperlink") and not in_hyperlink:
+            yield from _iter_paragraph_content(child, paragraph, in_hyperlink=True)
         elif child.tag in _INLINE_EXCLUSIONS or child.tag == qn("w:hyperlink"):
             yield None
 
 
-def _run_fragment(run: Run, parts: list[Any]) -> Run:
+def _run_fragment(run: Run, parts: list[Any]) -> str:
+    """Extract only visible text. Formatting always comes from the original run."""
     fragment = OxmlElement("w:r")
-    if run._r.rPr is not None:
-        fragment.append(deepcopy(run._r.rPr))
     fragment.extend(deepcopy(part) for part in parts)
-    return Run(fragment, run._parent)
+    return Run(fragment, run._parent).text
 
 
 def _block_id(
@@ -291,12 +508,14 @@ def _block_id(
 
 def _detect_paragraph_exclusions(p_el: Any, warnings: list[str]) -> None:
     """Warn about paragraph content that stays outside the supported scope."""
-    if next(p_el.iter(*_REVISION_TAGS, qn("w:rPrChange"), qn("w:pPrChange")), None) is not None:
+    if next(p_el.iter(*_REVISION_TAGS, *_REVISION_PROPERTIES), None) is not None:
         warnings.append("tracked-revisions-unsupported")
     if p_el.findall(f".//{qn('w:txbxContent')}"):
         warnings.append("textbox-content-excluded")
     if p_el.findall(f".//{qn('w:sdt')}"):
         warnings.append("content-control-content-excluded")
+    if next(p_el.iter(*_MATH_CONTENT), None) is not None:
+        warnings.append("math-content-excluded")
     for tag, token in _STRUCTURE_WARNINGS:
         if p_el.findall(f".//{tag}"):
             warnings.append(token)
@@ -319,18 +538,17 @@ def _collect_paragraph(
 ) -> None:
     p_el: Any = paragraph._p
     _detect_paragraph_exclusions(p_el, warnings)
-    style_id = _paragraph_style_id(paragraph)
     runs: list[TextRun] = []
     offset = 0
     gaps: set[int] = set()
-    for run in _iter_paragraph_content(p_el, paragraph):
-        if run is None:
+    for fragment in _iter_paragraph_content(p_el, paragraph):
+        if fragment is None:
             gaps.add(offset)
             continue
-        text: str = run.text
+        run, text = fragment
         if not text:
             continue  # e.g. w:fldChar / w:instrText carrier runs carry no text
-        strike, origin, reason, double = _resolve_strike(run, style_id, resolver)
+        strike, origin, reason, double = _resolve_strike(run, paragraph, resolver)
         runs.append(
             TextRun(
                 text=text,
@@ -366,9 +584,256 @@ def _collect_paragraph(
     )
 
 
-def _has_visible_text(element: Any) -> bool:
-    """True when any ``w:t`` under the element carries non-whitespace text."""
-    return any((node.text or "").strip() != "" for node in element.findall(f".//{qn('w:t')}"))
+def _has_excluded_content(element: Any) -> bool:
+    """Count visible nontext and revisions, but not layout or ordinary formatting."""
+    return any(
+        node.tag != qn("w:t") or any(text.strip() for text in node.xpath("text()"))
+        for node in element.iter(qn("w:t"), *_SKIPPED_REGION_MARKERS)
+    )
+
+
+def _alternate_extent(sizes: set[int], fallback: int, warnings: list[str]) -> int:
+    """Count matching alternatives once. Use only fallback coordinates on disagreement."""
+    if len(sizes) > 1:
+        warnings.append("ambiguous-alternate-grid")
+        return fallback
+    return next(iter(sizes), fallback)
+
+
+@dataclass
+class _GridProperties:
+    extent: int  # Columns skipped before a row or occupied by a cell.
+    revised: bool = False
+    horizontal: str | None = None
+    vertical: str | None = None
+    # Even a continuation in a non-selected branch rules out independent evidence.
+    continuation: bool = False
+
+
+def _grid_properties(unit: Any, warnings: list[str]) -> _GridProperties:
+    """Read only the current row/cell properties, including wrapped property lists."""
+    row = unit.tag == qn("w:tr")
+    container = qn("w:trPr") if row else qn("w:tcPr")
+    extent_tag = qn("w:gridBefore") if row else qn("w:gridSpan")
+    revision_tags = _REVISION_TAGS if row else _CELL_REVISION_TAGS
+    default = 0 if row else 1
+
+    def collect(node: Any, grid: _GridProperties, inside: bool) -> None:
+        container_seen = False
+        extent_seen = False
+        for child in node:
+            tag = child.tag
+            if tag == container:
+                if container_seen:
+                    # Retain the first coordinates, but inspect every possible exclusion.
+                    warnings.append("invalid-table-grid")
+                    duplicate = _GridProperties(default)
+                    collect(child, duplicate, True)
+                    grid.revised |= duplicate.revised
+                    grid.continuation |= duplicate.continuation
+                else:
+                    collect(child, grid, True)
+                    container_seen = True
+            elif tag == _ALTERNATE:
+                warnings.append("alternate-content-excluded")
+                options: list[_GridProperties] = []
+                # An omitted property leaves the row or cell itself in place.
+                fallback = grid
+                for branch in child:
+                    if branch.tag not in (_MC + "Choice", _MC + "Fallback"):
+                        continue
+                    option = replace(grid)
+                    collect(branch, option, inside)
+                    options.append(option)
+                    if branch.tag == _MC + "Fallback":
+                        fallback = option
+                grid.extent = _alternate_extent(
+                    {o.extent for o in options}, fallback.extent, warnings
+                )
+                merges = {(o.horizontal, o.vertical) for o in options}
+                if len(merges) > 1:
+                    warnings.append("ambiguous-merged-cell")
+                    grid.horizontal, grid.vertical = fallback.horizontal, fallback.vertical
+                elif merges:
+                    grid.horizontal, grid.vertical = merges.pop()
+                grid.revised |= any(o.revised for o in options)
+                grid.continuation |= any(o.continuation for o in options)
+            elif inside and tag in revision_tags:
+                warnings.append("tracked-revisions-unsupported")
+                grid.revised = True
+            elif tag in _BLOCK_WARNINGS or tag == qn("w:sdtContent"):
+                if tag in _BLOCK_WARNINGS:
+                    warnings.append(_BLOCK_WARNINGS[tag])
+                collect(child, grid, inside)
+            elif inside and tag == extent_tag:
+                if extent_seen:
+                    # Keep the first direct coordinate for inspection only.
+                    warnings.append("invalid-table-grid")
+                    continue
+                extent_seen = True
+                # Python int() also accepts underscores and non-ASCII decimal digits.
+                value = child.get(qn("w:val"), "")
+                try:
+                    width = int(value) if value.isascii() and "_" not in value else -1
+                except ValueError:
+                    width = -1
+                if width < default:
+                    warnings.append("invalid-table-grid")
+                else:
+                    grid.extent = width
+            elif inside and not row and tag in (qn("w:hMerge"), qn("w:vMerge")):
+                mode = child.get(qn("w:val"), "continue")
+                grid.continuation |= mode != "restart"
+                previous = grid.horizontal if tag == qn("w:hMerge") else grid.vertical
+                if previous is not None or mode not in ("restart", "continue"):
+                    warnings.append("ambiguous-merged-cell")
+                elif tag == qn("w:hMerge"):
+                    grid.horizontal = mode
+                else:
+                    grid.vertical = mode
+
+    result = _GridProperties(default)
+    collect(unit, result, False)
+    return result
+
+
+def _common_merge_prefix(
+    options: list[list[_GridProperties]], width: int, warnings: list[str]
+) -> list[_GridProperties]:
+    """Keep agreed continuation columns even when hidden cell boundaries differ."""
+    prefixes: set[int] = set()
+    vertical: set[str | None] = set()
+    for option in options:
+        prefix = 0
+        for grid in option:
+            if grid.horizontal != "continue":
+                break
+            prefix += grid.extent
+            vertical.add(grid.vertical)
+        prefixes.add(prefix)
+
+    if len(prefixes) > 1 or len(vertical) > 1:
+        warnings.append("ambiguous-merged-cell")
+    if len(prefixes) > 1 or not vertical:
+        return [_GridProperties(width)]
+    prefix = prefixes.pop()
+    cells = [
+        _GridProperties(
+            prefix,
+            horizontal="continue",
+            vertical=vertical.pop() if len(vertical) == 1 else None,
+            continuation=True,
+        )
+    ]
+    if prefix < width:
+        cells.append(_GridProperties(width - prefix))
+    return cells
+
+
+def _excluded_units(element: Any, unit: str, warnings: list[str]) -> list[_GridProperties]:
+    """Keep same-level geometry, including hidden continuations, but no searchable cells."""
+    if element.tag in _BLOCK_WARNINGS:
+        warnings.append(_BLOCK_WARNINGS[element.tag])
+    if element.tag == _ALTERNATE:
+        options: list[list[_GridProperties]] = []
+        fallback: list[_GridProperties] = []
+        for branch in element:
+            if branch.tag in (_MC + "Choice", _MC + "Fallback"):
+                option = _excluded_units(branch, unit, warnings)
+                options.append(option)
+                if branch.tag == _MC + "Fallback":
+                    fallback = option
+        if not options or all(option == options[0] for option in options):
+            return options[0] if options else []
+        sizes = {sum(grid.extent for grid in option) for option in options}
+        if len(sizes) > 1:
+            warnings.append("ambiguous-alternate-grid")
+            return fallback
+        return fallback or _common_merge_prefix(options, sizes.pop(), warnings)
+
+    units: list[_GridProperties] = []
+    for child in element:
+        if child.tag == unit:
+            units.append(
+                _grid_properties(child, warnings) if unit == qn("w:tc") else _GridProperties(1)
+            )
+        elif child.tag in _BLOCK_WARNINGS or child.tag == qn("w:sdtContent"):
+            units.extend(_excluded_units(child, unit, warnings))
+    return units
+
+
+def _row_cells(row: Any, warnings: list[str]) -> Iterator[tuple[Any, _GridProperties]]:
+    for child in row:
+        if child.tag in _BLOCK_WARNINGS:
+            for grid in _excluded_units(child, qn("w:tc"), warnings):
+                yield None, grid
+        elif child.tag == qn("w:tc"):
+            yield child, _grid_properties(child, warnings)
+
+
+def _row_masters(
+    row: Any, column: int, vertical: set[tuple[int, int]], warnings: list[str]
+) -> tuple[int, list[tuple[Any, int, int]]]:
+    """Return full width, including skipped cells, and completed master spans."""
+    cells: list[tuple[Any, int, _GridProperties]] = []
+    master: _GridProperties | None = None
+    for tc, grid in _row_cells(row, warnings):
+        if grid.continuation and tc is not None and _has_excluded_content(tc):
+            warnings.append("merged-cell-continuation-content-excluded")
+        if grid.horizontal == "continue":
+            if master is None or master.vertical != grid.vertical:
+                warnings.append("ambiguous-merged-cell")
+            if master is not None:
+                master.extent += grid.extent
+        else:
+            master = grid if grid.horizontal == "restart" else None
+            cells.append((tc, column, grid))
+        column += grid.extent
+
+    current: set[tuple[int, int]] = set()
+    masters: list[tuple[Any, int, int]] = []
+    for tc, start, grid in cells:
+        if grid.vertical:
+            position = (start, grid.extent)
+            if grid.vertical == "continue" and position not in vertical:
+                warnings.append("ambiguous-merged-cell")
+            current.add(position)
+        if tc is not None and not grid.revised and not grid.continuation:
+            masters.append((tc, start, grid.extent))
+    vertical.clear()
+    vertical.update(current)
+    return column, masters
+
+
+def _uncertain_grid_width(warnings: list[str]) -> bool:
+    """Formatting and omitted content do not by themselves change the grid."""
+    return "ambiguous-alternate-grid" in warnings or "invalid-table-grid" in warnings
+
+
+def _grid_widths(parent: Any, tag: str) -> tuple[int, ...] | None:
+    """Return widths of current grids, or unit widths of their columns.
+
+    Only same-level declarations contribute. An old grid inside tblGridChange
+    cannot enlarge the current grid. Disagreement leaves the bound unknown.
+    """
+    widths: list[int] = []
+    for child in parent.iterchildren(tag, _ALTERNATE):
+        if child.tag == _ALTERNATE:
+            options = {
+                _grid_widths(branch, tag)
+                for branch in child.iterchildren(_MC + "Choice", _MC + "Fallback")
+            }
+            if len(options) != 1 or (agreed := options.pop()) is None:
+                return None
+            widths.extend(agreed)
+        elif tag == qn("w:tblGrid"):
+            columns = _grid_widths(child, qn("w:gridCol"))
+            if columns is None:
+                return None
+            widths.append(len(columns))
+        else:
+            widths.append(1)
+    return tuple(widths)
 
 
 def _collect_table(
@@ -382,77 +847,69 @@ def _collect_table(
 ) -> None:
     """Traverse ``w:tc`` elements directly (``row.cells`` duplicates merged cells).
 
-    Merged-cell convention: a gridSpan master is extracted once at its starting
-    grid column; a vMerge master is extracted once at its (row, col); vMerge
-    continuation cells are skipped, and non-empty continuation content raises
-    an explicit warning because Word does not display it.
+    Extract each merged cell at its master position. Sum grid spans across
+    legacy horizontal groups. Hidden content in either type of continuation
+    limits coverage and cannot contribute independent matches.
 
     Content controls (``w:sdt``) can also wrap an entire table row (Word
     repeating-section controls) or a single cell. They stay outside the
     supported scope like body/cell-level content controls and must raise the
     same explicit warning — their text never vanishes silently.
     """
-    if table._tbl.find(f"{qn('w:tblPr')}/{qn('w:tblPrChange')}") is not None:
+    # Property snapshots can occur in the grid or in skipped continuations.
+    # Only the current properties contribute coordinates and searchable text.
+    if next(table._tbl.iter(*_REVISION_PROPERTIES), None) is not None:
         warnings.append("tracked-revisions-unsupported")
+    # Include alternatives in tblGrid, tblPr and tblPrEx, even in nested tables.
+    # Property markup limits the containing table without introducing a text gap.
+    if not ancestor_path and next(table._tbl.iter(_ALTERNATE), None) is not None:
+        warnings.append("alternate-content-excluded")
+    # A direct gridBefore larger than the known grid is ignored.
+    # Grid spans may expand it. Do not clamp fallback or inferred coordinates.
+    grids = _grid_widths(table._tbl, qn("w:tblGrid"))
+    grid_bound: int | None = None
+    if grids and len(grids) > 1:
+        warnings.append("invalid-table-grid")
+    elif grids:
+        grid_bound = grids[0] or None
     row_index = 0
+    vertical: set[tuple[int, int]] = set()
     for tbl_child in table._tbl:
-        if tbl_child.tag == qn("w:sdt"):
-            warnings.append("content-control-content-excluded")
-            row_index += len(tbl_child.findall(f"{qn('w:sdtContent')}/{qn('w:tr')}"))
-            continue
-        if tbl_child.tag in _REVISION_TAGS:
-            warnings.append("tracked-revisions-unsupported")
-            row_index += len(tbl_child.findall(qn("w:tr")))
+        if tbl_child.tag in _BLOCK_WARNINGS:
+            warning_count = len(warnings)
+            skipped = _excluded_units(tbl_child, qn("w:tr"), warnings)
+            # Even a zero-row fallback can hide a branch that expands the grid.
+            if skipped or _uncertain_grid_width(warnings[warning_count:]):
+                grid_bound = None
+            if skipped:
+                vertical.clear()
+                row_index += len(skipped)
             continue
         if tbl_child.tag != qn("w:tr"):
             continue
-        row_properties = tbl_child.find(qn("w:trPr"))
-        if row_properties is not None:
-            if any(child.tag in _REVISION_TAGS for child in row_properties):
-                warnings.append("tracked-revisions-unsupported")
-                row_index += 1
-                continue
-            if any(child.tag in _REVISION_PROPERTIES for child in row_properties):
-                warnings.append("tracked-revisions-unsupported")
-        column_cursor = tbl_child.grid_before
-        for row_child in tbl_child:
-            if row_child.tag == qn("w:sdt"):
-                warnings.append("content-control-content-excluded")
-                column_cursor += sum(
-                    cell.grid_span
-                    for cell in row_child.findall(f"{qn('w:sdtContent')}/{qn('w:tc')}")
-                )
-                continue
-            if row_child.tag in _REVISION_TAGS:
-                warnings.append("tracked-revisions-unsupported")
-                column_cursor += sum(cell.grid_span for cell in row_child.findall(qn("w:tc")))
-                continue
-            if row_child.tag != qn("w:tc"):
-                continue
-            tc = row_child
-            tc_pr = tc.find(qn("w:tcPr"))
-            grid_span = 1
-            v_merge = None
-            if tc_pr is not None:
-                span_el = tc_pr.find(qn("w:gridSpan"))
-                if span_el is not None:
-                    span_value: str | None = span_el.get(qn("w:val"))
-                    grid_span = int(span_value) if span_value else 1
-                properties = {child.tag for child in tc_pr}
-                if properties & (_CELL_REVISION_TAGS | _REVISION_PROPERTIES):
-                    warnings.append("tracked-revisions-unsupported")
-                if properties & _CELL_REVISION_TAGS:
-                    column_cursor += grid_span
-                    continue
-                v_merge = tc_pr.find(qn("w:vMerge"))
-            is_continuation = v_merge is not None and (
-                v_merge.get(qn("w:val")) in (None, "continue")
-            )
-            if is_continuation:
-                if _has_visible_text(tc):
-                    warnings.append("merged-cell-continuation-content-excluded")
-                column_cursor += grid_span
-                continue
+        warning_count = len(warnings)
+        row = _grid_properties(tbl_child, warnings)
+        if row.revised or _uncertain_grid_width(warnings[warning_count:]):
+            grid_bound = None
+        if (
+            grid_bound is not None
+            and row.extent > grid_bound
+            and tbl_child.find(f"{qn('w:trPr')}/{qn('w:gridBefore')}") is not None
+        ):
+            warnings.append("invalid-table-grid")
+            row.extent = 0
+        if row.revised:
+            vertical.clear()
+            row_index += 1
+            continue
+        warning_count = len(warnings)
+        width, masters = _row_masters(tbl_child, row.extent, vertical, warnings)
+        # A short fallback may conceal a wider branch in an earlier row.
+        if grid_bound is not None and (
+            width > grid_bound or _uncertain_grid_width(warnings[warning_count:])
+        ):
+            grid_bound = None
+        for tc, column_cursor, grid_span in masters:
             cell = TableCellCoordinates(
                 table_index=table_index,
                 row_index=row_index,
@@ -487,11 +944,8 @@ def _collect_table(
                         warnings,
                     )
                     nested_index += 1
-                elif child.tag == qn("w:sdt"):
-                    warnings.append("content-control-content-excluded")
-                elif child.tag in _REVISION_TAGS:
-                    warnings.append("tracked-revisions-unsupported")
-            column_cursor += grid_span
+                elif child.tag in _BLOCK_WARNINGS:
+                    warnings.append(_BLOCK_WARNINGS[child.tag])
         row_index += 1
 
 
@@ -501,8 +955,14 @@ def _collect_body(
     resolver: _StyleResolver,
     blocks: list[DocumentBlock],
     warnings: list[str],
-) -> frozenset[int]:
+) -> tuple[frozenset[int], frozenset[int]]:
+    body_gaps: set[int] = set()
     body = doc.element.body
+    # Run.text reads only w:t.text. Join character data after XML metadata
+    # in the private parse tree, retaining all Word elements and boundaries.
+    etree.strip_tags(body, etree.Comment, etree.ProcessingInstruction)
+    if next(body.iter(qn("w:sectPrChange")), None) is not None:
+        warnings.append("tracked-revisions-unsupported")
     if body.findall(f".//{qn('w:altChunk')}"):
         # w:altChunk imports external content at render time; it is never
         # extracted and must not allow a silent COMPLETE result.
@@ -532,37 +992,54 @@ def _collect_body(
             if len(warnings) > warning_count or child.find(f".//{qn('w:altChunk')}") is not None:
                 limited_tables.add(table_index)
             table_index += 1
-        elif child.tag == qn("w:sdt"):
-            warnings.append("content-control-content-excluded")
-        elif child.tag in _REVISION_TAGS:
-            warnings.append("tracked-revisions-unsupported")
-    return frozenset(limited_tables)
+        elif child.tag in _BLOCK_WARNINGS:
+            if child.tag != _ALTERNATE or not _only_properties(child, qn("w:sectPr")):
+                body_gaps.add(len(blocks))
+            warnings.append(_BLOCK_WARNINGS[child.tag])
+        elif child.tag == qn("w:altChunk"):
+            body_gaps.add(len(blocks))
+    return frozenset(limited_tables), frozenset(body_gaps)
+
+
+def _section_children(parent: Any, *tags: str) -> Iterator[Any]:
+    """Follow the current property path through same-level compatibility choices."""
+    for child in parent.iterchildren(*tags, _ALTERNATE):
+        if child.tag == _ALTERNATE:
+            yield from (member for member in _alternate_members(child) if member.tag in tags)
+        else:
+            yield child
+
+
+def _current_sections(container: Any) -> Iterator[Any]:
+    """Find final and paragraph sections, without entering tables or prior revisions."""
+    if container.tag == qn("w:body"):
+        yield from _section_children(container, qn("w:sectPr"))
+    for block in _section_children(container, qn("w:p"), qn("w:customXml"), qn("w:sdt")):
+        if block.tag == qn("w:p"):
+            for properties in _section_children(block, qn("w:pPr")):
+                yield from _section_children(properties, qn("w:sectPr"))
+        elif block.tag == qn("w:sdt"):
+            for content in _section_children(block, qn("w:sdtContent")):
+                yield from _current_sections(content)
+        else:
+            yield from _current_sections(block)
 
 
 def _collect_header_footer_warnings(doc: Any, warnings: list[str]) -> None:
-    """Detect content in every header/footer variant of every section.
-
-    All variants (default, first-page, even-page) share one stable token per
-    side ("header-content-not-checked" / "footer-content-not-checked"); both
-    paragraph and table content count. Variant parts stay outside the checked
-    body scope. The linked-to-previous guard must run first: reading content
-    of a linked container would create a part in the in-memory package.
-    """
-    for section in doc.sections:
-        variants = (
-            (section.header, "header"),
-            (section.first_page_header, "header"),
-            (section.even_page_header, "header"),
-            (section.footer, "footer"),
-            (section.first_page_footer, "footer"),
-            (section.even_page_footer, "footer"),
-        )
-        for container, label in variants:
-            if container.is_linked_to_previous:
-                continue  # no explicit part of its own in this section
-            part = container._element
-            if _has_visible_text(part) or part.find(f".//{qn('w:sdt')}") is not None:
-                warnings.append(f"{label}-content-not-checked")
+    """Check explicit references for all variants without creating linked parts."""
+    header = qn("w:headerReference")
+    footer = qn("w:footerReference")
+    for section in _current_sections(doc.element.body):
+        if _has_current_alternatives(section):
+            warnings.append(_BLOCK_WARNINGS[_ALTERNATE])
+        for ref in _section_children(section, header, footer):
+            target = doc.part.related_parts.get(ref.get(qn("r:id")))
+            # Only internal parts can be inspected. Never follow an external target.
+            if not isinstance(target, (HeaderPart, FooterPart)) or _has_excluded_content(
+                target.element
+            ):
+                side = "header" if ref.tag == header else "footer"
+                warnings.append(f"{side}-content-not-checked")
 
 
 def read_document(path: Path) -> Document:
@@ -590,8 +1067,8 @@ def read_document(path: Path) -> Document:
     try:
         warnings: list[str] = []
         blocks: list[DocumentBlock] = []
-        resolver = _StyleResolver(package)
-        limited_tables = _collect_body(package, document_id, resolver, blocks, warnings)
+        resolver = _StyleResolver(package, warnings)
+        limited_tables, body_gaps = _collect_body(package, document_id, resolver, blocks, warnings)
         _collect_header_footer_warnings(package, warnings)
     except Exception as exc:
         # Boundary guard: an implementation bug in collection must not crash
@@ -609,4 +1086,5 @@ def read_document(path: Path) -> Document:
         coverage=coverage,
         warnings=tuple(unique_warnings),
         limited_table_indices=limited_tables,
+        body_gaps=body_gaps,
     )

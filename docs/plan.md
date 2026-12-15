@@ -83,8 +83,16 @@ __main__.py    composition root
 ```
 
 Background work uses `QObject` workers on `QThread`s with signal handoff and
-`threading.Event` cooperative cancellation. There is no sidecar, HTTP
-service, plugin system or generic repository layer, and none is planned.
+`threading.Event` cooperative cancellation. During `QThread.finished` the
+worker moves itself back to its creating GUI thread. The window retains
+both objects until a nonblocking `wait(0)` confirms termination, retrying
+via a timer if needed. This keeps worker destruction on the GUI thread.
+A macOS offscreen reimport stalled while Qt disconnected worker signals
+and the window updated rich text. The worker was waiting for the Python
+lock in `disconnectNotify` and the GUI for a Qt mutex in `setHtml`.
+
+There is no sidecar, HTTP service, plugin system or generic repository
+layer, and none is planned.
 
 ## 4. Key technical decisions
 
@@ -96,11 +104,11 @@ transcripts are preserved in Git history (see the pre-consolidation
 |---|---|---|---|
 | Application stack | Python + PySide6 / Qt Widgets, one local process | Owner decision (2026-09-10) after a five-option comparison; Electron/Tauri/.NET/sidecar variants rejected on maintained-language count, footprint and 8 h/week sustainability | Qt model/view learning curve; packaging needs desktop testing |
 | DOCX extraction | python-docx 1.2.0 + focused OOXML/lxml access | S1/S2 spike (2026-09-18, macOS, synthetic fixtures): high-level APIs omit hyperlink-contained runs and obscure style inheritance | Unsupported detected structures yield LIMITED coverage; encrypted DOCX validated only as a container-format failure path |
-| Strike resolution | Full inheritance chain, `w:default="1"` default style, tri-state unknown | S1/S2 + Task 2 remediation | Unresolved double-strike semantics stay unknown |
+| Strike resolution | Full inheritance chain, enabled `w:default` marker, tri-state unknown | S1/S2 + Task 2 remediation and candidate compatibility regressions | Unresolved double-strike semantics stay unknown |
 | Matching | Deterministic rule engine, N1–N3 normalization allowlist, forward-only requirement spans, span-level strike coverage | S6 spike (2026-09-19): hand-labelled rule tests, scale 3,000 blocks × 100 items ≈ 1.1 s, ≈ 0.13 MB transient peak, per-(item, block) cancellation checkpoints, determinism | Whole-cell comparison requires a reliably associated GN description cell |
 | Status model | 3 `CheckStatus` values + separate `Resolution` (UNRESOLVED ⇒ status unset) | Owner-confirmed product rule; enforced as a domain invariant | — |
 | Persistence | UTF-8 JSON, `schemaVersion = 1`, two-temp-file atomic save, `.bak` recovery, strict validation | Persistence spike (2026-09-20, corrected 2026-09-22; 56 spike tests): SQLite and single-temp alternatives rejected for failure-phase risk | Backup/replacement behavior untested against the real distribution format |
-| Packaging | PyInstaller onedir, built on a Windows runner via a manually triggered workflow | `build-windows.yml` builds and uploads the artifact | An artifact is not deployment evidence; owner smoke check only |
+| Packaging | PyInstaller onedir, built on a Windows runner via a manually triggered workflow | `build-windows.yml` requires a packaged synthetic check before upload | Hosted execution leaves clean-machine deployment unverified |
 | Concurrency | QThread workers + signals, `threading.Event` cancel, generation token for stale suppression | Task 4 (13 subtasks) + teardown-segfault fix: never destroy a running QThread | Windows DPI/IME behavior unvalidated |
 
 ## 5. Completed milestones
@@ -162,8 +170,37 @@ updated. No tag, no GitHub Release.
 
 ## 6. Validation evidence summary
 
+[PR #30](https://github.com/BenSun08/design-requirement-checker/pull/30)
+merged inline omission fixes at `e48b4ea`. Both Python 3.13 jobs passed in
+[post-merge source CI](https://github.com/BenSun08/design-requirement-checker/actions/runs/49292121698)
+on macOS and Windows. Additional synthetic probes on that commit exposed
+[DOCX findings and local repairs](tasks.md#docx-candidate-findings). Packaging and deployment
+require separate evidence.
+
+The local omission remediation at `3cbd26e` passed 187 focused tests and
+all 1,140 tests on macOS with Python 3.13.7 and isolated application data.
+Ruff lint and format, mypy, pip check and diff whitespace checks passed.
+Qt checks ran offscreen. Candidate macOS and Windows CI, manual GUI review,
+packaging and clean-machine deployment were NOT RUN.
+
+The subsequent candidate at `1b2c2c2` passed 1,667 collected tests on
+macOS with Python 3.13.7, offscreen Qt and isolated application data.
+All six local quality commands and whitespace checks against both the
+reviewed main and the previous candidate passed. The [review record](tasks.md#docx-candidate-findings)
+separates the original failures from the follow-up application and
+thread-lifecycle evidence.
+
+In separate processes, the v1.0.0 source at `f66b8ef` wrote a synthetic
+primary and backup. The candidate exercised fresh startup, deferral,
+occupied-market protection, assignment, editing, market retirement and
+restart. The original pair and both unrelated market pairs remained
+byte-identical. The v1 code read the original primary and recovered from
+a separate backup-only copy. These are local source checks. Source CI,
+the Windows ZIP, its runtime check and deployment each need their own
+evidence tied to the appropriate revision.
+
 The following table records the original internal-demo readout. The
-whole-repository review matrix records the current candidate separately.
+whole-repository review matrix records the earlier PR #29 candidate separately.
 
 | Evidence | State |
 |---|---|
@@ -290,6 +327,14 @@ an omission cannot hide an intact occurrence after it.
 Revision `shared-heading-v12` exposes joint GN heading ownership on
 individual evidence records independently of literal overlap. This
 diagnostic retains the existing uncertain-section classification.
+Revision `body-omission-v13` records excluded body positions as counts of
+preceding extracted blocks. The owner approved withholding a GN table
+association across an intervening excluded body block. This preserves
+source indices without inserting artificial evidence or guessing a heading.
+Revision `gn-prefix-omission-v14` extends that decision to retained body
+paragraphs before the table. The first gap must interrupt a possible
+[GN heading prefix](spec.md#6-matching-semantics). The search still reports
+independent identity and description hits in their original blocks.
 
 Rule revision `active-description-v5` merged in PR #23. It covers
 exact inline replacements and complete, consistent live descriptions
@@ -314,7 +359,7 @@ Milestone B — production validation      DEFERRED by owner
               (Task 6 measurement, Task 7 deployment, thresholds)
 Next desktop change — F11 and F12        IMPLEMENTED AND ACCEPTED LOCALLY
               market-specific checklists, catalog adoption and market administration
-V0.2 — usability & review enhancements   CANDIDATE (not scheduled)
+V0.2 — usability & review enhancements   PROPOSED (not scheduled)
               export, enhanced diff, fuzzy candidates, manual confirmation,
               improved preview, drag-and-drop, customer/order templates, versions
 Future — AI / collaboration capabilities UNCOMMITTED
@@ -439,9 +484,11 @@ durability and recovery after power loss are **NOT RUN**.
 
 #### Responsibilities and planned interfaces
 
-Paths below are relative to `src/design_requirement_checker/`. Proposed
-interfaces are implementation targets. Existing callers that operate on an
-explicit path must continue to work.
+These historical F11 proposals use paths relative to
+`src/design_requirement_checker/`. F12 uses string market IDs for the
+catalog, application calls and UI switches. The current
+`save_market_baseline` also accepts the keyword arguments `expected` and
+`replace_damaged`. Explicit-path callers retain their existing interfaces.
 
 | Owner | Change and interface |
 |---|---|
@@ -643,21 +690,27 @@ Power-loss verification is **NOT RUN**.
 
 ## 9. Release strategy
 
-The v0.1 internal demo closeout had no tag. The existing v1.0.0 GitHub
-Release and source tag are historical release records. Main includes the first
-v2.0.0 release candidate from PR #29. Market-scoped storage,
-explicit legacy assignment and single-baseline rollback define the v2
-upgrade boundary. The Git tag identifies source for a
-release, and `pyproject.toml` supplies the Python distribution version
-(`2.0.0rc1` for this candidate). The previous `0.1.0` metadata dated to the
-internal demo. Baseline schema version 1 and catalog schema version 1
-are independent persistence contracts. The v1 release reads only the root
-baseline primary and backup. v2 normal market saves never write back to
-those files.
+The internal demo used `0.1.0` metadata and had no tag. The existing
+v1.0.0 GitHub Release and source tag are historical records. PR #29
+merged the first v2 candidate with distribution version `2.0.0rc1`.
+This review branch sets the Python distribution in `pyproject.toml`
+to `2.0.0`. A release tag identifies approved source independently.
+The PyInstaller spec does not set a Windows executable version resource.
 
-Build the Windows x64 onedir artifact on Windows. Transfer the complete
-`DesignRequirementChecker/` directory. Track source CI, packaging, artifact
-inspection, native GUI acceptance and offline deployment independently.
+Market-scoped storage, explicit legacy assignment and single-baseline
+rollback define the upgrade boundary. Baseline schema version 1 and
+catalog schema version 1 remain independent. The v1 release reads only
+the root primary and backup. Normal v2 market saves leave both untouched.
+
+Build the Windows x64 onedir artifact on Windows. Before upload, the
+workflow checks the source revision and installed distribution, then
+exercises the packaged application with a synthetic baseline and DOCX
+on the disposable hosted runner. The check requires bundled Python and
+Qt modules, a visible configured result, unchanged DOCX bytes and a
+clean exit. The executable and `_internal/` must stay together.
+Label pre-merge artifacts as candidates. Build and verify the release
+artifact from the approved post-merge source. Track source CI, packaging,
+artifact inspection, native GUI acceptance and deployment separately.
 Historical corpus measurement, approved thresholds, pilot scope and formal
 deployment evidence remain separate owner decisions. A push, PR, merge,
 tag, GitHub Release, build dispatch, distribution and deployment each

@@ -533,3 +533,56 @@ def test_review_strike_fallbacks(tmp_path, layer, tag, value, effective, double,
         double,
         reason,
     )
+
+
+@pytest.mark.parametrize("level", ["body", "paragraph", "row", "cell", "nested"])
+@pytest.mark.parametrize(
+    ("wrapper", "warning"),
+    [
+        ("custom", "custom-xml-content-excluded"),
+        ("alternate", "alternate-content-excluded"),
+        ("control", "content-control-content-excluded"),
+        ("revision", "tracked-revisions-unsupported"),
+    ],
+)
+def test_block_gap_preserves_grid(tmp_path, level, wrapper, warning):
+    path = fixtures.build_block_gap(tmp_path / "grid.docx", level, wrapper)
+    original = path.read_bytes()
+    doc = read_document(path)
+    assert path.read_bytes() == original
+    assert [b.text for b in doc.blocks if b.text] == ["KEEP"]
+    keep = next(b for b in doc.blocks if b.text)
+    if level != "body":
+        assert keep.location.cell == TableCellCoordinates(0, int(level == "row"), 2)
+        if level == "nested":
+            assert keep.location.ancestor_path == (TableCellCoordinates(0, 0, 0),)
+    assert doc.coverage is Coverage.LIMITED
+    assert warning in doc.warnings
+    assert doc.limited_table_indices == (set() if level == "body" else {0})
+
+
+@pytest.mark.parametrize("level", ["row", "cell"])
+def test_unequal_alternatives_use_fallback_grid_only(tmp_path, level):
+    doc = read_document(fixtures.build_block_gap(tmp_path / "alternatives.docx", level, "unequal"))
+    (keep,) = [b for b in doc.blocks if b.text]
+    assert keep.text == "KEEP"
+    assert keep.location.cell == TableCellCoordinates(0, int(level == "row"), 2)
+    assert doc.coverage is Coverage.LIMITED
+    assert "ambiguous-alternate-grid" in doc.warnings
+    assert doc.limited_table_indices == {0}
+
+
+@pytest.mark.parametrize("kind", ["sym", "drawing"])
+@pytest.mark.parametrize(
+    ("location", "warning"),
+    [
+        ("header", "header-content-not-checked"),
+        ("continuation", "merged-cell-continuation-content-excluded"),
+    ],
+)
+def test_nontext_exclusion_in_skipped_content(tmp_path, location, warning, kind):
+    doc = read_document(fixtures.build_nontext_exclusion(tmp_path / "skip.docx", location, kind))
+    assert doc.coverage is Coverage.LIMITED
+    assert warning in doc.warnings
+    assert doc.limited_table_indices == ({0} if location == "continuation" else set())
+    assert [b.text for b in doc.blocks] == (["KEEP"] if location == "continuation" else [])

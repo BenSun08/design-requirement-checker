@@ -178,6 +178,19 @@ as ambiguous even when the matched spans do not overlap. Preserve its
 original spans and strike coverage as diagnostic evidence.
 Another item claiming the heading, an uncertain column or continuation,
 or excluded content in the linked table requires manual review.
+An excluded body block between the matched heading and its table can hide
+another section. Require manual review (`uncertain-function-table`), retain
+independent identity and description hits, and skip the table association.
+A gap before the heading or after the table alone does not break that link.
+Under `gn-prefix-omission-v14`, the same review rule applies to an
+intervening body paragraph with an inline omission if the text before
+its **first** gap could start a GN heading.
+After N1–N3 and removal of leading spaces, that text must be empty, `G`,
+`GN`, or `GN` followed by ASCII digits and optional spaces. This includes
+a wholly omitted heading, a hidden prefix with a visible title, a hidden
+number and an omitted colon. Do not inspect the omitted text. An omission
+after ordinary prose cannot start a heading. Layout markers without a text
+gap do not interrupt the link. The next visible heading starts its own scope.
 The review pane opens on a linked description when available, preserves
 line breaks in the expected and actual descriptions, and shows the
 coordinates and strike formatting of the original paragraphs.
@@ -228,18 +241,103 @@ No fuzzy or semantic matching in v0.1.
 Supported: main-body paragraphs and table/cell paragraphs (including
 nested/merged tables with ancestor coordinates), hyperlink-contained runs,
 effective strike resolved through the full style chain.
+Directional wrappers (`w:dir` and `w:bdo`) preserve runs in logical source
+order, including runs inside a single hyperlink. They do not reset
+hyperlink nesting or remove boundaries around unsupported content.
+Within `w:t`, retain character data on both sides of XML comments and
+processing instructions. The XML metadata adds no visible text or gap.
 
 Excluded and surfaced as `Coverage.LIMITED` when detected: tracked
 revisions, text boxes, content controls, field codes, footnote/endnote
-references, smart tags, inline custom XML wrappers (`w:customXml`),
+references, smart tags, custom XML wrappers (`w:customXml`), Word symbols,
+drawings, pictures, Office math (including direct math runs and fractions
+outside an equation wrapper), ruby annotations and their base text,
+legacy page-number and date placeholders,
 embedded objects (`w:object`), `altChunk`, nested/invalid hyperlink structures,
-header/footer content. Malformed, protected or unreadable files fail
+subdocument anchors (`w:subDoc`), related content (`w:contentPart`) and
+header/footer content. An inline content reference marks an omission
+even when both adjacent text fragments belong to the same run. A body
+reference marks a block gap. Referenced content supplies no searchable
+text, and the checker never fetches external targets. Block equations
+(`m:oMath` and `m:oMathPara`) mark a body gap or limit the containing
+top-level table without consuming row or cell coordinates. Office conflict
+insertions and deletions are excluded as tracked revisions. Neither side
+is accepted. An isolated deletion marker (`w:delText` or `w:delInstrText`)
+still marks an omission if its enclosing deletion is missing.
+Malformed, protected or unreadable files fail
 explicitly with categorized errors — never a fabricated all-missing report.
 Within a supported paragraph or hyperlink, an inline `mc:AlternateContent`
-wrapper between runs or inside a run creates one omission at its position.
+wrapper containing alternative content between runs or inside a run
+creates one omission at its position.
 The adapter reports LIMITED and excludes both `mc:Choice` and `mc:Fallback`,
 even if either contains ordinary text. The omission is independent of any
 additional warnings for structures inside the alternatives.
+
+Alternatives confined to run or paragraph properties create no text
+boundary. XML comments and processing instructions do not change that
+classification. Read strike and double-strike declarations along the current
+property and style inheritance paths, including referenced styles and
+document defaults. A value or style reference must agree across every
+choice and fallback, including nested alternatives. A missing fallback
+counts as an absent declaration. Absence throughout permits inheritance.
+An incomplete or conflicting declaration at the effective layer leaves
+strike unknown and requires review. The existing double-strike rule still
+applies. Encountered compatibility markup limits coverage, including in
+the affected top-level table. Unreferenced styles do not limit other tables.
+Tracked property revisions and compatibility choices in a consulted
+style, base style or document default limit coverage wherever that source
+is used. This includes paragraph metadata. Only the current declarations
+supply formatting.
+
+Use the last enabled default paragraph style in each possible branch.
+The marker accepts `1`, `true` and `on`. A style with no type defaults
+to paragraph. A default without an identifier can supply its own properties
+and base style. Do not invent an identifier. An invalid default marker or
+duplicate identifier encountered during resolution limits coverage. Require
+manual review when the possible strike declarations conflict. Identical
+declarations remain usable, including agreement to inherit the next layer.
+
+Field markers create a boundary and a field warning even without instruction
+text. Consecutive omissions at one offset share one boundary. Direct result
+runs remain searchable. All header and footer variants and merged
+continuation cells report detected exclusions even without text nodes.
+These include imported chunks, nonbreaking hyphens and tracked property
+changes. Empty paragraphs, ordinary formatting, bookmarks, discretionary
+hyphens and last-rendered page breaks alone do not limit coverage.
+
+Block custom XML and compatibility alternatives remain outside extraction.
+Within tables their warnings limit the containing top-level table, including
+when the exclusion occurs in a nested table. Count wrapped rows and cell
+grid spans at their own level through content controls and revision wrappers.
+Count equal compatibility branch extents once. When extents disagree, use
+the fallback extent (zero if absent) and warn `ambiguous-alternate-grid`.
+Neither branch supplies searchable text. Word may render another layout.
+
+For alternatives inside row and cell properties, apply this convention to
+the leading grid offset and column span, including inside excluded cells.
+When widths disagree and the fallback omits the property, the retained
+row starts at column zero or the retained cell occupies one column. An
+absent whole row or cell contributes zero. Warn about the ambiguity and
+withhold GN association for the affected top-level table in either case.
+Alternatives in the table grid, properties or row property exceptions
+also limit that table without creating text gaps. A direct `gridBefore`
+larger than a known grid width is ignored and reported. An ignored offset
+and layout-only choices leave the known bound intact. Count only current
+grid columns. Alternatives must agree on a single grid and its nonzero
+column count before it can establish an upper bound. Do not infer a
+bound from a missing, ambiguous or potentially expanded grid. A span
+can extend the grid even in a branch whose fallback contains no rows.
+
+Emit a merged cell once at its master. Sum the widths of a legacy
+`w:hMerge` restart and its consecutive continuations, including implicit
+continuations. Equal-width choices without a fallback contribute their
+agreed leading continuation width even if the cells are partitioned
+differently. Preserve that span in nested locations. A vertical group
+must continue at the same grid column and width. A possible continuation
+cannot supply independent evidence. Visible content in continuations,
+orphan continuations, inconsistent merges and invalid or duplicate grid
+declarations limit the table. A reliably extracted multi-column
+`功能描述` header still cannot identify a unique description column.
 
 Ingestion keeps paragraphs as separate blocks. Unsupported inline content
 leaves a visible boundary at its original position, including the start or
@@ -251,10 +349,21 @@ truncated by an omission
 before its delimiter cannot establish a description comparison. Trailing
 layout whitespace alone does not close a sentence before an omission. Table
 coordinates retain excluded revision positions when numbering subsequent
-rows. Tracked run, paragraph and table property changes also produce a
-coverage warning. Extraction reads the current properties and keeps prior
-property snapshots outside the checked scope. Header and footer variants
-containing only block content controls are also excluded and reported. Only GN
+rows. Tracked run, paragraph, section and table property changes also
+produce a coverage warning. This includes previous numbering stored in
+`w:numberingChange`, which adds no text gap. Table grid and table property exception
+revisions limit the containing top-level table. Extraction reads the
+current properties and keeps prior property snapshots outside the checked
+scope. Header and footer variants
+containing only block content controls are also excluded and reported.
+Compatibility branches in or around current section properties limit
+coverage. This includes final body sections and paragraph section breaks.
+Body-level content controls and custom XML may enclose section breaks.
+Inspect those references while retaining the block omission. Do not
+take section breaks from table cells or text boxes.
+Check each internally referenced header and footer for excluded content
+without selecting a branch, extracting its text or introducing a body
+gap. Historical section properties are outside that lookup. Only GN
 description comparison combines paragraphs within a reliably identified cell.
 
 ## 8. Review workspace UX
@@ -287,6 +396,8 @@ default window is 1440 × 900 with a 1024 × 600 minimum.
   location; NOT_COMPARED shows the human-readable reason.
 - A persistent 检查范围受限 notice marks LIMITED runs and survives
   filtering/navigation.
+- A footer showing run progress follows completion, cancellation and
+  invalidation. Preserve newer market and checklist feedback.
 - Selection highlight must never resemble engineering approval; no "passed"
   language.
 - Keyboard: Up/Down/Enter row navigation, Ctrl+F search focus, dialog focus
@@ -394,8 +505,11 @@ v2 market changes are never copied back automatically.
 - Whole-cell description comparison is limited to reliably associated GN
   function tables. Requirement spans remain within their source paragraphs.
 - LIMITED coverage still allows results from the checked scope. Review
-  omitted material in the source document. Text on opposite sides of an
-  inline omission cannot establish a single match.
+  omitted material in the source document. Text on opposite sides of a
+  recorded inline omission cannot establish a single match.
+- Check [excluded symbols, fields and wrappers](tasks.md#docx-candidate-findings)
+  in Word. LIMITED identifies skipped material without interpreting its
+  contents or determining which compatibility branch Word displayed.
 - No automatic engineering approval — the tool surfaces evidence and
   uncertainty; a human decides.
 - Each market has one saved baseline. There are no templates, baseline

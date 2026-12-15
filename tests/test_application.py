@@ -498,7 +498,7 @@ class TestGNTableVerification:
         assert description.block_id == "t0r1c1:table-cell:p0"
         assert description.raw_text == "采集ON信号，延时30min；停止驱动（D30）"
 
-    @pytest.mark.parametrize("layout", ["excluded-cell", "merged-header"])
+    @pytest.mark.parametrize("layout", ["excluded-cell", "custom-cell", "merged-header"])
     def test_ambiguous_description_grid_requires_review(self, tmp_path, layout) -> None:
         result = self._verify(fixtures.build_gn_grid_table(tmp_path / "gn.docx", layout))
 
@@ -2951,7 +2951,25 @@ def test_pending_legacy_needs_positive_evidence_of_independent_save(
 @pytest.mark.parametrize("location", ["body", "hyperlink", "cell"])
 @pytest.mark.parametrize(
     ("kind", "warning"),
-    [("customXml", "custom-xml-content-excluded"), ("object", "embedded-object-excluded")],
+    [
+        ("customXml", "custom-xml-content-excluded"),
+        ("object", "embedded-object-excluded"),
+        ("ruby", "ruby-content-excluded"),
+        ("pgNum", "generated-text-excluded"),
+        ("dayLong", "generated-text-excluded"),
+        ("dayShort", "generated-text-excluded"),
+        ("monthLong", "generated-text-excluded"),
+        ("monthShort", "generated-text-excluded"),
+        ("yearLong", "generated-text-excluded"),
+        ("yearShort", "generated-text-excluded"),
+        ("sym", "symbol-excluded"),
+        ("same-run", "symbol-excluded"),
+        ("drawing", "drawing-content-excluded"),
+        ("pict", "drawing-content-excluded"),
+        ("math", "math-content-excluded"),
+        ("markers", "field-code-content-excluded"),
+        ("field", "field-code-content-excluded"),
+    ],
 )
 def test_inline_omission_prevents_false_identity(tmp_path, location, kind, warning):
     path = fixtures.build_inline_omission(tmp_path / "gap.docx", kind, location, "AL", "ARM")
@@ -2975,7 +2993,9 @@ def test_inline_omission_prevents_false_identity(tmp_path, location, kind, warni
     assert path.read_bytes() == original
 
 
-@pytest.mark.parametrize("kind", ["customXml", "object"])
+@pytest.mark.parametrize(
+    "kind", ["customXml", "object", "sym", "same-run", "math", "markers", "drawing", "pict"]
+)
 def test_inline_omission_splits_description_but_keeps_both_intact_hits(tmp_path, kind):
     path = fixtures.build_inline_omission(
         tmp_path / "requirements.docx", kind, "body", "开启高压输出。开启", "高压输出。开启高压输出"
@@ -3041,3 +3061,36 @@ def test_compatibility_gap_interrupts_only_the_middle_description(tmp_path, kind
         ((7, 9), (7, 10), ComparisonState.NOT_COMPARED),
         ((14, 16), (14, 20), ComparisonState.SAME),
     ]
+
+
+@pytest.mark.parametrize("level", ["body", "paragraph", "row", "cell", "nested"])
+def test_custom_xml_exclusion_preserves_supported_evidence(tmp_path, level):
+    path = fixtures.build_block_gap(tmp_path / "wrapped.docx", level, "custom")
+    document = import_document(path)
+    assert isinstance(document, Document)
+    hidden, intact = verify_document(
+        document,
+        (CheckItem("alarm", "A", "AlarmName", "ALARM"), CheckItem("keep", "K", "Visible", "KEEP")),
+    ).results
+    assert document.coverage is Coverage.LIMITED
+    assert hidden.status is CheckStatus.MISSING and not hidden.evidence
+    assert intact.status is CheckStatus.CONFIGURED
+    (hit,) = intact.evidence
+    assert hit.matched_span == (0, 4)
+    assert hit.raw_text == "KEEP"
+
+
+@pytest.mark.parametrize("position", ["before", "between", "after"])
+@pytest.mark.parametrize("wrapper", ["customXml", "sdt"])
+def test_gn_body_gap_only_interrupts_intervening_association(tmp_path, position, wrapper):
+    path = fixtures.build_gn_body_gap(tmp_path / "section.docx", position, wrapper)
+    result = TestGNTableVerification._verify(path)
+    assert any(e.match_type is MatchType.FUNCTION_NAME for e in result.evidence)
+    if position == "between":
+        assert result.resolution is Resolution.UNRESOLVED
+        assert result.review_reasons == ("uncertain-function-table",)
+        assert result.comparison_state is ComparisonState.NOT_COMPARED
+        assert all(e.match_type is not MatchType.TABLE_DESCRIPTION for e in result.evidence)
+    else:
+        assert result.status is CheckStatus.CONFIGURED
+        assert result.comparison_state is ComparisonState.SAME
