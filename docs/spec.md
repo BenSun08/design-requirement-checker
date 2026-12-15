@@ -381,6 +381,13 @@ At compact window sizes, search moves below the filters and import-card
 whitespace contracts while the header and text retain their scale. The
 default window is 1440 × 900 with a 1024 × 600 minimum.
 
+- The header groups the product title and shared market controls. The
+  navigation row keeps the local-processing privacy note. The document bar
+  groups the filename, current action or rerun prompt, coverage, block count
+  and fingerprint. Renaming the current market updates a visible switch
+  prompt without replacing a later status.
+- Before verification, the market and enabled count remain in view while
+  the reviewer scrolls the codes and names under `本次核查范围`.
 - Detail shows canonical name/category/code, status, match method, expected
   vs actual text, difference (`2s → 3s` style rendering), review reasons,
   and reconstructed prev/current/next source context with requirement-span
@@ -391,6 +398,11 @@ default window is 1440 × 900 with a 1024 × 600 minimum.
   Locator hits and unassociated description candidates appear below the
   requirement locations. The initial selection prefers a complete active
   match when available.
+- For partial strike, the actual-content column shows the selected original
+  requirement with its inline strike formatting, including all paragraphs
+  of a linked description cell. When matching identifies a surviving
+  description, show it separately and use only that text for the difference
+  display.
 - STRUCK_OUT detail renders actual text with a strike line plus a textual
   label; MISSING detail shows the scope-limited message with no fabricated
   location; NOT_COMPARED shows the human-readable reason.
@@ -678,7 +690,11 @@ already has a primary or backup, explain the conflict and keep both sets
 of data. The engineer can choose another unused market or defer.
 
 After successful assignment, identify the source, selected market and item
-count, and open that market. A fresh installation shows the UK. Subsequent
+count, and open that market. The reviewer can dismiss the completion notice
+for the current window. Refreshing the market list keeps the same notice
+hidden. A later retirement of the destination remains visible. Dismissal
+leaves the assignment record and recovery warnings intact.
+A fresh installation shows the UK. Subsequent
 launches restore the most recent successful market selection. A cancelled
 switch or failed save-and-switch retains the previous selection. A valid
 backup may supply the legacy checklist when its primary is missing or

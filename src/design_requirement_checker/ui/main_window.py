@@ -24,13 +24,24 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QObject, QSignalBlocker, QSize, Qt, QThread, QTimer, QUrl
-from PySide6.QtGui import QCloseEvent, QColor, QKeySequence, QPalette, QResizeEvent, QShortcut
+from PySide6.QtGui import (
+    QCloseEvent,
+    QColor,
+    QKeySequence,
+    QPainter,
+    QPaintEvent,
+    QPalette,
+    QPen,
+    QResizeEvent,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QBoxLayout,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -44,6 +55,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QStackedWidget,
+    QStyledItemDelegate,
     QTabBar,
     QTextBrowser,
     QVBoxLayout,
@@ -267,19 +279,23 @@ def _highlight_html(escaped_html: str) -> str:
 
 
 def _format_block_with_highlight(
-    block: DocumentBlock, highlight_span: tuple[int, int] | None
+    block: DocumentBlock,
+    highlight_span: tuple[int, int] | None,
+    *,
+    source_span: tuple[int, int] | None = None,
 ) -> str:
-    """Render a block with strike formatting and an optional highlighted span."""
+    """Render all or part of a block, keeping offsets in the original paragraph."""
+    start, end = source_span or (0, len(block.text))
     chars: list[tuple[str, bool | None]] = []
     for run in block.runs:
-        for ch in run.text:
+        for ch in block.text[max(start, run.start_offset) : min(end, run.end_offset)]:
             chars.append((ch, run.effective_strike))
     segments: list[tuple[str, bool | None, bool] | None] = []
     gaps = set(block.text_gaps)
     cur_text = ""
     cur_strike: bool | None = False
     cur_hl = False
-    for i, (ch, strike) in enumerate(chars):
+    for i, (ch, strike) in enumerate(chars, start):
         hl = bool(highlight_span and highlight_span[0] <= i < highlight_span[1])
         if cur_text and (strike != cur_strike or hl != cur_hl or i in gaps):
             segments.append((cur_text, cur_strike, cur_hl))
@@ -291,7 +307,7 @@ def _format_block_with_highlight(
         cur_hl = hl
     if cur_text:
         segments.append((cur_text, cur_strike, cur_hl))
-    if len(chars) in gaps:
+    if end in gaps:
         segments.append(None)
     rendered = ""
     for segment in segments:
@@ -417,6 +433,31 @@ _BASELINE_SOURCE_TO_UI_STATE = {
 }
 
 
+class _MarketSelector(QComboBox):
+    """Keep the native combo interaction and draw a scalable chevron on its flat button."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("marketSelector")
+        self.setAccessibleName("当前市场")
+        self.setMinimumWidth(152)
+        self.setMaximumWidth(240)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.setItemDelegate(QStyledItemDelegate(self))
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        x, y = self.width() - 17, self.height() // 2
+        pen = QPen(QColor(style.PRIMARY_DARK if self.isEnabled() else style.MUTED))
+        pen.setWidthF(1.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(pen)
+            painter.drawLine(x - 4, y - 2, x, y + 2)
+            painter.drawLine(x, y + 2, x + 4, y - 2)
+
+
 class MainWindow(QMainWindow):
     def __init__(
         self,
@@ -438,6 +479,7 @@ class MainWindow(QMainWindow):
         self._market_baseline = market_baseline
         self._market_reload_required = False
         self._market = market
+        self._showing_market_switch = False
         self._market_names: dict[str, str] = (
             {entry.market_id: entry.display_name for entry in catalog.active_markets}
             if catalog is not None
@@ -471,12 +513,8 @@ class MainWindow(QMainWindow):
         root.setSpacing(0)
         root.addWidget(self._build_header())
         root.addWidget(self._build_nav())
-        self._legacy_notice = QLabel()
-        self._legacy_notice.setTextFormat(Qt.TextFormat.PlainText)
-        self._legacy_notice.setWordWrap(True)
-        self._legacy_notice.setStyleSheet(style.banner_stylesheet())
-        self._legacy_notice.hide()
-        root.addWidget(self._legacy_notice)
+        self._dismissed_legacy_message = ""
+        root.addWidget(self._build_legacy_banner())
 
         # --- pages: workspace (文档核查) and management (检查项管理) ---
         self._pages = QStackedWidget()
@@ -536,11 +574,7 @@ class MainWindow(QMainWindow):
     # --- shell: header, navigation, pages (prototype parity) ----------------
 
     def _build_header(self) -> QWidget:
-        """Prototype header: DR mark, product name, domain subtitle.
-
-        The prototype's 交互原型/模拟数据 badge is deliberately absent —
-        production reads real documents and verifies real requirements.
-        """
+        """Shared workspace title and market controls."""
         header = QWidget()
         header.setObjectName("appHeader")
         header.setMinimumHeight(76)
@@ -548,28 +582,16 @@ class MainWindow(QMainWindow):
             f"#appHeader {{ background: {style.CARD}; border-bottom: 1px solid {style.BORDER}; }}"
         )
         row = QHBoxLayout(header)
-        row.setContentsMargins(26, 12, 26, 12)
+        row.setContentsMargins(style.MARGIN_PAGE, 12, style.MARGIN_PAGE, 12)
         row.setSpacing(12)
-        mark = QLabel("DR")
-        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        mark.setStyleSheet(
-            f"background: {style.PRIMARY}; color: {style.CARD};"
-            " font-weight: 700; border-radius: 4px; padding: 10px 8px;"
-        )
-        titles = QVBoxLayout()
-        titles.setSpacing(2)
         title = QLabel("设计开发要求核查")
         title_font = title.font()
         title_font.setBold(True)
         title_font.setPointSizeF(style.FONT_BRAND_PT)
         title.setFont(title_font)
-        titles.addWidget(title)
-        row.addWidget(mark)
-        row.addLayout(titles)
+        row.addWidget(title)
         row.addStretch()
-        self._market_selector = QComboBox()
-        self._market_selector.setAccessibleName("当前市场")
-        self._market_selector.setMaximumWidth(240)
+        self._market_selector = _MarketSelector()
         self._market_reload = QPushButton("重新加载基准")
         self._market_reload.clicked.connect(self._reload_current_market)
         self._manage_markets_button = QPushButton("市场管理")
@@ -577,6 +599,7 @@ class MainWindow(QMainWindow):
         self._manage_markets_button.clicked.connect(self._open_market_management)
         if self._market is not None:
             market_label = QLabel("当前市场")
+            market_label.setStyleSheet(f"color: {style.MUTED};")
             market_label.setBuddy(self._market_selector)
             row.addWidget(market_label)
             row.addWidget(self._market_selector)
@@ -588,12 +611,6 @@ class MainWindow(QMainWindow):
             self._market_selector.currentIndexChanged.connect(self._on_market_selected)
         else:
             self._market_selector.hide()
-        local_badge = QLabel("本地")
-        local_badge.setStyleSheet(
-            f"color: {style.MUTED}; border: 1px solid {style.BORDER};"
-            f"background: {style.PANEL_HEADING}; border-radius: 3px; padding: 6px 9px;"
-        )
-        row.addWidget(local_badge)
         return header
 
     def _build_nav(self) -> QWidget:
@@ -626,6 +643,30 @@ class MainWindow(QMainWindow):
         """Nav label with the current baseline size (all items counted)."""
         return f"检查项管理 ({len(self._check_items)})"
 
+    def _build_legacy_banner(self) -> QWidget:
+        self._legacy_banner = QWidget()
+        self._legacy_banner.setObjectName("legacyBanner")
+        row = QHBoxLayout(self._legacy_banner)
+        row.setContentsMargins(style.MARGIN_PAGE, 6, style.MARGIN_PAGE, 6)
+        self._legacy_notice = QLabel()
+        self._legacy_notice.setTextFormat(Qt.TextFormat.PlainText)
+        self._legacy_notice.setWordWrap(True)
+        row.addWidget(self._legacy_notice, 1)
+        self._legacy_close = QPushButton("关闭")
+        self._legacy_close.setAccessibleName("关闭旧版基准归属提示")
+        self._legacy_close.setEnabled(False)
+        self._legacy_close.clicked.connect(self._dismiss_legacy_notice)
+        row.addWidget(self._legacy_close)
+        self._legacy_banner.hide()
+        return self._legacy_banner
+
+    def _dismiss_legacy_notice(self) -> None:
+        # Catalog refresh replays the receipt. A changed message (e.g. retirement)
+        # must still be shown, and dismissal never alters the durable assignment.
+        self._dismissed_legacy_message = self._legacy_notice.text()
+        self._legacy_close.setEnabled(False)
+        self._legacy_banner.hide()
+
     def _build_workspace_page(self) -> QWidget:
         """The 文档核查 page: notices, document bar, empty/work areas."""
         page = QWidget()
@@ -649,17 +690,15 @@ class MainWindow(QMainWindow):
         # --- document bar (prototype document-bar) ---
         bar = QWidget()
         bar.setObjectName("documentBar")
-        bar.setStyleSheet(
-            f"#documentBar {{ background: {style.CARD}; border: 1px solid {style.BORDER}; }}"
-        )
         bar_row = QHBoxLayout(bar)
         bar_row.setContentsMargins(16, 12, 16, 12)
         bar_row.setSpacing(12)
         left = QVBoxLayout()
-        left.setSpacing(2)
+        left.setSpacing(4)
         caption = QLabel("当前文档")
         caption.setStyleSheet(f"color: {style.MUTED};")
         self._doc_name_label = QLabel("尚未选择文档")
+        self._doc_name_label.setTextFormat(Qt.TextFormat.PlainText)
         name_font = self._doc_name_label.font()
         name_font.setBold(True)
         self._doc_name_label.setFont(name_font)
@@ -667,15 +706,26 @@ class MainWindow(QMainWindow):
         self._doc_name_label.setMinimumWidth(0)
         self._doc_name_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._doc_state_label = QLabel("等待导入")
+        self._doc_state_label.setTextFormat(Qt.TextFormat.PlainText)
         self._doc_state_label.setWordWrap(True)
-        self._doc_state_label.setStyleSheet(f"color: {style.MUTED};")
+        self._doc_state_label.setStyleSheet(
+            f"color: {style.PRIMARY_DARK}; border-left: 1px solid {style.BORDER};"
+            " padding-left: 12px;"
+        )
         info_row = QHBoxLayout()
         info_row.setSpacing(12)
         info_row.addWidget(caption)
-        info_row.addWidget(self._doc_state_label)
-        info_row.addStretch()
+        info_row.addWidget(self._doc_state_label, 1)
         left.addLayout(info_row)
         left.addWidget(self._doc_name_label)
+        self._summary_label = QLabel()
+        self._summary_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._summary_label.setWordWrap(True)
+        self._summary_label.setStyleSheet(
+            f"color: {style.MUTED}; font-size: {style.FONT_SECONDARY_PT}pt;"
+        )
+        self._summary_label.hide()
+        left.addWidget(self._summary_label)
         bar_row.addLayout(left, 1)
 
         actions = QVBoxLayout()
@@ -702,20 +752,7 @@ class MainWindow(QMainWindow):
         bar_row.addLayout(actions)
         layout.addWidget(bar)
 
-        # Document info line: filename | fingerprint | coverage | blocks.
-        self._summary_label = QLabel("尚未导入文档。")
-        self._summary_label.setWordWrap(True)
-        self._summary_label.setStyleSheet(f"color: {style.MUTED};")
-        self._summary_label.setVisible(False)
-        layout.addWidget(self._summary_label)
-        self._scope_label = QLabel()
-        self._scope_label.setTextFormat(Qt.TextFormat.PlainText)
-        self._scope_label.setWordWrap(True)
-        self._scope_scroll = QScrollArea()
-        self._scope_scroll.setWidgetResizable(True)
-        self._scope_scroll.setMaximumHeight(88)
-        self._scope_scroll.setWidget(self._scope_label)
-        layout.addWidget(self._scope_scroll)
+        layout.addWidget(self._build_market_scope())
 
         # Empty import state vs the review work area.
         self._workspace_stack = QStackedWidget()
@@ -723,6 +760,42 @@ class MainWindow(QMainWindow):
         self._workspace_stack.addWidget(self._build_work_area())
         layout.addWidget(self._workspace_stack, 1)
         return page
+
+    def _build_market_scope(self) -> QWidget:
+        """Keep the market and count in view while the enabled items scroll."""
+        self._scope_panel = QWidget()
+        self._scope_panel.setObjectName("marketScope")
+        row = QHBoxLayout(self._scope_panel)
+        row.setContentsMargins(16, 10, 16, 10)
+        row.setSpacing(16)
+        heading = QVBoxLayout()
+        heading.setSpacing(3)
+        self._scope_title = QLabel("本次核查范围")
+        self._scope_title.setStyleSheet("font-weight: 600;")
+        self._scope_summary = QLabel()
+        self._scope_summary.setTextFormat(Qt.TextFormat.PlainText)
+        self._scope_summary.setStyleSheet(f"color: {style.PRIMARY_DARK};")
+        self._scope_summary.setMinimumWidth(156)
+        heading.addStretch()
+        heading.addWidget(self._scope_title)
+        heading.addWidget(self._scope_summary)
+        heading.addStretch()
+        row.addLayout(heading)
+        divider = QFrame()
+        divider.setFixedWidth(1)
+        divider.setStyleSheet(f"background: {style.BORDER};")
+        row.addWidget(divider)
+        self._scope_label = QLabel()
+        self._scope_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._scope_label.setWordWrap(True)
+        self._scope_scroll = QScrollArea()
+        self._scope_scroll.setAccessibleName("本次核查范围")
+        self._scope_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scope_scroll.setWidgetResizable(True)
+        self._scope_scroll.setWidget(self._scope_label)
+        self._scope_label.setAutoFillBackground(False)
+        row.addWidget(self._scope_scroll, 1)
+        return self._scope_panel
 
     def _build_empty_state(self) -> QWidget:
         """Prototype dropzone look — without drag/drop and without any mock
@@ -1146,7 +1219,15 @@ class MainWindow(QMainWindow):
         self.apply_baseline_load(loaded.source, loaded.error)
         self._update_actions()
         if self._document is not None:
-            self._set_doc_state(f"已切换至{self._market_names[market]}市场，请重新核查")
+            self._show_market_switch_prompt()
+
+    def _show_market_switch_prompt(self) -> None:
+        name = self._market_names[self._current_market_id()]
+        display = self._doc_state_label.fontMetrics().elidedText(
+            name, Qt.TextElideMode.ElideMiddle, 280
+        )
+        self._set_doc_state(f"已切换至{display}市场，请重新核查")
+        self._showing_market_switch = True
 
     def _current_market_id(self) -> str:
         assert self._market is not None
@@ -1182,6 +1263,8 @@ class MainWindow(QMainWindow):
         else:
             self._restore_market_selector()
             self._management_page.set_market_name(self._market_names[self._current_market_id()])
+            if self._showing_market_switch:
+                self._show_market_switch_prompt()
             self._empty_caption.setText(self._empty_state_caption())
             self._confirm_verification_baseline()
         assignment = catalog.legacy_assignment
@@ -1255,8 +1338,13 @@ class MainWindow(QMainWindow):
                     "可在「检查项管理」确认归属，也可以暂不归属。"
                 )
                 self._legacy_available = True
+        completed = result.status is LegacyAssignmentStatus.COMPLETED
+        visible = bool(message) and not (completed and message == self._dismissed_legacy_message)
+        self._legacy_banner.setStyleSheet(style.legacy_banner_stylesheet(completed=completed))
         self._legacy_notice.setText(message)
-        self._legacy_notice.setVisible(bool(message))
+        self._legacy_close.setVisible(completed)
+        self._legacy_close.setEnabled(completed and visible)
+        self._legacy_banner.setVisible(visible)
         self._legacy_resume.setVisible(self._legacy_available)
         self._update_actions()
 
@@ -1852,14 +1940,20 @@ class MainWindow(QMainWindow):
         selected = (
             evidence[self._evidence_index] if 0 <= self._evidence_index < len(evidence) else None
         )
-        selected_raw = selected.description_source_text if selected is not None else ""
-        source_html = _multiline_html(selected_raw)
+        comparison_source = selected.description_source_text if selected is not None else ""
+        source_html = _multiline_html(comparison_source)
+        blocks = self._document.blocks if self._document is not None else ()
+        source_index = None
+        if selected is not None:
+            source_index = next(
+                (i for i, block in enumerate(blocks) if block.location == selected.location), None
+            )
         actual_text = selected.requirement_text if selected is not None else ""
         if selected is not None and (
             selected.match_type is MatchType.TABLE_DESCRIPTION
             or selected.comparison_state is ComparisonState.SAME
         ):
-            actual_text = selected_raw
+            actual_text = comparison_source
         show_difference = (
             selected is not None and selected.comparison_state is ComparisonState.DIFFERENT
         )
@@ -1896,8 +1990,25 @@ class MainWindow(QMainWindow):
             f'<p style="color: {style.MUTED}; font-size: 12px"><b>预期要求 · 检查基准</b></p>'
             f"<p>期望描述：{_multiline_html(item.expected_description)}</p>"
         )
-        if selected is not None and selected.active_description_spans:
-            actual_body = f"<p>有效描述：{source_html}</p>"
+        if selected is not None and selected.strike_coverage is StrikeCoverage.PARTIAL:
+            start, end = selected.requirement_span
+            original = _multiline_html(selected.raw_text[start:end])
+            if source_index is not None:
+                original = _format_block_with_highlight(
+                    blocks[source_index], None, source_span=selected.requirement_span
+                )
+            for paragraph in selected.additional_cell_paragraphs:
+                original += "<br>"
+                if paragraph.text or paragraph.text_gaps:
+                    original += _format_block_with_highlight(paragraph, None)
+            label = "文档原文"
+            if selected.comparison_blocker == "function-table-locator":
+                label = "定位原文"
+            elif selected.match_type is MatchType.EXPECTED_DESCRIPTION:
+                label = "候选原文"
+            actual_body = f'<p style="white-space: pre-wrap">{label}：{original}</p>'
+            if selected.active_description_spans:
+                actual_body += f"<p>有效描述：{source_html}</p>"
         elif show_difference:
             actual_body = f"<p>实际描述：{source_html}</p>"
         elif selected is not None and selected.comparison_blocker == "function-table-locator":
@@ -1937,7 +2048,7 @@ class MainWindow(QMainWindow):
             parts.append(
                 '<table width="100%" cellspacing="0" cellpadding="10" border="0"><tr>'
                 f'<td bgcolor="{style.WARNING_BG}"><b>差异详情：</b>'
-                f"{_description_diff_html(item.expected_description, selected_raw)}"
+                f"{_description_diff_html(item.expected_description, comparison_source)}"
                 "<br>功能已出现但描述不同，请人工核实订单要求。</td></tr></table>"
             )
 
@@ -1971,12 +2082,16 @@ class MainWindow(QMainWindow):
                 "匹配方式不等于工程结论，请人工核实。</p>"
             )
 
-        if selected is not None and result.status is not CheckStatus.MISSING:
-            parts.append(self._source_context_html(selected))
+        if (
+            selected is not None
+            and source_index is not None
+            and result.status is not CheckStatus.MISSING
+        ):
+            parts.append(self._source_context_html(selected, source_index))
 
         self._detail_view.setHtml("".join(parts))
 
-    def _source_context_html(self, evidence: MatchEvidence) -> str:
+    def _source_context_html(self, evidence: MatchEvidence, idx: int) -> str:
         """Rebuild the prototype .context block from the current document.
 
         Show the preceding and following blocks around the highlighted
@@ -1987,12 +2102,6 @@ class MainWindow(QMainWindow):
         if self._document is None:
             return ""
         blocks = self._document.blocks
-        idx = next(
-            (i for i, b in enumerate(blocks) if b.block_id == evidence.block_id),
-            None,
-        )
-        if idx is None:
-            return ""
         span = evidence.requirement_span
         current = blocks[idx]
         parts = [
@@ -2130,24 +2239,37 @@ class MainWindow(QMainWindow):
             and self._document is not None
             and self._state not in (UiState.IMPORTING, UiState.VERIFYING, UiState.COMPLETED)
         )
-        self._scope_scroll.setVisible(show_scope)
+        self._scope_panel.setVisible(show_scope)
         if self._market is None or not show_scope:
             return
         items = [f"{item.code} · {item.name}" for item in self._check_items if item.enabled]
-        heading = f"本次核查范围 · {self._market_names[self._market]}市场 · {len(items)} 项"
+        count = f"{len(items)} 项"
         if self._retired_draft:
             items = ["当前市场已移除。请保留所需草稿内容，然后切换到可用市场。"]
         elif self._market_reload_required:
-            heading = f"本次核查范围 · {self._market_names[self._market]}市场 · 待确认"
+            count = "待确认"
             items = ["请重新加载基准，确认核查范围后再核查。"]
         elif self._has_pending_draft():
             items.insert(0, "当前市场有未保存的更改，请保存后再核查。")
         elif not items:
             items.append("当前市场没有启用的检查项。")
-        self._scope_label.setText("\n".join((heading, *items)))
+        summary = f"{self._market_names[self._market]}市场 · {count}"
+        self._scope_summary.setToolTip(summary)
+        self._scope_summary.setText(
+            self._scope_summary.fontMetrics().elidedText(summary, Qt.TextElideMode.ElideMiddle, 240)
+        )
+        contents = "\n".join(items)
+        if contents != self._scope_label.text():
+            self._scope_label.setText(contents)
+            lines = 2 if len(items) <= 2 else 3
+            self._scope_scroll.setMaximumHeight(
+                lines * self._scope_label.fontMetrics().lineSpacing()
+            )
+            self._scope_scroll.verticalScrollBar().setValue(0)
 
     def _set_doc_state(self, text: str) -> None:
         """Update the document-bar run-state line (导入/核查 lifecycle)."""
+        self._showing_market_switch = False
         # Keep a mirrored run message current without replacing newer feedback
         # about market data, saving a checklist or recovering a baseline.
         previous = self._doc_state_label.text()
@@ -2608,8 +2730,8 @@ class MainWindow(QMainWindow):
         self._doc_name_label.setText(document.filename)
         self._set_doc_state("已导入 · 尚未核查")
         self._summary_label.setText(
-            f"文件：{document.filename}｜指纹：{document.content_fingerprint[:12]}…"
-            f"｜覆盖范围：{coverage_text}｜文本块：{len(document.blocks)}"
+            f"覆盖范围：{coverage_text}    ·    文本块：{len(document.blocks)}"
+            f"    ·    指纹：{document.content_fingerprint[:12]}…"
         )
         self._summary_label.setVisible(True)
         if document.warnings:

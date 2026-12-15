@@ -396,7 +396,8 @@ class TestBackgroundImport:
         window._start_import(str(path))
         assert window.state is UiState.IMPORTING
         assert _process_until(qapp, lambda: window.state is UiState.READY)
-        assert "normal.docx" in window._summary_label.text()
+        assert window._doc_name_label.text() == "normal.docx"
+        assert "文本块：5" in window._summary_label.text()
         window.close()
 
     def test_late_stale_background_import_does_not_replace_current(
@@ -431,7 +432,8 @@ class TestBackgroundImport:
                 lambda: window.state is UiState.READY and thread_b not in window._active_threads,
                 timeout_ms=5000,
             )
-            assert "b.docx" in window._summary_label.text()
+            assert window._doc_name_label.text() == "b.docx"
+            assert "文本块：5" in window._summary_label.text()
             assert thread_a.isRunning()
             assert thread_a in window._active_threads
             assert window._thread is None
@@ -441,7 +443,8 @@ class TestBackgroundImport:
             # Check after A's actual completion and ownership cleanup, not
             # after a predicate that returns True on the first event pass.
             assert window.state is UiState.READY
-            assert "b.docx" in window._summary_label.text()
+            assert window._doc_name_label.text() == "b.docx"
+            assert "文本块：5" in window._summary_label.text()
             assert window._thread is None
             assert window._worker is None
             assert not window._thread_for_generation
@@ -512,7 +515,8 @@ class TestBackgroundImport:
                 timeout_ms=5000,
             )
             assert finished_b.count() == 1
-            assert "b.docx" in window._summary_label.text()
+            assert window._doc_name_label.text() == "b.docx"
+            assert "文本块：5" in window._summary_label.text()
             assert window._thread is None
             assert window._worker is None
             assert not window._thread_for_generation
@@ -1205,7 +1209,7 @@ class TestReviewWorkspaceShell:
         document = import_document(fixtures.build_normal(tmp_path / "normal.docx"))
         window = MainWindow(check_items=(_item("a", "plain"),))
         window.set_document(document)
-        assert "normal.docx" in window._summary_label.text()
+        assert window._doc_name_label.text() == "normal.docx"
         # The document blocks view still exists somewhere in the workspace.
         from PySide6.QtWidgets import QTextBrowser
 
@@ -1898,9 +1902,61 @@ class TestMultiEvidence:
             assert comparison in detail
             assert f"有效描述：{active}" in detail
             assert "部分划线，已按有效描述核查" in detail
-            assert "已划除的旧说明" in detail
+            actual = detail.split("实际内容 · 检测文档", 1)[1].split("匹配证据", 1)[0]
+            old = "已划除的旧说明；"
+            assert old + active in actual
+            formats = _rendered_characters(window._detail_view.document(), old + active)
+            assert all(fmt.fontStrikeOut() for fmt in formats[: len(old)])
+            assert not any(fmt.fontStrikeOut() for fmt in formats[len(old) :])
+            if delay == "15min":
+                assert old not in actual.split("差异详情", 1)[1]
         finally:
             window.close()
+
+    def test_partial_strike_in_multiline_cell_keeps_each_paragraph_in_actual_pane(
+        self, tmp_path, worker_window
+    ):
+        path = fixtures.build_gn_requirements(
+            tmp_path / "multi.docx",
+            (("保持输出", False),),
+            extra_paragraphs=(("旧值<2s & 3s", True), ("结束采集", False)),
+        )
+        document = import_document(path)
+        item = _item(phrase="票机延时")
+        (result,) = verify_document(document, (item,)).results
+        assert result.resolution is Resolution.UNRESOLVED
+        window = worker_window(check_items=(item,))
+        window.set_document(document)
+        window._show_detail(result)
+        view = window._detail_view
+        actual = view.toPlainText().split("实际内容 · 检测文档", 1)[1].split("匹配证据", 1)[0]
+        assert "保持输出\n旧值<2s & 3s\n结束采集" in actual
+        assert "有效描述" not in actual
+        for text, struck in (("保持输出", False), ("旧值<2s & 3s", True), ("结束采集", False)):
+            assert all(
+                fmt.fontStrikeOut() == struck for fmt in _rendered_characters(view.document(), text)
+            )
+
+    def test_partial_strike_in_body_limits_actual_to_selected_requirement(self, worker_window):
+        from dataclasses import replace
+
+        raw = "前言。功能旧值开启。附录"
+        runs = (
+            _run("前言。功能"),
+            replace(_run("旧值", True), start_offset=5, end_offset=7),
+            replace(_run("开启。附录"), start_offset=7, end_offset=len(raw)),
+        )
+        document = _document(replace(_block("body:p0", raw), runs=runs))
+        item = _item()
+        (result,) = verify_document(document, (item,)).results
+        window = worker_window(check_items=(item,))
+        window.set_document(document)
+        window._show_detail(result)
+        view = window._detail_view
+        actual = view.toPlainText().split("实际内容 · 检测文档", 1)[1].split("匹配证据", 1)[0]
+        assert "功能旧值开启" in actual and "前言" not in actual and "附录" not in actual
+        formats = _rendered_characters(view.document(), "功能旧值开启")
+        assert [fmt.fontStrikeOut() for fmt in formats] == [False, False, True, True, False, False]
 
     def test_gn_difference_opens_table_cell_and_labels_other_hits(self, qapp, tmp_path) -> None:
         actual = "采集ON信号，延时15min；停止驱动（D30）"
@@ -2411,7 +2467,7 @@ class TestWindowDisplay:
         window = MainWindow()
         document = import_document(fixtures.build_normal(tmp_path / "normal.docx"))
         window.show_import_outcome(document)
-        assert "normal.docx" in window._summary_label.text()
+        assert window._doc_name_label.text() == "normal.docx"
         assert "完全" in window._summary_label.text()
         assert "文本块：5" in window._summary_label.text()
         assert "plain body paragraph one" in window._detail_view.toPlainText()
@@ -3104,7 +3160,7 @@ def test_f11_market_workspace(f11_window, monkeypatch):
     window._nav_tabs.setCurrentIndex(0)
     window.set_document(_document(_block("body:p0", "功能")))
     assert window._run_button.isEnabled()
-    assert "本次核查范围" in window._scope_label.text()
+    assert "本次核查范围" in window._scope_title.text()
     assert "IT" in window._scope_label.text() and "name-it" in window._scope_label.text()
 
 
@@ -3356,6 +3412,148 @@ def f12_window(f11_window):
     window, _ = f11_window
     window.show()
     return window, application.initialize_market_catalog()
+
+
+def test_market_header_keeps_privacy_note_without_duplicate_badges(f12_window, qapp):
+    from PySide6.QtWidgets import QLabel
+
+    from design_requirement_checker.ui import style
+
+    style.apply_app_style(qapp)
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    qapp.processEvents()
+    labels = {label.text() for label in window.findChildren(QLabel) if label.isVisible()}
+    assert "设计开发要求核查" in labels and "本地运行 · 不上传文件" in labels
+    assert not {"DR", "本地"} & labels
+    selector = window._market_selector
+    assert selector.height() >= window._market_reload.height()
+    assert selector.width() >= selector.fontMetrics().horizontalAdvance("意大利市场") + 36
+
+
+@pytest.mark.parametrize("size", [(1024, 600), (1440, 900)])
+def test_market_switch_uses_available_width_and_shows_filename_once(f12_window, qapp, size):
+    from PySide6.QtWidgets import QLabel
+
+    from design_requirement_checker.ui import style
+
+    style.apply_app_style(qapp)
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    window.resize(*size)
+    window.set_document(_document(_block("body:p0", "功能")))
+    window._market_selector.setCurrentIndex(1)
+    qapp.processEvents()
+    state = window._doc_state_label
+    assert state.isVisible() and "意大利" in state.text() and "重新核查" in state.text()
+    assert state.contentsRect().width() >= state.fontMetrics().horizontalAdvance(state.text())
+    labels = [label.text() for label in window.findChildren(QLabel) if label.isVisible()]
+    assert sum("ui.docx" in text for text in labels) == 1
+    assert window._doc_name_label.isVisible() and window._summary_label.isVisible()
+    assert (
+        "覆盖范围" in window._summary_label.text() and "文本块：1" in window._summary_label.text()
+    )
+    assert window._scope_scroll.verticalScrollBar().maximum() == 0
+    assert window._run_button.isEnabled()
+
+
+def test_market_scope_keeps_market_and_count_visible_when_scrolling(f12_window, qapp):
+    from PySide6.QtWidgets import QLabel
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    window.set_check_items(tuple(_item(f"check-{i}") for i in range(100)))
+    window.set_document(_document(_block("body:p0", "功能")))
+    window.resize(1024, 600)
+    qapp.processEvents()
+    scroll = window._scope_scroll
+    bar = scroll.verticalScrollBar()
+    assert bar.maximum() > 0
+    bar.setValue(bar.maximum())
+    qapp.processEvents()
+    fixed_labels = [
+        label.text()
+        for label in window.findChildren(QLabel)
+        if label.isVisible() and not scroll.isAncestorOf(label)
+    ]
+    assert "本次核查范围" in fixed_labels
+    assert any("英国" in text and "100 项" in text for text in fixed_labels)
+    assert "CHECK-99" in window._scope_label.text()
+    window._market_selector.setCurrentIndex(1)
+    qapp.processEvents()
+    assert bar.value() == 0 and "CHECK-99" not in window._scope_label.text()
+    assert "name-it" in window._scope_label.text()
+    window.start_verification()
+    assert not window._scope_label.isVisible()
+
+
+def test_rename_refreshes_market_switch_prompt_without_replacing_later_feedback(f12_window):
+    from design_requirement_checker import application
+
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    window.set_document(_document(_block("body:p0", "功能")))
+    window._market_selector.setCurrentIndex(1)
+    window.apply_market_catalog(application.rename_market("IT", "南欧"))
+    assert "南欧" in window._scope_summary.text()
+    assert "南欧" in window._doc_state_label.text()
+    assert "意大利" not in window._doc_state_label.text()
+    window._market_reload.click()
+    window.apply_market_catalog(application.rename_market("IT", "意大利"))
+    assert "重新加载" in window._doc_state_label.text()
+
+
+def test_dismiss_completed_assignment_survives_refresh_but_keeps_warnings(
+    worker_window, tmp_path, monkeypatch
+):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    root = tmp_path / "baseline.json"
+    monkeypatch.setattr(store, "default_path", lambda: root)
+    store.save_baseline(root, (_item("legacy"),), "legacy-id")
+    app.initialize_market_catalog()
+    receipt = app.assign_legacy_baseline(app.inspect_legacy_baseline(), "UK")
+    catalog = app.current_market_catalog()
+    window = worker_window(
+        market="UK",
+        catalog=catalog,
+        market_baseline=app.load_market_baseline("UK"),
+        check_items=(_item("legacy"),),
+        baseline_id="legacy-id",
+    )
+    window.show_legacy_assignment(receipt)
+    window.set_document(_document(_block("body:p0", "功能")))
+    window.show()
+    assert window._legacy_notice.isVisible() and "英国" in window._legacy_notice.text()
+    close = next(
+        (
+            button
+            for button in window.findChildren(QPushButton)
+            if button.accessibleName() == "关闭旧版基准归属提示"
+        ),
+        None,
+    )
+    assert close is not None and close.isVisible() and close.isEnabled()
+    close.click()
+    assert not window._legacy_notice.isVisible() and not close.isVisible()
+    assert not close.isEnabled()
+    window._nav_tabs.setCurrentIndex(1)
+    window.apply_market_catalog(app.current_market_catalog())
+    window._nav_tabs.setCurrentIndex(0)
+    assert not window._legacy_notice.isVisible() and not window._legacy_resume.isVisible()
+    assert window._run_button.isEnabled()
+    assert app.current_market_catalog() == catalog
+    window.apply_market_catalog(app.delete_market(app.prepare_market_deletion("UK")).catalog)
+    assert window._legacy_notice.isVisible() and "随后已删除" in window._legacy_notice.text()
+    close.click()
+    window.show_legacy_assignment(
+        app.LegacyAssignmentResult(app.LegacyAssignmentStatus.CONFLICT, detail="目标已有基准")
+    )
+    assert window._legacy_notice.isVisible() and "目标已有基准" in window._legacy_notice.text()
+    assert not close.isVisible() and not close.isEnabled()
+    window._nav_tabs.setCurrentIndex(1)
+    assert window._legacy_resume.isVisible()
 
 
 def _with_market_dialog(window, drive):
