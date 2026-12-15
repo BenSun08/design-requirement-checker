@@ -3410,6 +3410,58 @@ def f12_window(f11_window):
     return window, application.initialize_market_catalog()
 
 
+def test_dismiss_completed_assignment_survives_refresh_but_keeps_warnings(
+    worker_window, tmp_path, monkeypatch
+):
+    from design_requirement_checker import application as app
+    from design_requirement_checker import baseline_store as store
+
+    root = tmp_path / "baseline.json"
+    monkeypatch.setattr(store, "default_path", lambda: root)
+    store.save_baseline(root, (_item("legacy"),), "legacy-id")
+    app.initialize_market_catalog()
+    receipt = app.assign_legacy_baseline(app.inspect_legacy_baseline(), "UK")
+    catalog = app.current_market_catalog()
+    window = worker_window(
+        market="UK",
+        catalog=catalog,
+        market_baseline=app.load_market_baseline("UK"),
+        check_items=(_item("legacy"),),
+        baseline_id="legacy-id",
+    )
+    window.show_legacy_assignment(receipt)
+    window.set_document(_document(_block("body:p0", "功能")))
+    window.show()
+    assert window._legacy_notice.isVisible() and "英国" in window._legacy_notice.text()
+    close = next(
+        (
+            button
+            for button in window.findChildren(QPushButton)
+            if button.accessibleName() == "关闭旧版基准归属提示"
+        ),
+        None,
+    )
+    assert close is not None and close.isVisible()
+    close.click()
+    assert not window._legacy_notice.isVisible() and not close.isVisible()
+    window._nav_tabs.setCurrentIndex(1)
+    window.apply_market_catalog(app.current_market_catalog())
+    window._nav_tabs.setCurrentIndex(0)
+    assert not window._legacy_notice.isVisible() and not window._legacy_resume.isVisible()
+    assert window._run_button.isEnabled()
+    assert app.current_market_catalog() == catalog
+    window.apply_market_catalog(app.delete_market(app.prepare_market_deletion("UK")).catalog)
+    assert window._legacy_notice.isVisible() and "随后已删除" in window._legacy_notice.text()
+    close.click()
+    window.show_legacy_assignment(
+        app.LegacyAssignmentResult(app.LegacyAssignmentStatus.CONFLICT, detail="目标已有基准")
+    )
+    assert window._legacy_notice.isVisible() and "目标已有基准" in window._legacy_notice.text()
+    assert not close.isVisible()
+    window._nav_tabs.setCurrentIndex(1)
+    assert window._legacy_resume.isVisible()
+
+
 def _with_market_dialog(window, drive):
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication, QDialog

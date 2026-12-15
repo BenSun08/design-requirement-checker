@@ -683,7 +683,11 @@ already has a primary or backup, explain the conflict and keep both sets
 of data. The engineer can choose another unused market or defer.
 
 After successful assignment, identify the source, selected market and item
-count, and open that market. A fresh installation shows the UK. Subsequent
+count, and open that market. The reviewer can dismiss the completion notice
+for the current window. Refreshing the market list keeps the same notice
+hidden. A later retirement of the destination remains visible. Dismissal
+leaves the assignment record and recovery warnings intact.
+A fresh installation shows the UK. Subsequent
 launches restore the most recent successful market selection. A cancelled
 switch or failed save-and-switch retains the previous selection. A valid
 backup may supply the legacy checklist when its primary is missing or

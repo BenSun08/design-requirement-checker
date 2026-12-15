@@ -221,6 +221,25 @@ QStatusBar QLabel {{ color: {MUTED}; font-size: {FONT_SECONDARY_PT}pt; }}
 """
 
 
+def legacy_banner_stylesheet(*, completed: bool) -> str:
+    background, border, text = (
+        (INFO_BG, INFO_BORDER, PRIMARY_DARK)
+        if completed
+        else (WARNING_BG, WARNING_BORDER, WARNING_TEXT)
+    )
+    return f"""
+    #legacyBanner {{ background: {background}; border-bottom: 1px solid {border}; }}
+    #legacyBanner QLabel {{ color: {text}; padding: 3px 0; }}
+    #legacyBanner QPushButton {{
+        background: transparent; color: {PRIMARY_DARK}; border: 1px solid transparent;
+        min-height: 22px; padding: 2px 10px; border-radius: 4px;
+    }}
+    #legacyBanner QPushButton:hover, #legacyBanner QPushButton:focus {{
+        background: {CARD}; border-color: {FOCUS_RING};
+    }}
+    """
+
+
 def banner_stylesheet(*, error: bool = False) -> str:
     """Shared notice look (prototype ``#notice``): tinted surface, border,
     consistent padding. One owner so banners and the coverage warning

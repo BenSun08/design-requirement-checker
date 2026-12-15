@@ -475,12 +475,8 @@ class MainWindow(QMainWindow):
         root.setSpacing(0)
         root.addWidget(self._build_header())
         root.addWidget(self._build_nav())
-        self._legacy_notice = QLabel()
-        self._legacy_notice.setTextFormat(Qt.TextFormat.PlainText)
-        self._legacy_notice.setWordWrap(True)
-        self._legacy_notice.setStyleSheet(style.banner_stylesheet())
-        self._legacy_notice.hide()
-        root.addWidget(self._legacy_notice)
+        self._dismissed_legacy_message = ""
+        root.addWidget(self._build_legacy_banner())
 
         # --- pages: workspace (文档核查) and management (检查项管理) ---
         self._pages = QStackedWidget()
@@ -629,6 +625,28 @@ class MainWindow(QMainWindow):
     def _management_tab_text(self) -> str:
         """Nav label with the current baseline size (all items counted)."""
         return f"检查项管理 ({len(self._check_items)})"
+
+    def _build_legacy_banner(self) -> QWidget:
+        self._legacy_banner = QWidget()
+        self._legacy_banner.setObjectName("legacyBanner")
+        row = QHBoxLayout(self._legacy_banner)
+        row.setContentsMargins(style.MARGIN_PAGE, 6, style.MARGIN_PAGE, 6)
+        self._legacy_notice = QLabel()
+        self._legacy_notice.setTextFormat(Qt.TextFormat.PlainText)
+        self._legacy_notice.setWordWrap(True)
+        row.addWidget(self._legacy_notice, 1)
+        self._legacy_close = QPushButton("关闭")
+        self._legacy_close.setAccessibleName("关闭旧版基准归属提示")
+        self._legacy_close.clicked.connect(self._dismiss_legacy_notice)
+        row.addWidget(self._legacy_close)
+        self._legacy_banner.hide()
+        return self._legacy_banner
+
+    def _dismiss_legacy_notice(self) -> None:
+        # Catalog refresh replays the receipt. A changed message (e.g. retirement)
+        # must still be shown, and dismissal never alters the durable assignment.
+        self._dismissed_legacy_message = self._legacy_notice.text()
+        self._legacy_banner.hide()
 
     def _build_workspace_page(self) -> QWidget:
         """The 文档核查 page: notices, document bar, empty/work areas."""
@@ -1259,8 +1277,13 @@ class MainWindow(QMainWindow):
                     "可在「检查项管理」确认归属，也可以暂不归属。"
                 )
                 self._legacy_available = True
+        completed = result.status is LegacyAssignmentStatus.COMPLETED
+        self._legacy_banner.setStyleSheet(style.legacy_banner_stylesheet(completed=completed))
         self._legacy_notice.setText(message)
-        self._legacy_notice.setVisible(bool(message))
+        self._legacy_close.setVisible(completed)
+        self._legacy_banner.setVisible(
+            bool(message) and not (completed and message == self._dismissed_legacy_message)
+        )
         self._legacy_resume.setVisible(self._legacy_available)
         self._update_actions()
 
