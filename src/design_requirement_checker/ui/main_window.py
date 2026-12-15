@@ -267,19 +267,23 @@ def _highlight_html(escaped_html: str) -> str:
 
 
 def _format_block_with_highlight(
-    block: DocumentBlock, highlight_span: tuple[int, int] | None
+    block: DocumentBlock,
+    highlight_span: tuple[int, int] | None,
+    *,
+    source_span: tuple[int, int] | None = None,
 ) -> str:
-    """Render a block with strike formatting and an optional highlighted span."""
+    """Render all or part of a block, keeping offsets in the original paragraph."""
+    start, end = source_span or (0, len(block.text))
     chars: list[tuple[str, bool | None]] = []
     for run in block.runs:
-        for ch in run.text:
+        for ch in block.text[max(start, run.start_offset) : min(end, run.end_offset)]:
             chars.append((ch, run.effective_strike))
     segments: list[tuple[str, bool | None, bool] | None] = []
     gaps = set(block.text_gaps)
     cur_text = ""
     cur_strike: bool | None = False
     cur_hl = False
-    for i, (ch, strike) in enumerate(chars):
+    for i, (ch, strike) in enumerate(chars, start):
         hl = bool(highlight_span and highlight_span[0] <= i < highlight_span[1])
         if cur_text and (strike != cur_strike or hl != cur_hl or i in gaps):
             segments.append((cur_text, cur_strike, cur_hl))
@@ -291,7 +295,7 @@ def _format_block_with_highlight(
         cur_hl = hl
     if cur_text:
         segments.append((cur_text, cur_strike, cur_hl))
-    if len(chars) in gaps:
+    if end in gaps:
         segments.append(None)
     rendered = ""
     for segment in segments:
@@ -1852,14 +1856,20 @@ class MainWindow(QMainWindow):
         selected = (
             evidence[self._evidence_index] if 0 <= self._evidence_index < len(evidence) else None
         )
-        selected_raw = selected.description_source_text if selected is not None else ""
-        source_html = _multiline_html(selected_raw)
+        comparison_source = selected.description_source_text if selected is not None else ""
+        source_html = _multiline_html(comparison_source)
+        blocks = self._document.blocks if self._document is not None else ()
+        source_index = None
+        if selected is not None:
+            source_index = next(
+                (i for i, block in enumerate(blocks) if block.location == selected.location), None
+            )
         actual_text = selected.requirement_text if selected is not None else ""
         if selected is not None and (
             selected.match_type is MatchType.TABLE_DESCRIPTION
             or selected.comparison_state is ComparisonState.SAME
         ):
-            actual_text = selected_raw
+            actual_text = comparison_source
         show_difference = (
             selected is not None and selected.comparison_state is ComparisonState.DIFFERENT
         )
@@ -1896,8 +1906,25 @@ class MainWindow(QMainWindow):
             f'<p style="color: {style.MUTED}; font-size: 12px"><b>预期要求 · 检查基准</b></p>'
             f"<p>期望描述：{_multiline_html(item.expected_description)}</p>"
         )
-        if selected is not None and selected.active_description_spans:
-            actual_body = f"<p>有效描述：{source_html}</p>"
+        if selected is not None and selected.strike_coverage is StrikeCoverage.PARTIAL:
+            start, end = selected.requirement_span
+            original = _multiline_html(selected.raw_text[start:end])
+            if source_index is not None:
+                original = _format_block_with_highlight(
+                    blocks[source_index], None, source_span=selected.requirement_span
+                )
+            for paragraph in selected.additional_cell_paragraphs:
+                original += "<br>"
+                if paragraph.text or paragraph.text_gaps:
+                    original += _format_block_with_highlight(paragraph, None)
+            label = "文档原文"
+            if selected.comparison_blocker == "function-table-locator":
+                label = "定位原文"
+            elif selected.match_type is MatchType.EXPECTED_DESCRIPTION:
+                label = "候选原文"
+            actual_body = f'<p style="white-space: pre-wrap">{label}：{original}</p>'
+            if selected.active_description_spans:
+                actual_body += f"<p>有效描述：{source_html}</p>"
         elif show_difference:
             actual_body = f"<p>实际描述：{source_html}</p>"
         elif selected is not None and selected.comparison_blocker == "function-table-locator":
@@ -1937,7 +1964,7 @@ class MainWindow(QMainWindow):
             parts.append(
                 '<table width="100%" cellspacing="0" cellpadding="10" border="0"><tr>'
                 f'<td bgcolor="{style.WARNING_BG}"><b>差异详情：</b>'
-                f"{_description_diff_html(item.expected_description, selected_raw)}"
+                f"{_description_diff_html(item.expected_description, comparison_source)}"
                 "<br>功能已出现但描述不同，请人工核实订单要求。</td></tr></table>"
             )
 
@@ -1971,12 +1998,16 @@ class MainWindow(QMainWindow):
                 "匹配方式不等于工程结论，请人工核实。</p>"
             )
 
-        if selected is not None and result.status is not CheckStatus.MISSING:
-            parts.append(self._source_context_html(selected))
+        if (
+            selected is not None
+            and source_index is not None
+            and result.status is not CheckStatus.MISSING
+        ):
+            parts.append(self._source_context_html(selected, source_index))
 
         self._detail_view.setHtml("".join(parts))
 
-    def _source_context_html(self, evidence: MatchEvidence) -> str:
+    def _source_context_html(self, evidence: MatchEvidence, idx: int) -> str:
         """Rebuild the prototype .context block from the current document.
 
         Show the preceding and following blocks around the highlighted
@@ -1987,12 +2018,6 @@ class MainWindow(QMainWindow):
         if self._document is None:
             return ""
         blocks = self._document.blocks
-        idx = next(
-            (i for i, b in enumerate(blocks) if b.block_id == evidence.block_id),
-            None,
-        )
-        if idx is None:
-            return ""
         span = evidence.requirement_span
         current = blocks[idx]
         parts = [

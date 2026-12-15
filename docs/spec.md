@@ -391,6 +391,11 @@ default window is 1440 × 900 with a 1024 × 600 minimum.
   Locator hits and unassociated description candidates appear below the
   requirement locations. The initial selection prefers a complete active
   match when available.
+- For partial strike, the actual-content column shows the selected original
+  requirement with its inline strike formatting, including all paragraphs
+  of a linked description cell. When matching identifies a surviving
+  description, show it separately and use only that text for the difference
+  display.
 - STRUCK_OUT detail renders actual text with a strike line plus a textual
   label; MISSING detail shows the scope-limited message with no fabricated
   location; NOT_COMPARED shows the human-readable reason.

@@ -1898,9 +1898,61 @@ class TestMultiEvidence:
             assert comparison in detail
             assert f"有效描述：{active}" in detail
             assert "部分划线，已按有效描述核查" in detail
-            assert "已划除的旧说明" in detail
+            actual = detail.split("实际内容 · 检测文档", 1)[1].split("匹配证据", 1)[0]
+            old = "已划除的旧说明；"
+            assert old + active in actual
+            formats = _rendered_characters(window._detail_view.document(), old + active)
+            assert all(fmt.fontStrikeOut() for fmt in formats[: len(old)])
+            assert not any(fmt.fontStrikeOut() for fmt in formats[len(old) :])
+            if delay == "15min":
+                assert old not in actual.split("差异详情", 1)[1]
         finally:
             window.close()
+
+    def test_partial_strike_in_multiline_cell_keeps_each_paragraph_in_actual_pane(
+        self, tmp_path, worker_window
+    ):
+        path = fixtures.build_gn_requirements(
+            tmp_path / "multi.docx",
+            (("保持输出", False),),
+            extra_paragraphs=(("旧值<2s & 3s", True), ("结束采集", False)),
+        )
+        document = import_document(path)
+        item = _item(phrase="票机延时")
+        (result,) = verify_document(document, (item,)).results
+        assert result.resolution is Resolution.UNRESOLVED
+        window = worker_window(check_items=(item,))
+        window.set_document(document)
+        window._show_detail(result)
+        view = window._detail_view
+        actual = view.toPlainText().split("实际内容 · 检测文档", 1)[1].split("匹配证据", 1)[0]
+        assert "保持输出\n旧值<2s & 3s\n结束采集" in actual
+        assert "有效描述" not in actual
+        for text, struck in (("保持输出", False), ("旧值<2s & 3s", True), ("结束采集", False)):
+            assert all(
+                fmt.fontStrikeOut() == struck for fmt in _rendered_characters(view.document(), text)
+            )
+
+    def test_partial_strike_in_body_limits_actual_to_selected_requirement(self, worker_window):
+        from dataclasses import replace
+
+        raw = "前言。功能旧值开启。附录"
+        runs = (
+            _run("前言。功能"),
+            replace(_run("旧值", True), start_offset=5, end_offset=7),
+            replace(_run("开启。附录"), start_offset=7, end_offset=len(raw)),
+        )
+        document = _document(replace(_block("body:p0", raw), runs=runs))
+        item = _item()
+        (result,) = verify_document(document, (item,)).results
+        window = worker_window(check_items=(item,))
+        window.set_document(document)
+        window._show_detail(result)
+        view = window._detail_view
+        actual = view.toPlainText().split("实际内容 · 检测文档", 1)[1].split("匹配证据", 1)[0]
+        assert "功能旧值开启" in actual and "前言" not in actual and "附录" not in actual
+        formats = _rendered_characters(view.document(), "功能旧值开启")
+        assert [fmt.fontStrikeOut() for fmt in formats] == [False, False, True, True, False, False]
 
     def test_gn_difference_opens_table_cell_and_labels_other_hits(self, qapp, tmp_path) -> None:
         actual = "采集ON信号，延时15min；停止驱动（D30）"
