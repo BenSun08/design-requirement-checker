@@ -90,7 +90,7 @@
 
 </details>
 
-参与开发可先看[环境配置](docs/engineering/development.md)、[验证命令](docs/engineering/testing.md)和[当前任务](docs/tasks.md#active-work)。[体验与性能计划](docs/plans/ux-performance.md)记录了合成样例的测量条件和后续验收标准。
+参与开发可先看[环境配置](docs/engineering/development.md)、[验证命令](docs/engineering/testing.md)和[当前任务](docs/tasks.md#active-work)。[体验与性能计划](docs/plans/ux-performance.md)列出了验收标准，[交付记录](docs/history/desktop-polish.md)汇总了各版本的实测结果和验证范围。
 
 ## English
 
@@ -288,8 +288,9 @@ Start with [AGENTS.md](AGENTS.md) for task-specific routes or the
 [documentation map](docs/engineering/development.md#where-documentation-belongs)
 for placement. See [active work](docs/tasks.md#active-work) for priorities and
 the [desktop polish and performance plan](docs/plans/ux-performance.md)
-for measurements and acceptance criteria. Earlier evidence lives in
-[history](docs/history/). [Validation guidance](docs/validation/historical-validation.md)
+for workloads and acceptance criteria. The [delivery record](docs/history/desktop-polish.md)
+links each change to its measurements, limitations and post-merge CI.
+See [history](docs/history/) for earlier evidence. [Validation guidance](docs/validation/historical-validation.md)
 and [offline lessons](docs/study-pack/) are grouped by purpose.
 
 The [v0.1 prototype](prototype/index.html) and the

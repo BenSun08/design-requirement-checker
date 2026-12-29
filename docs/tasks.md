@@ -7,11 +7,11 @@ semantics ([spec.md](spec.md)), engineering invariants
 
 ## Active work
 
-The [desktop polish and performance plan](plans/ux-performance.md) contains
-the rationale, affected code, measurements, tests and acceptance criteria.
-The owner authorized the ten slices below in order. Deliver one reviewed
-PR at a time and verify both CI jobs on the merged revision before starting
-the next slice. Task 6, Task 7 and the V0.2 backlog remain separate.
+All ten authorized [desktop polish and performance tasks](plans/ux-performance.md)
+have merged in the order below. macOS and Windows CI passed on each merged
+revision. See the [delivery record](history/desktop-polish.md) for measured
+outcomes and validation gaps. No further implementation is queued.
+Task 6, Task 7 and the V0.2 backlog remain separate.
 
 | Priority | Work and acceptance | Depends on | State |
 | --- | --- | --- | --- |
@@ -24,11 +24,12 @@ the next slice. Task 6, Task 7 and the V0.2 backlog remain separate.
 | P2 | [PERF-02](plans/ux-performance.md#perf-02) Refresh only changed checklist rows | PERF-00 | [Merged](history/desktop-polish.md#perf-02) |
 | P2 | [PERF-03](plans/ux-performance.md#perf-03) Reuse style resolution within one DOCX | PERF-00 | [Merged](history/desktop-polish.md#perf-03) |
 | P2 | [PERF-04](plans/ux-performance.md#perf-04) Bound rendering for many occurrences | PERF-00, UX-01 | [Merged](history/desktop-polish.md#perf-04) |
-| P3 | [PERF-05](plans/ux-performance.md#perf-05) Profile matching and optimize only confirmed costs | PERF-00 | Candidate on `perf/repeated-match-scans`. Compare unprofiled paired runs and full result parity, review and confirm both platforms through merge. |
+| P3 | [PERF-05](plans/ux-performance.md#perf-05) Profile matching and optimize only confirmed costs | PERF-00 | [Merged](history/desktop-polish.md#perf-05) |
 
-When starting a slice record its branch or PR, active status and next
-action here. On completion link the merged revision, measured evidence
-and remaining gaps. Preserve detailed closed records in [history](history/).
+When starting an authorized task, record its branch or PR, active status
+and next action here. Deliver one reviewed PR at a time and verify both
+CI jobs on the merged revision before starting the next task. On completion
+link the revision, measured evidence and remaining gaps in [history](history/).
 
 ## Status legend
 

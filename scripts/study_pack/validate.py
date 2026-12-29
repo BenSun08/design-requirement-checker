@@ -109,6 +109,8 @@ def validate_pack(pack: Path, required: set[str] | None = None) -> dict:
             raise ValueError(f"Symlink not allowed: {path}")
         if not path.is_file():
             continue
+        if any(part.startswith(".") for part in path.relative_to(pack).parts):
+            raise ValueError(f"Artifact upload omits hidden paths: {path}")
         count += 1
         if path.suffix not in {".html", ".svg", ".css", ".md", ".txt", ".json"}:
             raise ValueError(f"Unexpected pack file: {path}")

@@ -30,6 +30,11 @@ docDefaults, then default off only when the chain is known. Broken style chains
 must not become active text accidentally. Double strike remains a policy
 uncertainty when ordinary strike is not explicitly true.
 
+[[src/design_requirement_checker/docx_adapter.py::_StyleResolver.inherited_property]]
+reuses inherited values within one import. Direct overrides still apply to
+each run. Reusing a declaration also replays its warnings, so two tables
+using the same style that triggered a warning both retain limited coverage.
+
 Tables are traversed through XML cell elements so merged masters appear once.
 Nested tables retain ancestor coordinates. Each cell paragraph remains a
 separate block; no concatenation borrows a value from its neighbour.

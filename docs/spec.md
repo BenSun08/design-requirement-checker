@@ -867,15 +867,15 @@ defines the catalog, deletion commit and legacy assignment receipt. Under
 F12, a deferred assignment can target any active market without a primary or
 backup, subject to the existing confirmation and verified-copy rules.
 
-### Planned desktop polish
+<a id="planned-desktop-polish"></a>
 
-The [proposed work packages](plans/ux-performance.md#review-workflow)
-target evidence continuity, workspace-specific search and filters, compact
-warnings, action alignment, localized recovery and visible draft state.
-These are future acceptance criteria. Sections 8–11 describe current behavior.
-Preserve all evidence and its source locations, independent comparison,
-coverage and cancellation across rendering changes. Enhanced diff and
-preview remain separate V0.2 candidates.
+### Desktop polish
+
+The [review workspace](#8-review-workspace-ux), [checklist](#9-baseline-management)
+and [recovery](#11-error--recovery-behavior) sections describe the implemented
+[review workflow](plans/ux-performance.md#review-workflow). Rendering changes
+must preserve evidence, source locations, independent comparison, coverage
+and cancellation. Enhanced diff and preview remain separate V0.2 candidates.
 
 ### V0.2 candidates
 

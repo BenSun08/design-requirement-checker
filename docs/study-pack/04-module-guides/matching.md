@@ -28,6 +28,13 @@ the best method (exact → normalized → alias). Other fields retain their hits
 The matcher checks cross-item overlap, forward requirement spans and eligible
 GN function tables before classifying the retained evidence.
 
+[[src/design_requirement_checker/matching.py::_collect_candidates]]
+skips terms absent from a normalized block. For every possible hit,
+`_find_all` still checks visible segments so an omitted region cannot
+join two fragments into a match. During association of one block, repeated
+raw text shares normalization rule labels. Each occurrence keeps its own
+span and formatting.
+
 ## Important invariants and design reasons
 
 Spaces/tabs/ideographic spaces and in-block breaks collapse; only selected

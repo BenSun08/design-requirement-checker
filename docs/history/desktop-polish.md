@@ -6,6 +6,57 @@ PRs record validation, failures and exclusions for each revision. Synthetic
 times depend on the workload and host. Source CI is separate from native
 UI or deployment validation.
 
+## Combined measurements
+
+Each cell shows milliseconds before and after the full series, from
+[PERF-00](#perf-00) (`28602f0`) to [PERF-05](#perf-05) (`bed5f22`).
+The [runner](../engineering/testing.md#synthetic-benchmarks) from `bed5f22`
+measured each pair on one host with one warmup, 20 samples per revision
+and a separate peak memory run. Inputs and complete domain outputs matched
+within every pair. Compare each operation within its own host. The rows
+measure independent actions.
+
+| Synthetic operation | Linux median | Linux p95 | Windows median | Windows p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Reapply filter, 100 rows | 533.49 → 0.13 | 683.37 → 1.66 | 315.22 → 0.22 | 325.03 → 0.28 |
+| Reapply filter, 300 rows | 3496.46 → 0.14 | 3743.11 → 0.46 | 1515.20 → 0.24 | 1613.99 → 0.27 |
+| Alternate search, 100 rows | 322.01 → 14.21 | 575.67 → 18.52 | 177.01 → 4.64 | 313.95 → 4.88 |
+| Alternate search, 300 rows | 1590.03 → 8.39 | 3673.26 → 11.94 | 772.88 → 5.94 | 1492.76 → 7.05 |
+| Toggle, 100 items | 198.76 → 6.50 | 248.02 → 10.48 | 153.84 → 2.21 | 169.05 → 2.31 |
+| Toggle, 300 items | 545.51 → 5.34 | 636.04 → 6.93 | 446.98 → 2.26 | 460.68 → 2.38 |
+| Next hit among 300 | 134.87 → 7.38 | 198.79 → 9.48 | 54.08 → 3.54 | 57.07 → 4.16 |
+| Parse 800 paragraphs | 244.56 → 140.83 | 296.12 → 186.82 | 236.32 → 145.24 | 268.56 → 160.65 |
+| Parse 3,000 paragraphs | 888.78 → 476.16 | 1526.57 → 519.90 | 857.71 → 525.62 | 890.46 → 552.64 |
+| Parse 3,000 × 5 runs | 3103.60 → 1114.02 | 4097.66 → 1656.32 | 2906.27 → 1263.22 | 2965.43 → 1289.60 |
+| Verify 800 × 60 | 67.08 → 34.25 | 71.14 → 101.98 | 43.76 → 21.42 | 46.30 → 23.05 |
+| Verify 3,000 × 100 | 408.07 → 161.72 | 491.25 → 306.97 | 239.85 → 102.90 | 247.91 → 104.99 |
+| Verify 3,000 × 100, two aliases | 612.65 → 203.19 | 643.61 → 240.38 | 350.09 → 121.74 | 355.59 → 130.28 |
+| Verify 3,000 × 100, shared GN | 708.10 → 313.16 | 867.68 → 484.49 | 416.56 → 190.69 | 447.73 → 225.96 |
+
+Filtering reapplied 仅异常 with all rows still visible. Search alternated
+between the full list and ten rows. On Windows the median to restore 300
+rows fell from 1482.14 to 6.90 ms. Narrowing to ten rows fell from 77.63
+to 4.82 ms. The UI measurements used offscreen Qt at 1440 × 900 and
+included event processing. They exclude window setup and
+physical display latency. Parsing starts with in-memory bytes. Verification
+starts with prebuilt blocks.
+
+All median budgets were met. In the Linux 800 × 60 case two slow samples
+raised p95. A repeat with 100 samples per revision gave 139.58 → 68.74 ms
+at p95. A separate 100-pair test alternating which version went first
+gave 142.79 → 41.81 ms. The original outliers remain unexplained.
+
+Peak memory for the 300-row search fell from 149.77 to 94.33 MiB on Linux
+and from 134.44 to 72.74 MiB on Windows. Parse and verification peaks moved
+in both directions by less than 0.5 MiB in these pairs. See [PERF-02](#perf-02)
+for the cost of building the checklist on its first visit.
+
+Windows runs covered [results](https://github.com/BenSun08/design-requirement-checker/actions/runs/52632072388),
+[toggle](https://github.com/BenSun08/design-requirement-checker/actions/runs/52632083986),
+[occurrence](https://github.com/BenSun08/design-requirement-checker/actions/runs/52632097020),
+[parse](https://github.com/BenSun08/design-requirement-checker/actions/runs/52632108655)
+and [verify](https://github.com/BenSun08/design-requirement-checker/actions/runs/52632120814).
+
 ## PERF-00
 
 [PR #35](https://github.com/BenSun08/design-requirement-checker/pull/35) merged as [`28602f0`](https://github.com/BenSun08/design-requirement-checker/commit/28602f0056cf830ebe961370ce401516324ebc27).
@@ -16,8 +67,8 @@ Measured 13 synthetic production-path cases with 20 samples each and
 a fresh-process memory run. See the PR for raw samples and exclusions.
 [Windows repeat](https://github.com/BenSun08/design-requirement-checker/actions/runs/52495973703)
 on unchanged app sources gave 48.05 and 49.35 ms for next-occurrence
-selection. No product speedup claimed. The Linux header mismatch is
-tracked in UX-03.
+selection. No product speedup claimed. The Linux header mismatch was
+resolved in [UX-03](#ux-03).
 
 ## PERF-01
 
@@ -86,7 +137,7 @@ the saved snapshot across restoration, failed saves and market transitions.
 [Windows renders](https://github.com/BenSun08/design-requirement-checker/actions/runs/52572610790)
 kept the compact detail heights. No real-document or usability study was
 run. A synthetic capture before Qt deferred deletion showed overlapping
-old checklist actions after a toggle, to be checked in PERF-02.
+old checklist actions after a toggle. [PERF-02](#perf-02) resolved the overlap.
 
 ## PERF-02
 
@@ -133,3 +184,34 @@ All locations remain reachable in pages of 12. A Linux comparison of
 strike fragments and highlights. The changed list and blank-line spacing
 were excluded. Offscreen checks omit display latency. The hosted
 macOS checks passed on retry after capacity cancellations.
+
+## PERF-05
+
+[PR #44](https://github.com/BenSun08/design-requirement-checker/pull/44) merged as [`bed5f22`](https://github.com/BenSun08/design-requirement-checker/commit/bed5f22033624d9980e618b347f77ac0e66531a1).
+[Post-merge CI](https://github.com/BenSun08/design-requirement-checker/actions/runs/52631136405)
+passed on macOS and Windows with Python 3.13.
+
+Median verification time fell in two paired comparisons per platform
+against PERF-04. Each case used 3,000 blocks and 100 items. See the
+[Windows comparison](https://github.com/BenSun08/design-requirement-checker/actions/runs/52628926296)
+and [repeat](https://github.com/BenSun08/design-requirement-checker/actions/runs/52629367808).
+
+| Case | Linux reductions | Windows reductions |
+| --- | --- | --- |
+| No aliases | 61.33% and 55.54% | 59.17% and 59.12% |
+| Two aliases | 65.31% and 64.10% | 65.30% and 65.54% |
+| Shared GN description | 57.53% and 59.14% | 56.85% and 56.48% |
+
+All three cases kept 303,201 cancellation checks.
+The GN case retained 10,300 evidence records. A paired replay of 310
+completed matcher calls and another 2,000 generated documents preserved
+complete ordered results. Peak memory varied across processes.
+
+The [Windows candidate build](https://github.com/BenSun08/design-requirement-checker/actions/runs/52628940609)
+passed packaged UI Automation with unchanged DOCX bytes and a clean exit.
+The upload log and API agreed on the digest. Download limits prevented
+independent ZIP inventory and CRC checks. The [merged Windows layout check](https://github.com/BenSun08/design-requirement-checker/actions/runs/52631181477)
+covered 12 combinations of size, scale and warning count. At 1024 × 600
+with six warnings the detail viewport kept 149 and 148 logical pixels at
+100% and 125% scale. Hosted renders exclude physical display and window
+frames. Historical measurement, deployment and release remain separate.

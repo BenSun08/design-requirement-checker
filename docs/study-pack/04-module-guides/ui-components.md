@@ -25,6 +25,14 @@ candidates; delete requires confirmation. `_on_save_requested` invokes the save
 handler and emits `saved` only after success. Failure leaves candidate rows
 available for correction. Closing the management page does not save implicitly.
 
+The draft and counts exist before
+[[src/design_requirement_checker/ui/checklist_page.py::ChecklistPage.ensure_table]]
+builds the visible rows. Editing and toggling use stable item IDs, so
+deleting a row above the selected item cannot redirect its actions.
+The main window compares the draft with the saved snapshot to decide
+whether the tab and footer should still mark unsaved changes. A failed
+save leaves the marker visible until the draft is saved or restored.
+
 The editor's `_on_save` validates required fields and builds `CheckItem`.
 Existing item identity survives edits. `_build_aliases` uses per-text queues
 (`defaultdict` + `deque`) so unchanged duplicate alias lines preserve their

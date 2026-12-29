@@ -7,7 +7,7 @@ from zipfile import ZipFile
 import pytest
 
 from scripts.study_pack.analysis import inspect_sources
-from scripts.study_pack.site import source_link, source_listings, write_archive
+from scripts.study_pack.site import listing_path, source_link, source_listings, write_archive
 from scripts.study_pack.validate import SECTIONS, validate_pack
 
 
@@ -76,6 +76,16 @@ def test_rejects_external_svg_resource(tmp_path):
 def test_rejects_missing_required_page(tmp_path):
     with pytest.raises(ValueError, match="required"):
         validate_pack(mini_pack(tmp_path), required={"absent.html"})
+
+
+@pytest.mark.parametrize("hidden", ["sources/.workflow.html", ".hidden/page.html"])
+def test_validator_rejects_paths_omitted_by_artifact_upload(tmp_path, hidden):
+    pack = mini_pack(tmp_path)
+    path = pack / hidden
+    path.parent.mkdir()
+    path.write_text("<h1>Unpublished</h1>", encoding="utf-8")
+    with pytest.raises(ValueError, match="hidden"):
+        validate_pack(pack, required={"index.html"})
 
 
 def test_source_analysis_captures_nested_imports_and_class_methods(tmp_path):
@@ -186,6 +196,18 @@ def test_review_authored_study_pack_source_links_resolve(tmp_path):
             source_link(reference, inventory, root)
 
 
+def test_workflow_listings_survive_artifact_upload(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    listings = source_listings(root, tmp_path, {}, "test")
+    workflows = [name for name in listings if name.startswith(".github/workflows/")]
+    assert ".github/workflows/ci.yml" in workflows
+    for name in workflows:
+        target = listing_path(name)
+        assert not any(part.startswith(".") for part in Path(target).parts), target
+        assert f'href="../{target}#L1"' in source_link(name, {}, root)
+        assert f"<h1>{name}</h1>" in (tmp_path / target).read_text(encoding="utf-8")
+
+
 def test_article_set_rejects_missing_extra_and_blank_pages(tmp_path):
     from scripts.build_study_pack import read_articles
 
@@ -210,12 +232,19 @@ def test_source_listings_include_only_selected_documents(tmp_path):
         "docs/spec.md",
         "docs/plan.md",
         "docs/tasks.md",
+        "docs/plans/ux-performance.md",
+        "docs/history/desktop-polish.md",
         "docs/history/milestones.md",
         "docs/history/verification-records.md",
         "docs/history/market-workflows.md",
         "docs/history/review-remediation.md",
     }
-    excluded = {"docs/history/draft.md", "docs/validation/cases.md", "docs/study-pack/article.md"}
+    excluded = {
+        "docs/plans/draft.md",
+        "docs/history/draft.md",
+        "docs/validation/cases.md",
+        "docs/study-pack/article.md",
+    }
     for path in selected | excluded | {"AGENTS.md", "README.md", "pyproject.toml", "LICENSE"}:
         file = root / path
         file.parent.mkdir(parents=True, exist_ok=True)
