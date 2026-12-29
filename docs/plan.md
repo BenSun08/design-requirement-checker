@@ -163,6 +163,15 @@ and [work queue](tasks.md). F11 and F12 are implemented. The technical
 decisions below govern maintenance and compatibility. V0.2 candidates
 remain unscheduled and exploratory work remains uncommitted.
 
+### Desktop polish and performance
+
+Start with a repeatable synthetic benchmark on production paths. Prioritize
+result-list updates and review continuity, then checklist rendering, import,
+evidence selection and measured matching costs. The [implementation plan](plans/ux-performance.md)
+defines scenarios, independent parity checks and proposed budgets per ID.
+Use the [queue](tasks.md#active-work) for sequencing and authorization.
+Linux probes guide prioritization. Windows claims need matched Windows runs.
+
 ### F11 implementation plan
 
 **Goal.** An engineer can verify the same imported document against separately
