@@ -721,3 +721,33 @@ def test_grid_before_uses_only_an_agreed_current_grid_width(tmp_path, case, expe
     assert keep.evidence[0].location.cell == TableCellCoordinates(0, 1, expected_column)
     assert alarm.evidence[1].location.cell == TableCellCoordinates(0, 1, expected_column + 1)
     assert ("invalid-table-grid" in doc.warnings) is (expected_column == 0 or case == "duplicate")
+
+
+def test_inherited_revision_limits_both_matching_tables_including_nested_use(tmp_path):
+    from docx.enum.style import WD_STYLE_TYPE
+
+    doc = WordDocument()
+    parent = doc.styles.add_style("ChangedBase", WD_STYLE_TYPE.PARAGRAPH)
+    parent.element.get_or_add_rPr().append(
+        _node('<w:rPrChange w:id="1" w:author="A"><w:rPr><w:strike/></w:rPr></w:rPrChange>')
+    )
+    style = doc.styles.add_style("Shared", WD_STYLE_TYPE.PARAGRAPH)
+    style.base_style = parent
+    outer = doc.add_table(1, 1)
+    nested = outer.cell(0, 0).add_table(1, 1)
+    nested.cell(0, 0).add_paragraph("First", style)
+    doc.add_table(1, 1).cell(0, 0).text = "KEEP"
+    doc.add_paragraph("GN36：ALARM")
+    table = doc.add_table(2, 1)
+    table.cell(0, 0).text = "功能描述"
+    paragraph = table.cell(1, 0).paragraphs[0]
+    paragraph.style = style
+    paragraph.add_run("Delay2s")
+
+    document, (result, keep) = _check_document(tmp_path, doc, _GN, _KEEP)
+    assert document.limited_table_indices == {0, 2}
+    assert document.warnings == ("tracked-revisions-unsupported",)
+    assert document.coverage is Coverage.LIMITED and keep.status is CheckStatus.CONFIGURED
+    _assert_unlinked(result)
+    assert result.evidence[1].block_id == "t2r1c0:table-cell:p0"
+    assert document.blocks[-1].runs[0].effective_strike is False

@@ -87,3 +87,19 @@ the saved snapshot across restoration, failed saves and market transitions.
 kept the compact detail heights. No real-document or usability study was
 run. A synthetic capture before Qt deferred deletion showed overlapping
 old checklist actions after a toggle, to be checked in PERF-02.
+
+## PERF-02
+
+[PR #41](https://github.com/BenSun08/design-requirement-checker/pull/41) merged as [`a816400`](https://github.com/BenSun08/design-requirement-checker/commit/a81640071268395d2e0bd2884a87822433eac654).
+[Post-merge CI](https://github.com/BenSun08/design-requirement-checker/actions/runs/52601151359)
+passed on macOS and Windows with Python 3.13.
+
+A single toggle now updates one row. For 300 items the median fell from
+1049.45 to 10.58 ms on Linux and 460.17 to 2.30 ms on
+[hosted Windows](https://github.com/BenSun08/design-requirement-checker/actions/runs/52599640081).
+The overlapping controls disappeared. Windows CI exposed premature sizing
+of the first wrapped row. Both activation orders passed after the layout fix.
+Building the table on demand increased the first Linux checklist visit
+from 259 to 631 ms. Combined window construction and first visit fell
+from 1783 to 781 ms. These offscreen samples exclude display latency.
+The post-merge macOS check passed after a hosted capacity cancellation.

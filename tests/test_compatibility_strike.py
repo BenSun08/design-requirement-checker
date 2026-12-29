@@ -633,3 +633,30 @@ def test_xml_metadata_does_not_hide_real_alternate_content(tmp_path):
     assert document.coverage is Coverage.LIMITED
     assert result.status is CheckStatus.MISSING
     assert not result.evidence
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_style_warnings_follow_each_consulting_table_after_body_lookup(tmp_path, conflict):
+    doc = Docx()
+    style = doc.styles.add_style("Conditional", WD_STYLE_TYPE.CHARACTER)
+    style.element.get_or_add_rPr().append(parse_xml(_alternate(_ON, _OFF if conflict else _ON)))
+    doc.add_paragraph().add_run("ALARM", style=style)
+    for text in ("first", "direct", "last"):
+        run = doc.add_table(1, 1).cell(0, 0).paragraphs[0].add_run(text, style=style)
+        if text == "direct":
+            run.font.strike = False
+            run.font.double_strike = False
+    document, _ = _verify(doc, tmp_path / "shared-alternatives.docx")
+    assert document.coverage is Coverage.LIMITED
+    assert document.warnings == ("alternate-content-excluded",)
+    assert document.limited_table_indices == {0, 2}
+    assert [block.text for block in document.blocks] == ["ALARM", "first", "direct", "last"]
+    for index, block in enumerate(document.blocks):
+        (source,) = block.runs
+        if index == 2:
+            assert source.effective_strike is False and source.strike_origin == "direct"
+        elif conflict:
+            assert source.effective_strike is None
+            assert source.strike_reason == "ambiguous-strike-formatting"
+        else:
+            assert source.effective_strike is True and source.strike_origin == "character-style"
