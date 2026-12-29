@@ -1771,6 +1771,95 @@ class TestStatusSpecificPresentation:
         window.close()
 
 
+def _review_second_occurrence(qapp):
+    door = CheckItem("door", "DC-01", "开门", "开门延时", expected_description="开门延时2s")
+    items = (_item("brake", "制动"), _item("warning", "警报"), door)
+    document = _document(_block("body:p0", "开门延时2s"), _block("body:p1", "开门延时3s"))
+    results = verify_document(document, items).results
+    window = MainWindow(check_items=items)
+    window.resize(1024, 600)
+    window.set_document(document)
+    assert window.complete_verification(window.start_verification(), results)
+    window.show()
+    qapp.processEvents()
+    _select_row(window, 2)
+    index = next(
+        i
+        for i, hit in enumerate(results[2].evidence)
+        if hit.block_id == "body:p1" and hit.match_type is MatchType.EXACT
+    )
+    view = window._detail_view
+    view.anchorClicked.emit(QUrl(f"evidence-location:{index}"))
+    view.anchorClicked.emit(QUrl("evidence-details:toggle"))
+    qapp.processEvents()
+    assert "收起本处命中记录" in view.toPlainText()
+    assert "当前所选位置 · 描述有差异" in view.toPlainText()
+    scroll = view.verticalScrollBar()
+    scroll.setValue(scroll.maximum() // 2)
+    assert scroll.value() > 0
+    return window, results[2].evidence[index].evidence_id
+
+
+class TestReviewPosition:
+    def test_filters_retain_visible_occurrence_expansion_and_scroll(self, qapp):
+        window, selected_id = _review_second_occurrence(qapp)
+        result = window.results[2]
+        detail = window._detail_view
+        edits = QSignalSpy(detail.document().contentsChanged)
+        position = detail.verticalScrollBar().value()
+        window._search_input.setText("开门")
+        window._filter_buttons["仅异常"].click()
+        window._search_input.clear()
+        qapp.processEvents()
+        assert window._detail_result is result
+        assert result.evidence[window._evidence_index].evidence_id == selected_id
+        assert "收起本处命中记录" in detail.toPlainText()
+        assert "当前所选位置 · 描述有差异" in detail.toPlainText()
+        assert detail.verticalScrollBar().value() == position
+        assert edits.count() == 0
+        window.close()
+
+    def test_filtered_out_row_and_no_matches_discard_previous_position(self, qapp):
+        window, _ = _review_second_occurrence(qapp)
+        window._filter_buttons["未配置"].click()
+        assert _visible_codes(window) == ["BRAKE", "WARNING"]
+        assert window._detail_result is window.results[0]
+        assert window._result_list.currentIndex().row() == 0
+        assert not window._show_evidence_hits
+        assert "开门延时" not in window._detail_view.toPlainText()
+        window._search_input.setText("开门")
+        assert window._detail_result is None
+        assert "没有符合条件" in window._detail_view.toPlainText()
+        window._filter_buttons["全部"].click()
+        self._assert_fresh_position(window)
+        window.close()
+
+    @pytest.mark.parametrize("replace_document", [False, True])
+    def test_fresh_run_restarts_at_primary_even_with_identical_results(
+        self, qapp, replace_document
+    ):
+        window, _ = _review_second_occurrence(qapp)
+        results = window.results
+        window._search_input.setText("开门")
+        if replace_document:
+            window.set_document(
+                _document(_block("body:p0", "开门延时2s"), _block("body:p1", "开门延时3s"))
+            )
+            assert window._detail_result is None
+        assert window.complete_verification(window.start_verification(), results)
+        self._assert_fresh_position(window)
+        window.close()
+
+    @staticmethod
+    def _assert_fresh_position(window):
+        current = window._detail_result
+        assert current is window.results[2]
+        assert current.evidence[window._evidence_index].evidence_id == current.primary_evidence_id
+        assert "当前所选位置 · 完整匹配" in window._detail_view.toPlainText()
+        assert not window._show_evidence_hits
+        assert window._detail_view.verticalScrollBar().value() == 0
+
+
 class TestMultiEvidence:
     def test_occurrence_list_shows_individual_comparisons_and_conflicting_values(
         self, qapp, tmp_path

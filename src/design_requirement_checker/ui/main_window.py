@@ -1572,8 +1572,12 @@ class MainWindow(QMainWindow):
     # --- result detail ------------------------------------------------------
 
     def _on_result_selected(self, result: CheckResult) -> None:
-        if not self._close_requested:
-            self._show_detail(result)
+        # Filtering can move the same immutable result to a different row.
+        # Keep its document, hit selection and scroll intact. Starting a run
+        # or replacing the input clears _detail_result before publication.
+        if self._close_requested or result is self._detail_result:
+            return
+        self._show_detail(result)
 
     def _show_detail(self, result: CheckResult) -> None:
         self._detail_result = result

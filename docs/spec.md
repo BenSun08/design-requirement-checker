@@ -391,8 +391,10 @@ default window is 1440 × 900 with a 1024 × 600 minimum.
 - Results are grouped by review priority, preserving checklist order within
   each group. Search covers code, name, category and expected description.
   Filtering updates the visible count while summary totals describe the run.
-  A surviving selection stays current. Otherwise select the first visible
-  item. With no matches, clear selection and show how to restore results.
+  If the selected result stays visible in this run, keep its exact evidence
+  hit, expansion and detail scroll position. Otherwise select the first
+  visible item. With no matches, clear selection and show how to restore
+  results. A new run or document starts with the primary evidence again.
   A row wraps long names and exposes code, name, status and any difference
   hint to accessibility tools, with category and reminders in its description.
 - Detail shows canonical name/category/code, status, match method, expected
