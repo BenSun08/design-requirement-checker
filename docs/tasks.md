@@ -22,8 +22,8 @@ the next slice. Task 6, Task 7 and the V0.2 backlog remain separate.
 | P1 | [UX-03](plans/ux-performance.md#ux-03) Compact warnings and align the market header | — | [Merged](history/desktop-polish.md#ux-03) |
 | P1 | [UX-04](plans/ux-performance.md#ux-04) Explain recovery and unsaved changes | UX-03 | [Merged](history/desktop-polish.md#ux-04) |
 | P2 | [PERF-02](plans/ux-performance.md#perf-02) Refresh only changed checklist rows | PERF-00 | [Merged](history/desktop-polish.md#perf-02) |
-| P2 | [PERF-03](plans/ux-performance.md#perf-03) Reuse style resolution within one DOCX | PERF-00 | Candidate on `perf/docx-style-resolution`. Compare full import results, timings and memory, then confirm both platforms. |
-| P2 | [PERF-04](plans/ux-performance.md#perf-04) Bound rendering for many occurrences | PERF-00, UX-01 | Queued |
+| P2 | [PERF-03](plans/ux-performance.md#perf-03) Reuse style resolution within one DOCX | PERF-00 | [Merged](history/desktop-polish.md#perf-03) |
+| P2 | [PERF-04](plans/ux-performance.md#perf-04) Bound rendering for many occurrences | PERF-00, UX-01 | Candidate on `perf/bounded-evidence-detail`. Check occurrence timing, evidence reachability, PR review and both CI platforms through merge. |
 | P3 | [PERF-05](plans/ux-performance.md#perf-05) Profile matching and optimize only confirmed costs | PERF-00 | Queued |
 
 When starting a slice record its branch or PR, active status and next

@@ -188,6 +188,14 @@ Replay the warnings from a lookup wherever that layer is consulted so
 that every affected table stays limited. An ambiguous declaration remains
 distinct from an absent property that permits further inheritance.
 
+The review window indexes block IDs per document and checks source
+coordinates before showing context. Group locations on first visit to an
+immutable result, with absolute indices back into its original evidence.
+Keep those groups for the run. Each visit starts at the primary hit.
+The read-only detail browser uses Qt text frames so browsing updates only
+the location table. Selecting a hit can also replace its comparison and
+context. The title, review reasons and totals stay in place.
+
 ### F11 implementation plan
 
 **Goal.** An engineer can verify the same imported document against separately
