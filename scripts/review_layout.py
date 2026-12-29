@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialog, QWidget
 
 from design_requirement_checker import application, baseline_store
@@ -67,6 +68,13 @@ def main() -> None:
         catalog=catalog,
         market_baseline=application.BaselineLoadResult(items, "demo", "primary", None),
     )
+    # A top-level HWND is capped by the runner's small virtual desktop.
+    # Render the same client area as a child with its own normal size limits.
+    host = QWidget()
+    host.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    host.resize(1440, 900)
+    window.setParent(host, Qt.WindowType.Widget)
+    host.show()
     window.show()
     print(f"Qt {app.platformName()} DPR={window.devicePixelRatioF()} DPI={window.logicalDpiY()}")
     for count in (0, 2, 6):
@@ -101,7 +109,7 @@ def main() -> None:
                 raise RuntimeError("Insufficient space for review")
     window._coverage_notice.details_button.click()
     _capture(window.findChild(QDialog, "coverageDetails"), output / "warnings.png")
-    window.close()
+    host.close()
 
 
 if __name__ == "__main__":

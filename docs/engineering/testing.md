@@ -115,6 +115,9 @@ For a visual check of the current revision, choose the same manual Windows
 workflow with group `layout` and a trusted ancestor SHA. This runs
 [review_layout.py](../../scripts/review_layout.py) with the Windows Qt
 platform plugin at scale factors 1 and 1.25, without running timings.
+The review window renders as a child of a hidden host so Windows does not
+constrain its client area to the size of the virtual desktop. This checks
+the Qt layout and excludes the operating system window frame.
 Inspect the logged device pixel ratio and logical dimensions and the PNG
 artifact for each scale. Check market alignment, readable detail, visible
 actions and warning access at 1024 × 600 and 1440 × 900 for zero, two and
