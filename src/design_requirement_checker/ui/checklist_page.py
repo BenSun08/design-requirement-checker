@@ -170,11 +170,19 @@ class ChecklistPage(QWidget):
         if self._table is None:
             self._table = self._build_table()
             self._table_slot.addWidget(self._table)
+            # A child added during showEvent otherwise starts at Qt's default
+            # size. Lay it out before calculating the first wrapped row heights.
+            self._table.show()
+            self._table_slot.activate()
         table = self._table
         if not table.rowCount() and self._items:
             table.setRowCount(len(self._items))
             for row, item in enumerate(self._items):
                 self._insert_cells(table, row, item)
+            self._row_height_timer.start(0)
+        # An activated tab may already have rows when its header first stretches.
+        if self.isVisible() and self._row_height_timer.isActive():
+            self._row_height_timer.stop()
             table.resizeRowsToContents()
         return table
 

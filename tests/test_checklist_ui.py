@@ -1243,7 +1243,10 @@ class TestPrototypeManagementLayout:
         )
         dlg.close()
 
-    def test_management_reflows_requirements_after_column_resize(self, qapp) -> None:
+    @pytest.mark.parametrize("activate_before_show", [False, True])
+    def test_management_reflows_requirements_after_column_resize(
+        self, qapp, activate_before_show
+    ) -> None:
         from PySide6.QtCore import QDeadlineTimer, QEventLoop
 
         from design_requirement_checker.ui.checklist_page import ChecklistPage
@@ -1257,7 +1260,11 @@ class TestPrototypeManagementLayout:
         )
         page = ChecklistPage((item,))
         page.resize(1392, 700)
+        if activate_before_show:
+            page.ensure_table()
         page.show()
+        # A lazy table must use the available width before measuring wrapped rows.
+        assert page._table.isVisible() and page._table.width() > page.width() // 2
         qapp.processEvents()
         before = page._table.rowHeight(0)
         page._table.setColumnWidth(1, 550)
