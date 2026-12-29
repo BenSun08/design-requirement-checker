@@ -2,7 +2,7 @@
 
 The corpus here is SYNTHETIC and exists only to prove the harness behaves
 correctly. Synthetic fixtures are NOT historical validation evidence and must
-never be presented as measured Task 6 results (see validation/README.md,
+never be presented as measured Task 6 results (see docs/validation/historical-validation.md,
 ground-truth separation rule).
 """
 

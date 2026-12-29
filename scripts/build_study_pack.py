@@ -39,6 +39,25 @@ from scripts.study_pack.validate import REQUIRED, SECTIONS, validate_pack  # noq
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLING = ROOT / "scripts/study_pack"
+ARTICLES = ROOT / "docs/study-pack"
+
+
+def read_articles(directory: Path) -> dict[str, str]:
+    """Check the reviewed article set before starting any graph or archive work."""
+    expected = {f"{section}/{name}.md" for section, pages in SECTIONS.items() for name in pages}
+    actual = {p.relative_to(directory).as_posix() for p in directory.rglob("*.md")}
+    if not expected or actual != expected:
+        raise ValueError(
+            f"Study articles differ from SECTIONS: missing={sorted(expected - actual)}, "
+            f"unexpected={sorted(actual - expected)}"
+        )
+    articles = {}
+    for name in sorted(expected):
+        content = (directory / name).read_text(encoding="utf-8")
+        if not content.strip():
+            raise ValueError(f"Empty study article: {name}")
+        articles[name] = content
+    return articles
 
 
 def build(destination: Path, node_tools: Path) -> dict:
@@ -54,6 +73,7 @@ def build(destination: Path, node_tools: Path) -> dict:
     archive = destination.parent / archive_name
     if archive.exists() or archive.is_symlink():
         raise FileExistsError(f"Study-pack archive already exists: {archive}")
+    articles = read_articles(ARTICLES)
     destination.mkdir(parents=True, exist_ok=True)
     sha = run(["git", "rev-parse", "HEAD"], ROOT).strip()
     dirty = bool(run(["git", "status", "--porcelain", "--untracked-files=normal"], ROOT).strip())
@@ -93,8 +113,7 @@ def build(destination: Path, node_tools: Path) -> dict:
     for section, pages in SECTIONS.items():
         for name in pages:
             path = f"{section}/{name}"
-            content = (TOOLING / "content" / (path + ".md")).read_text(encoding="utf-8")
-            body = render_content(content, inventory, ROOT)
+            body = render_content(articles[path + ".md"], inventory, ROOT)
             if name == "class-map":
                 body += class_map(inventory, ROOT)
             if section == "04-module-guides":

@@ -1,18 +1,23 @@
 # Task 6 — Historical Validation
 
-Tooling that measures how the current deterministic checker performs against
-**independently labelled historical engineering documents**. This directory is
-evaluation tooling, not product runtime code; nothing under `src/` may import
-from here.
+**Deferred by the owner.** Historical accuracy remains unmeasured. Begin
+only with explicit owner authorization and an independently labelled
+historical corpus. See [deferred work](../tasks.md) and the
+[release-readiness proposal](release-readiness-proposal.md).
 
-## The ground-truth separation rule (prominent, non-negotiable)
+The [evaluation tooling](../../validation/) compares deterministic checker
+predictions with independent labels. The product under `src/` must never
+import the evaluator. For routine development, use
+[synthetic fixtures](fixtures.md) and the harness tests.
+
+## Independent ground truth
 
 Required workflow:
 
 ```text
 historical/sanitized DOCX
     ↓  human reads the document, decides the truth WITHOUT running the checker
-independent ground-truth label (validation/labels/<doc-id>.json)
+independent ground-truth label (validation/corpus-local/labels/<doc-id>.json)
     ↓
 run current checker (production application path)
     ↓
@@ -32,42 +37,52 @@ would be graded against itself and the measurement would be meaningless.
 Every label must be established by a human (or an approved independent
 process) reading the source document.
 
-**Synthetic unit-test fixtures are NOT historical validation evidence.** They
-prove implementation consistency only. A label file whose document is
-synthetic must carry `"sanitizationState": "synthetic"` and
-`"includeInMetrics": false` with an exclusion reason, and must never be
-presented as a historical measurement.
+Synthetic cases exercise implementation behavior only. Mark synthetic
+documents with `"sanitizationState": "synthetic"`. Synthetic cases stay
+outside the historical cohort even when included in fixture diagnostics.
+Record `exclusionReason` on any item with `"includeInMetrics": false`.
 
 ## Layout
 
+All paths below start at the repository root. Inside the manifest, file
+paths are relative to the manifest directory. The
+[manifest example](../../validation/manifest.example.json) and
+[label example](../../validation/labels/example.json) illustrate the schema.
+They have no source document or independent measurements.
+
 ```text
+docs/validation/
+  historical-validation.md        this guide
+  fixtures.md                     synthetic test cases
+  release-readiness-proposal.md   proposed thresholds awaiting owner review
 validation/
-  README.md                  this file
-  schema.py                  versioned ground-truth contract + strict parser
-  manifest.example.json      template manifest (safe to commit)
-  manifest.json              real manifest — created locally when a corpus exists
-  labels/
-    <document-id>.json       one independent label file per document
-  reports/
-    latest-results.json      machine-readable evaluator output (gitignored)
-    task6-validation-report.md
-  corpus-local/              sanitized DOCX kept outside Git (gitignored)
+  schema.py                       versioned ground-truth contract and parser
+  harness.py                      production checker invocation and comparison
+  metrics.py                      cohort selection and scoring
+  report.py                       Markdown rendering
+  manifest.example.json           template only
+  labels/example.json             template only
+  manifest.json                   local working manifest
+  corpus-local/                   local DOCX, baseline and working labels
+  reports/latest-results.json     local CLI output
 scripts/
   run_historical_validation.py
 tests/
   test_validation_manifest.py
+  test_validation_harness.py
   test_validation_metrics.py
 ```
 
-## Anonymization / sanitization
+## Anonymization and storage
 
-- Never commit raw confidential customer/company documents. Only sanitized
-  copies explicitly approved for the repository, or documents referenced by
-  local paths that stay gitignored (`validation/corpus-local/`).
+- Keep all source documents, frozen baselines, working manifests, labels,
+  timing records and reports private and outside version control. Use the
+  ignored local paths above or an approved private directory. Only synthetic
+  examples may enter public tests or documentation.
 - Use stable anonymous IDs (`hist-001`, `hist-002`) in manifests and labels.
   Never record customer names, order numbers, VINs or personal information.
-- Reports reference cases only by `documentId / itemId`; they must not embed
-  confidential source text.
+- Refer to cases by `documentId / itemId` in reports. Omit confidential
+  source text.
 
 The CLI protects the manifest, labels, DOCX and both baseline paths from
 report output collisions, including an unused backup. Missing baseline
@@ -81,8 +96,7 @@ manifest directory and uses forward slashes on every platform.
 
 ## Schema (schemaVersion 1)
 
-Machine tokens are uppercase and stable; presentation-only Chinese labels
-never enter metric logic.
+Result tokens are uppercase and stable. Presentation labels never enter metric logic.
 
 Manifest (`manifest.json` / `manifest.example.json`):
 
@@ -92,7 +106,7 @@ Manifest (`manifest.json` / `manifest.example.json`):
 | `baselineFile` | production baseline JSON (same format as `baseline_store.py`), path relative to the manifest |
 | `documents[]` | `documentId`, `documentFile`, `labelsFile`, optional `notes` |
 
-Per-document labels (`labels/<document-id>.json`):
+Per-document labels (`corpus-local/labels/<document-id>.json`):
 
 | Field | Meaning |
 |---|---|
@@ -125,17 +139,9 @@ manifest/labels `documentId` disagreement, and unsupported schema versions.
 It validates ground truth independently — production `CheckResult`
 constructors are not used as the label validator.
 
-## Preparing a corpus (workflow when real documents become available)
+## Preparing an authorized corpus
 
-**Current status: BLOCKED — no real/sanitized historical corpus has been
-supplied to this repository.** All evidence in `tests/` is synthetic and
-proves implementation consistency only; none of it counts as historical
-validation. Until sanitized documents and independent labels are supplied,
-Task 6 metrics remain NOT MEASURED.
-
-To unblock, follow this workflow:
-
-1. Obtain historical `设计开发要求` DOCX files.
+1. Obtain approved historical `设计开发要求` DOCX files.
 2. **Sanitize** each document (or keep it local-only):
    - remove/replace customer names, order numbers, vehicle VINs, project
      codes and personal information;
@@ -158,7 +164,7 @@ To unblock, follow this workflow:
    supplied the data. Keep the source and frozen copies intact while
    labelling. The root `baseline.json` is the legacy single-baseline file.
 5. A human reviewer — who has not looked at checker output — fills
-   `labels/<id>.json` per the schema above:
+   `validation/corpus-local/labels/<id>.json` per the schema above:
    - hash the final DOCX bytes and record the digest in `documentSha256`;
    - label every (document, item) pair that can be judged from the document;
    - include ambiguous and unsupported cases; anything not safely labelable
@@ -169,26 +175,26 @@ To unblock, follow this workflow:
      parameters, alias and NORMALIZED matches, and LIMITED coverage with
      unsupported OOXML structures — but only as actually present in the
      historical documents; never force categories.
-6. Create `validation/manifest.json` from `manifest.example.json` listing
-   every document and its labels file.
-7. Run `python scripts/run_historical_validation.py validation/manifest.json`.
-8. Review `validation/reports/` and classify every discrepancy
-   (EXTRACTION / MATCHING / NORMALIZATION / CONFIGURATION / POLICY /
-   UNSUPPORTED_SCOPE / LABEL_ERROR).
-9. Commit only approved, sanitized label JSON (never raw documents) with a
-   `data(task6):` commit; report actual achieved coverage.
+6. Create `validation/manifest.json` from the manifest template. Replace
+   example paths with the actual relative paths, including
+   `corpus-local/labels/<id>.json` for each document's `labelsFile`.
+7. Run the evaluator from the repository root. Review the local JSON and
+   classify each discrepancy as EXTRACTION, MATCHING, NORMALIZATION,
+   CONFIGURATION, POLICY, UNSUPPORTED_SCOPE or LABEL_ERROR. Record counts,
+   denominators, exclusions and failures privately.
 
 ## Running the evaluator
 
+Use the project Python environment after the corpus and authorization are
+available. The command writes the local machine-readable result.
+
 ```sh
-.venv/bin/python scripts/run_historical_validation.py validation/manifest.json \
-    --out validation/reports/latest-results.json
+python scripts/run_historical_validation.py validation/manifest.json --out validation/reports/latest-results.json
 ```
 
-The harness uses only the production path (`import_document` →
-`verify_document`); it never re-implements matching. Without a real corpus it
-has nothing to measure — see `reports/` for measured results once available.
-
+The harness calls the production `import_document` and `verify_document`
+functions. A successful exit indicates a completed run. The CLI does not
+apply release thresholds or generate a Markdown report.
 
 ### Metric scopes
 

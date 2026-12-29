@@ -519,7 +519,7 @@ v2 market changes are never copied back automatically.
 - LIMITED coverage still allows results from the checked scope. Review
   omitted material in the source document. Text on opposite sides of a
   recorded inline omission cannot establish a single match.
-- Check [excluded symbols, fields and wrappers](tasks.md#docx-candidate-findings)
+- Check [excluded symbols, fields and wrappers](history/verification-records.md#docx-candidate-findings)
   in Word. LIMITED identifies skipped material without interpreting its
   contents or determining which compatibility branch Word displayed.
 - No automatic engineering approval — the tool surfaces evidence and

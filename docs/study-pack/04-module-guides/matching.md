@@ -21,11 +21,12 @@ Output: a tuple of `CheckResult` in input-item order, or
 `VerificationCancelled`. The application excludes disabled items before this
 call; the engine itself iterates the supplied sequence.
 
-Each block is normalized once. Each item searches its detection phrase and
-aliases. Duplicate detection methods at the same item/span retain the best
-method (exact → normalized → alias), while separate occurrences remain.
-After collection, cross-item overlap and forward requirement spans are assessed.
-Classification then retains every occurrence as evidence.
+Each block is normalized once. Identity searches use the detection phrase,
+aliases and function name. A nonblank expected description also produces its
+own hits. A phrase and alias at the same span share one field, which keeps
+the best method (exact → normalized → alias). Other fields retain their hits.
+The matcher checks cross-item overlap, forward requirement spans and eligible
+GN function tables before classifying the retained evidence.
 
 ## Important invariants and design reasons
 
@@ -38,9 +39,11 @@ expected description is independent of presence status.
 ## Failure modes and limits
 
 A value after a comma may fall outside the span and make comparison unsafe.
-Partial/unknown strike, active-plus-struck evidence and conflicting active
-parameter sets require review. Ambiguous evidence is retained; clean evidence
-elsewhere can still resolve an item, as `_classify` and its tests demonstrate.
+An unknown strike or an unexplained partial or mixed strike requires review.
+A complete active description can resolve certain edits under the rules in
+[[docs/spec.md]]. Conflicting aligned parameters add a review reminder and
+can coexist with CONFIGURED. Clean identity evidence can resolve an item
+even when another occurrence is ambiguous.
 Cancellation is checked immediately before each item/block search, and never
 returns a partial completed result set. There is no fuzzy or semantic fallback.
 

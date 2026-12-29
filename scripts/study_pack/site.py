@@ -79,6 +79,14 @@ def source_listings(root: Path, pack: Path, inventory: dict, sha: str) -> list[s
     paths = {v["path"] for v in inventory.values()}
     paths.update(p.relative_to(root).as_posix() for p in (root / "tests").glob("*.py"))
     paths.update(f"docs/{name}.md" for name in ("constitution", "spec", "plan", "tasks"))
+    paths.update(
+        {
+            "docs/history/milestones.md",
+            "docs/history/verification-records.md",
+            "docs/history/market-workflows.md",
+            "docs/history/review-remediation.md",
+        }
+    )
     paths.update({"AGENTS.md", "README.md", "pyproject.toml", "LICENSE"})
     paths.update(p.relative_to(root).as_posix() for p in (root / ".github/workflows").glob("*.yml"))
     for path in sorted(paths):

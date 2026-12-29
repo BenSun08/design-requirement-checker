@@ -7,8 +7,8 @@ from zipfile import ZipFile
 import pytest
 
 from scripts.study_pack.analysis import inspect_sources
-from scripts.study_pack.site import source_link, write_archive
-from scripts.study_pack.validate import validate_pack
+from scripts.study_pack.site import source_link, source_listings, write_archive
+from scripts.study_pack.validate import SECTIONS, validate_pack
 
 
 def mini_pack(tmp_path: Path) -> Path:
@@ -169,8 +169,54 @@ def test_custom_pack_archive_name_does_not_collide_with_other_output(tmp_path, m
 
 
 def test_review_authored_study_pack_source_links_resolve():
+    from scripts.build_study_pack import ARTICLES, read_articles
+
     root = Path(__file__).resolve().parents[1]
+    assert ARTICLES == root / "docs/study-pack"
+    articles = read_articles(ARTICLES)
+    assert articles
+    assert set(articles) == {f"{s}/{p}.md" for s, pages in SECTIONS.items() for p in pages}
     inventory = inspect_sources(root)
-    for page in (root / "scripts/study_pack/content").rglob("*.md"):
-        for reference in re.findall(r"\[\[([^\]]+)\]\]", page.read_text(encoding="utf-8")):
+    for page, content in articles.items():
+        references = re.findall(r"\[\[([^\]]+)\]\]", content)
+        assert references, page
+        for reference in references:
             source_link(reference, inventory, root)
+
+
+def test_article_set_rejects_missing_extra_and_blank_pages(tmp_path):
+    from scripts.build_study_pack import read_articles
+
+    with pytest.raises(ValueError, match="missing="):
+        read_articles(tmp_path)
+    for section, pages in SECTIONS.items():
+        (tmp_path / section).mkdir()
+        for name in pages:
+            (tmp_path / section / f"{name}.md").write_text("Article", encoding="utf-8")
+    (tmp_path / "01-overview/architecture.md").write_text("  \n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Empty study article: 01-overview/architecture.md"):
+        read_articles(tmp_path)
+    (tmp_path / "draft.md").write_text("Draft", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"unexpected=.*draft.md"):
+        read_articles(tmp_path)
+
+
+def test_source_listings_include_only_selected_documents(tmp_path):
+    root = tmp_path / "repo"
+    selected = {
+        "docs/constitution.md",
+        "docs/spec.md",
+        "docs/plan.md",
+        "docs/tasks.md",
+        "docs/history/milestones.md",
+        "docs/history/verification-records.md",
+        "docs/history/market-workflows.md",
+        "docs/history/review-remediation.md",
+    }
+    excluded = {"docs/history/draft.md", "docs/validation/cases.md", "docs/study-pack/article.md"}
+    for path in selected | excluded | {"AGENTS.md", "README.md", "pyproject.toml", "LICENSE"}:
+        file = root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("Source", encoding="utf-8")
+    listings = source_listings(root, tmp_path / "pack", {}, "test")
+    assert {path for path in listings if path.startswith("docs/")} == selected

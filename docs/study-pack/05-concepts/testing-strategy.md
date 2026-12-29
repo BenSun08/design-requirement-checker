@@ -25,10 +25,10 @@ signal and cleanup before asserting the visible document remains B. Merely
 waiting until B appears would miss a later stale overwrite. Retirement tests
 assert strong ownership, not just the absence of warnings.
 
-The current dependency list uses pytest and direct Qt testing primitives;
-`docs/plan.md` retains a historical pytest-qt mention. Consult `pyproject.toml`
-and actual tests for the installed setup. This pack does not run historical
-Task 6 measurements or formal Task 7 deployment validation.
+The Qt tests use pytest and Qt testing primitives. The `qapp` fixture in
+[[tests/conftest.py]] configures an offscreen Qt platform. Historical Task 6
+measurements and formal Task 7 deployment validation remain separate and
+deferred.
 
 References: [[tests/test_ui.py]], [[tests/test_startup.py]],
 [[tests/fixture_factory.py]], [[pyproject.toml]], [[docs/tasks.md]].
