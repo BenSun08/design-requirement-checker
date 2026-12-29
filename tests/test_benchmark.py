@@ -135,5 +135,15 @@ def test_windows_comparison_is_manual_read_only_and_uses_same_runner():
     assert "persist-credentials: false" in text
     assert 'git merge-base --is-ancestor "$BASE_SHA" HEAD' in text
     assert 'python scripts/benchmark.py --base "$env:BASE_SHA"' in text
+    assert "- layout\n" in text
+    assert text.count("if: inputs.group != 'layout'") == 2
+    assert text.count("if: inputs.group == 'layout'") == 3
+    assert text.count("QT_QPA_PLATFORM: windows") == 2
+    for scale, folder in (("1", "100"), ("1.25", "125")):
+        assert (
+            f'QT_SCALE_FACTOR: "{scale}"\n'
+            f"        run: python scripts/review_layout.py --output screenshots/{folder}"
+        ) in text
+    assert "path: screenshots/*/*.png" in text
     for name in benchmark.GROUPS:
         assert f"- {name}\n" in text

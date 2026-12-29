@@ -208,6 +208,7 @@ class TestEnabledActions:
         assert sorted(enabled) == ["选择 DOCX", "选择 DOCX 文件"]
         assert "开始核查" in disabled
         assert "取消核查" in disabled
+        assert "查看详情" in disabled
 
 
 class TestUiLifecycle:
@@ -2362,8 +2363,8 @@ class TestLimitedCoverage:
             _result_with_evidence("a", status=CheckStatus.CONFIGURED, evidence=(_evidence(),)),
         )
         window.complete_verification(window._op_generation, results)
-        assert window._warnings_label.isHidden() is False
-        assert "检查范围受限" in window._warnings_label.text()
+        assert window._coverage_notice.isHidden() is False
+        assert "检查范围受限" in window._coverage_notice.summary.text()
         window.close()
 
     def test_limited_notice_visible_with_missing(self, qapp) -> None:
@@ -2373,7 +2374,7 @@ class TestLimitedCoverage:
         missing = _result("m", status=CheckStatus.MISSING)
         window.complete_verification(window._op_generation, (missing,))
         window._show_detail(missing)
-        assert window._warnings_label.isHidden() is False
+        assert window._coverage_notice.isHidden() is False
         assert "在已检查范围内" in window._detail_view.toPlainText()
         window.close()
 
@@ -2386,7 +2387,7 @@ class TestLimitedCoverage:
         )
         window.complete_verification(window._op_generation, results)
         window._set_filter("仅异常")
-        assert window._warnings_label.isHidden() is False
+        assert window._coverage_notice.isHidden() is False
         window.close()
 
     def test_detail_navigation_does_not_hide_coverage_notice(self, qapp) -> None:
@@ -2399,7 +2400,7 @@ class TestLimitedCoverage:
         window.complete_verification(window._op_generation, results)
         window._show_detail(results[0])
         window._select_evidence(1)
-        assert window._warnings_label.isHidden() is False
+        assert window._coverage_notice.isHidden() is False
         window.close()
 
 
@@ -2664,7 +2665,7 @@ class TestWindowDisplay:
         assert "完全" in window._summary_label.text()
         assert "文本块：5" in window._summary_label.text()
         assert "plain body paragraph one" in window._detail_view.toPlainText()
-        assert window._warnings_label.isHidden() is True
+        assert window._coverage_notice.isHidden() is True
         window.close()
 
     def test_limited_outcome_shows_warnings(self, qapp, tmp_path) -> None:
@@ -2672,8 +2673,8 @@ class TestWindowDisplay:
         document = import_document(fixtures.build_excluded_parts(tmp_path / "excluded.docx"))
         window.show_import_outcome(document)
         assert "受限" in window._summary_label.text()
-        assert window._warnings_label.isHidden() is False
-        assert "header-content-not-checked" in window._warnings_label.text()
+        assert window._coverage_notice.isHidden() is False
+        assert "header-content-not-checked" in _open_coverage_details(window, qapp)
         window.close()
 
     @pytest.mark.parametrize("revision", ["rPrChange", "pPrChange", "tblPrChange"])
@@ -2692,8 +2693,8 @@ class TestWindowDisplay:
         assert all(run.effective_strike is False for block in document.blocks for run in block.runs)
         window = MainWindow()
         window.show_import_outcome(document)
-        assert not window._warnings_label.isHidden()
-        assert "tracked-revisions-unsupported" in window._warnings_label.text()
+        assert not window._coverage_notice.isHidden()
+        assert "tracked-revisions-unsupported" in _open_coverage_details(window, qapp)
         window.close()
         assert path.read_bytes() == original
 
@@ -2708,7 +2709,7 @@ class TestWindowDisplay:
         assert "导入失败" in window._summary_label.text()
         assert "broken.docx" in window._summary_label.text()
         assert "BadZipFile" in window._detail_view.toPlainText()
-        assert window._warnings_label.isHidden() is True
+        assert window._coverage_notice.isHidden() is True
         window.close()
 
     def test_empty_document_is_distinct_from_failure(self, qapp, tmp_path) -> None:
@@ -3719,6 +3720,124 @@ def f12_window(f11_window):
     window, _ = f11_window
     window.show()
     return window, application.initialize_market_catalog()
+
+
+def _open_coverage_details(window, qapp):
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialog, QPlainTextEdit
+
+    notice = window._coverage_notice
+    notice.details_button.click()
+    qapp.processEvents()
+    (dialog,) = (d for d in notice.findChildren(QDialog, "coverageDetails") if d.isVisible())
+    body = dialog.findChild(QPlainTextEdit)
+    assert body.isReadOnly()
+    text = body.toPlainText()
+    scroll = body.verticalScrollBar()
+    scroll.setValue(scroll.maximum())
+    assert scroll.value() == scroll.maximum()
+    QTest.keyClick(dialog, Qt.Key.Key_Escape)
+    assert not dialog.isVisible()
+    return text
+
+
+def test_review_warning_layout_long_list_keyboard_and_replacement(qapp, f12_window):
+    from dataclasses import replace
+
+    from PySide6.QtGui import QKeySequence
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialog, QPlainTextEdit
+
+    window, _ = f12_window
+    window.resize(1024, 600)
+    complete = _document(_block("body:p0", "功能"))
+    warnings = tuple(f"warning-{i}" for i in range(60)) + ("z-<b>last warning</b>",)
+    window.set_document(replace(complete, coverage=Coverage.LIMITED, warnings=warnings))
+    notice = window._coverage_notice
+    notice.details_button.setFocus()
+    QTest.keyClick(notice.details_button, Qt.Key.Key_Space)
+    qapp.processEvents()
+    dialog = notice.findChild(QDialog, "coverageDetails")
+    assert dialog.isVisible()
+    body = dialog.findChild(QPlainTextEdit)
+    assert body.isReadOnly() and warnings[-1] in body.toPlainText()
+    assert body.verticalScrollBar().maximum() > 0
+    QTest.keySequence(body, QKeySequence(QKeySequence.StandardKey.MoveToEndOfDocument))
+    assert body.textCursor().atEnd()
+    assert warnings[-1] in body.textCursor().block().text()
+    assert body.viewport().rect().contains(body.cursorRect().center())
+    window.set_document(complete)
+    assert not dialog.isVisible()
+    assert notice.isHidden() and not notice.preview.text()
+
+
+def test_review_warning_layout_preserves_detail_and_access(f12_window, tmp_path, qapp):
+    from dataclasses import replace
+
+    from PySide6.QtCore import QRect
+
+    from design_requirement_checker.ui import style
+
+    style.apply_app_style(qapp)
+    window, catalog = f12_window
+    window.apply_market_catalog(catalog)
+    source = import_document(fixtures.build_excluded_parts(tmp_path / "sample.docx"))
+    assert len(source.warnings) == 6
+    for count in (6, 2, 0):
+        document = replace(
+            source,
+            coverage=Coverage.LIMITED if count else Coverage.COMPLETE,
+            warnings=source.warnings[:count],
+        )
+        window.set_document(document)
+        results = verify_document(document, window._check_items).results
+        assert window.complete_verification(window.start_verification(), results)
+        for width, height in ((1440, 900), (1024, 600)):
+            window.resize(width, height)
+            qapp.processEvents()
+            assert (window.width(), window.height()) == (width, height)
+            detail = window._detail_view
+            assert detail.viewport().height() >= 5 * detail.fontMetrics().lineSpacing()
+            header = (window._market_selector, window._market_reload, window._manage_markets_button)
+            assert len({control.height() for control in header}) == 1
+            assert (
+                len({control.mapTo(window, control.rect().topLeft()).y() for control in header})
+                == 1
+            )
+            actions = [
+                *header,
+                window._import_button,
+                window._run_button,
+                window._cancel_button,
+                window._search_input,
+                *window._filter_buttons.values(),
+            ]
+            notice = window._coverage_notice
+            assert notice.isVisible() is bool(count)
+            assert notice.details_button.isEnabled() is bool(count)
+            if count:
+                actions.append(notice.details_button)
+                assert "检查范围受限" in notice.summary.text()
+                assert f"{count} 项警告" in notice.summary.text()
+                assert notice.preview.isVisible() is (width == 1440)
+                assert notice.summary.width() >= notice.summary.sizeHint().width()
+                if notice.preview.isVisible():
+                    assert notice.preview.text()
+                    assert notice.preview.sizeHint().width() <= notice.preview.width() + 1
+                text = _open_coverage_details(window, qapp)
+                assert all(code in text for code in document.warnings)
+                assert all(code not in text for code in source.warnings[count:])
+                assert window._detail_result is results[0]
+            occupied = []
+            for control in actions:
+                assert control.isVisible()
+                assert control.height() >= control.minimumSizeHint().height()
+                if isinstance(control, QPushButton):
+                    assert control.width() >= control.minimumSizeHint().width()
+                rect = QRect(control.mapTo(window, control.rect().topLeft()), control.size())
+                assert window.rect().contains(rect)
+                assert not any(rect.intersects(other) for other in occupied)
+                occupied.append(rect)
 
 
 def test_market_header_keeps_privacy_note_without_duplicate_badges(f12_window, qapp):
