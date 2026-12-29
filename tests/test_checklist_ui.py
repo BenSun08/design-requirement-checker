@@ -293,16 +293,18 @@ def test_unsaved_marker_tracks_snapshot_across_feedback_failure_and_save(
     page = window._management_page
     assert page._table.item(0, 4).text() == "未设置 · 仅核查功能是否出现"
     assert not page._unsaved_label.isVisible() and "未保存" not in window._nav_tabs.tabText(1)
-    page._toggle_row(0)
+    actions = page._table.cellWidget(0, 6)
+    toggle = next(b for b in actions.findChildren(QPushButton) if b.text() == "禁用")
+    toggle.click()
     page._feedback_label.clear()
     assert page._unsaved_label.isVisible() and "未保存" in page._unsaved_label.text()
     window._nav_tabs.setCurrentIndex(0)
     assert "未保存" in window._nav_tabs.tabText(1)
     window._on_manage_clicked()
-    page._toggle_row(0)
+    toggle.click()
     assert not page._unsaved_label.isVisible() and "未保存" not in window._nav_tabs.tabText(1)
     assert "无待保存更改" in page._feedback_label.text()
-    page._toggle_row(0)
+    toggle.click()
     with patch.object(application, "save_baseline_to", side_effect=PermissionError("denied")):
         page._on_save_requested()
     assert page._unsaved_label.isVisible() and "未保存" in window._nav_tabs.tabText(1)
@@ -310,6 +312,7 @@ def test_unsaved_marker_tracks_snapshot_across_feedback_failure_and_save(
     page._on_save_requested()
     assert not page._unsaved_label.isVisible() and "未保存" not in window._nav_tabs.tabText(1)
     assert load_baseline_from(path).items == page.current_items()
+    assert page._table.cellWidget(0, 6) is actions and page._table.currentRow() == 0
     window.close()
 
 
@@ -572,6 +575,96 @@ def _with_alias(
     )
 
 
+def test_incremental_rows_follow_item_after_preceding_delete_and_edit(qapp):
+    from dataclasses import replace
+
+    from PySide6.QtCore import Qt
+
+    from design_requirement_checker.ui.checklist_page import ChecklistPage
+
+    original = tuple(_item(str(i), f"功能{i}") for i in range(40))
+    page = ChecklistPage(original)
+    page.set_market_name("英国")
+    page.resize(1100, 640)
+    page.show()
+    try:
+        table = page._table
+        qapp.processEvents()
+        table.verticalScrollBar().setValue(12)
+        qapp.processEvents()
+        top = table.verticalScrollBar().value()
+        assert top > 0
+        before = table.cellWidget(13, 6)
+        target = table.cellWidget(14, 6)
+        following = table.cellWidget(15, 6)
+        untouched = table.item(15, 0)
+        toggle = next(b for b in target.findChildren(QPushButton) if b.text() == "禁用")
+        edit = next(b for b in target.findChildren(QPushButton) if b.text() == "编辑")
+        delete = next(b for b in before.findChildren(QPushButton) if b.text() == "删除")
+        table.selectRow(14)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            delete.click()
+        assert not before.isVisible()
+        assert table.cellWidget(13, 6) is target
+        assert table.cellWidget(14, 6) is following and table.item(14, 0) is untouched
+        assert table.item(13, 5).data(Qt.ItemDataRole.UserRole) == original[14].item_id
+        assert table.currentRow() == 13 and table.verticalScrollBar().value() == top
+        assert page._count_label.text() == "共 39 项"
+        assert page._enabled_label.text() == "已启用 39 项"
+
+        updated = replace(original[14], name="修改后", expected_description="开门延时。" * 26)
+        editor = MagicMock()
+        editor.exec.return_value = QDialog.DialogCode.Accepted
+        editor.candidate.return_value = updated
+        with patch(
+            "design_requirement_checker.ui.item_editor_dialog.ItemEditorDialog", return_value=editor
+        ) as create:
+            edit.click()
+        assert create.call_args.kwargs["existing"] == original[14]
+        assert table.item(13, 1).text() == "修改后"
+        assert table.item(13, 4).toolTip() == updated.expected_description
+        assert table.rowHeight(13) > 60
+        toggle.click()
+        qapp.processEvents()
+        assert table.currentRow() == 13 and table.verticalScrollBar().value() == top
+        assert (
+            page.current_items()
+            == original[:13] + (replace(updated, enabled=False),) + original[15:]
+        )
+        assert page._enabled_label.text() == "已启用 38 项"
+        assert table.cellWidget(13, 6) is target and table.cellWidget(14, 6) is following
+        assert table.item(14, 0) is untouched and table.item(13, 5).text() == "禁用"
+        assert toggle.text() == "启用" and toggle.isVisible()
+        assert table.item(13, 0).foreground().style() != Qt.BrushStyle.NoBrush
+        toggle.click()
+        assert toggle.text() == "禁用"
+        assert table.item(13, 0).foreground().style() == Qt.BrushStyle.NoBrush
+        assert table.item(13, 0).background().style() == Qt.BrushStyle.NoBrush
+        assert page.current_items()[13] == updated and table.currentRow() == 13
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("phrase", ["功能A", "新短语"])
+def test_incremental_rows_ignore_stale_actions_even_when_reusing_an_id(qapp, phrase):
+    from design_requirement_checker.ui.checklist_page import ChecklistPage
+
+    page = ChecklistPage((_item(),))
+    page.show()
+    try:
+        table = page._table
+        stale = next(
+            b for b in table.cellWidget(0, 6).findChildren(QPushButton) if b.text() == "禁用"
+        )
+        replacement = (_item(phrase=phrase),)
+        page.load_items(replacement)
+        assert not stale.isVisible()
+        stale.click()
+        assert page.current_items() == replacement and table.item(0, 5).text() == "启用"
+    finally:
+        page.close()
+
+
 class TestChecklistWorkspace:
     """Page-level working-copy behavior: rendering, add/edit wiring,
     disable/re-enable and confirmed delete. The page only mutates its own
@@ -581,6 +674,7 @@ class TestChecklistWorkspace:
         from design_requirement_checker.ui.checklist_page import ChecklistPage
 
         dialog = ChecklistPage(())
+        dialog.ensure_table()
         assert dialog._table.rowCount() == 0
         assert dialog._count_label.text() == "共 0 项"
         assert dialog.current_items() == ()
@@ -589,6 +683,7 @@ class TestChecklistWorkspace:
         from design_requirement_checker.ui.checklist_page import ChecklistPage
 
         dialog = ChecklistPage((_item("a"), _item("b")))
+        dialog.ensure_table()
         assert dialog._table.rowCount() == 2
         assert dialog._count_label.text() == "共 2 项"
         assert dialog._table.item(0, 0).text() == "A"  # code column
@@ -598,6 +693,7 @@ class TestChecklistWorkspace:
         from design_requirement_checker.ui.checklist_page import ChecklistPage
 
         dialog = ChecklistPage((_item("a"),))
+        dialog.ensure_table()
         dialog._table.selectRow(0)
         dialog._on_toggle_enabled()
         assert dialog.current_items()[0].enabled is False
@@ -612,6 +708,7 @@ class TestChecklistWorkspace:
         from design_requirement_checker.ui.checklist_page import ChecklistPage
 
         dialog = ChecklistPage((_item("a"),))
+        dialog.ensure_table()
         dialog._table.selectRow(0)
         with patch(
             "PySide6.QtWidgets.QMessageBox.question",
@@ -680,6 +777,7 @@ class TestChecklistWorkspace:
         from design_requirement_checker.ui.checklist_page import ChecklistPage
 
         dialog = ChecklistPage((_item("a"),))
+        actions = dialog.ensure_table().cellWidget(0, 6)
         fresh = CheckItem(
             item_id="new-id",
             code="B",
@@ -699,12 +797,14 @@ class TestChecklistWorkspace:
         mock_editor.assert_called_once_with(existing=None, parent=dialog)
         assert dialog.current_items() == (_item("a"), fresh)
         assert dialog._table.rowCount() == 2
+        assert dialog._table.cellWidget(0, 6) is actions
         _assert_feedback(dialog, "已新增", "B", "未保存")
 
     def test_edit_selected_replaces_row_keeping_identity(self, qapp) -> None:
         from design_requirement_checker.ui.checklist_page import ChecklistPage
 
         dialog = ChecklistPage((_item("a"),))
+        dialog.ensure_table()
         edited = CheckItem(
             item_id="a",  # editor preserves the stable item_id
             code="A",
@@ -732,6 +832,7 @@ class TestChecklistWorkspace:
         from design_requirement_checker.ui.checklist_page import ChecklistPage
 
         dialog = ChecklistPage((_item("a"),))
+        dialog.ensure_table()
         editor = MagicMock()
         editor.exec.return_value = QDialog.DialogCode.Rejected
         dialog._table.selectRow(0)

@@ -106,6 +106,9 @@ assert window._baseline_load_state == "normal", window._baseline_load_state
 assert window._baseline_banner.isHidden()
 assert [i.item_id for i in window._check_items] == ["a", "b"]
 assert window._baseline_id == "bid-startup-1"
+assert window._management_page._table is None
+assert window._management_page._count_label.text() == "共 2 项"
+assert len(window._management_page.current_items()) == 2
 """,
         )
         assert result.returncode == 0, result.stdout + result.stderr
@@ -310,7 +313,8 @@ def test_startup_shows_window_and_exits_when_closed(tmp_path) -> None:
         """
 assert window._baseline_load_state == "no-baseline"
 assert window._check_items == ()
-assert window._management_page._table.rowCount() == 0
+assert window._management_page._table is None
+assert window._management_page.current_items() == ()
 assert window._pages.currentIndex() == 0
 assert window._pages.currentWidget().isVisible()
 assert window._workspace_stack.currentIndex() == 0
@@ -334,6 +338,7 @@ assert window._nav_tabs.isTabEnabled(1)
 window._nav_tabs.setCurrentIndex(1)
 assert window._pages.currentWidget() is window._management_page
 assert window._management_page.isVisible()
+assert window._management_page._table.rowCount() == 0
 assert not window._empty_import_button.isVisible()
 window._nav_tabs.setCurrentIndex(0)
 assert window._pages.currentIndex() == 0

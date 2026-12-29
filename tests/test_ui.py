@@ -3159,8 +3159,10 @@ class TestFooterAndResponsiveChecks:
         items = tuple(_item(f"i{i}", phrase=f"功能{i}") for i in range(120))
         window = MainWindow(check_items=items)
         page = window._management_page
-        assert page._table.rowCount() == 120
+        assert page._table is None
         assert page._count_label.text() == "共 120 项"
+        window._on_manage_clicked()
+        assert page._table.rowCount() == 120
         # The last row still carries its own action buttons.
         assert page._table.cellWidget(119, 6) is not None
         window.close()
@@ -3324,6 +3326,75 @@ class TestPrototypeProportions:
                 assert search_top > filters_bottom
         assert row_heights[0] > row_heights[1]
         window.close()
+
+
+def test_incremental_checklist_loads_latest_hidden_snapshot_and_preserves_draft(
+    qapp, f11_window, monkeypatch
+):
+    from PySide6.QtWidgets import QMessageBox, QTableWidget
+
+    from design_requirement_checker import application
+    from design_requirement_checker.domain import Market
+
+    window, _ = f11_window
+    window.show()
+    page = window._management_page
+    window._market_selector.setCurrentIndex(1)
+    qapp.processEvents()
+    assert page._table is None and page.findChild(QTableWidget) is None
+    assert page.current_items() == (_item("it"),)
+    assert page._enabled_label.text() == "已启用 1 项"
+    window._nav_tabs.setCurrentIndex(1)
+    table = page._table
+    actions = table.cellWidget(0, 6)
+    _market_action(actions, "禁用").click()
+    draft = page.current_items()
+    assert not draft[0].enabled and page._enabled_label.text() == "已启用 0 项"
+    window._nav_tabs.setCurrentIndex(0)
+    monkeypatch.setattr(window, "_confirm_market_switch", lambda _dest: "stay")
+    window._market_selector.setCurrentIndex(0)
+    assert window._market_selector.currentData() == Market.IT
+    assert "未保存" in window._nav_tabs.tabText(1)
+    window._nav_tabs.setCurrentIndex(1)
+    assert page.current_items() == draft and page._table is table
+    assert table.cellWidget(0, 6) is actions and table.currentRow() == 0
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: None)
+
+    def denied(*args, **kwargs):
+        raise PermissionError("synthetic failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(application, "save_market_baseline", denied)
+        _market_action(page, "保存基准").click()
+    assert table.cellWidget(0, 6) is actions and page.current_items() == draft
+    assert application.load_market_baseline(Market.IT).items == (_item("it"),)
+    _market_action(actions, "启用").click()
+    assert not window._has_pending_draft()
+    window._nav_tabs.setCurrentIndex(0)
+    window._market_selector.setCurrentIndex(0)
+    assert page.current_items() == (_item("uk"),)
+    assert page._count_label.text() == "共 1 项" and page._enabled_label.text() == "已启用 1 项"
+    assert table.rowCount() == 0
+    window._nav_tabs.setCurrentIndex(1)
+    assert table.item(0, 5).data(Qt.ItemDataRole.UserRole) == "uk"
+
+
+def test_incremental_checklist_snapshot_and_counts_before_activation(qapp, worker_window):
+    from dataclasses import replace
+
+    from design_requirement_checker.domain import Market
+
+    window = worker_window(check_items=(_item(),), market=Market.UK)
+    page = window._management_page
+    new_items = (_item("one"), replace(_item("two"), enabled=False))
+    window.set_check_items(new_items)
+    assert page._table is None
+    assert page.current_items() == new_items
+    assert page._count_label.text() == "共 2 项" and page._enabled_label.text() == "已启用 1 项"
+    assert not window._has_pending_draft()
+    window._on_manage_clicked()
+    assert page._table.rowCount() == 2
+    assert page._table.item(1, 5).text() == "禁用"
 
 
 def test_f11_draft_across_tabs(qapp, monkeypatch, tmp_path):
@@ -4589,9 +4660,10 @@ def test_f12_save_and_switch_keeps_later_draft_when_selection_fails(
     assert page._unsaved_label.isHidden() and "已保存" in page._feedback_label.text()
     assert window._run_button.isEnabled()
 
-    _market_action(page, "禁用").click()
+    # Target the live first row. Qt may still own the retired, hidden buttons.
+    _market_action(page._table.cellWidget(0, 6), "禁用").click()
     later_draft = page.current_items()
-    assert later_draft != saved
+    assert not later_draft[0].enabled and later_draft[1] == saved[1]
     assert window._has_pending_draft()
     assert "未保存" in window._nav_tabs.tabText(1) and not page._unsaved_label.isHidden()
     assert not window._run_button.isEnabled()
