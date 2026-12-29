@@ -410,8 +410,13 @@ share the height of the tallest native size hint. The default window is
   location displays its strike state and comparison result. The reviewer
   can expand the list of underlying hits and select a source position.
   Locator hits and unassociated description candidates appear below the
-  requirement locations. The initial selection prefers a complete active
-  match when available.
+  requirement locations. Show locations and expanded hits in groups of
+  12, including totals and navigation through every page. Paging keeps
+  the selected source and comparison visible in the detail document.
+  When browsing another page, offer a link back to the selection. Filters
+  that keep the same result visible also retain both page positions.
+  Open on the page containing the primary evidence, preferring a complete
+  active match when available.
 - For partial strike, the actual-content column shows the selected original
   requirement with its inline strike formatting, including all paragraphs
   of a linked description cell. When matching identifies a surviving

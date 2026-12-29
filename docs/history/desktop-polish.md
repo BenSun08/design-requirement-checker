@@ -103,3 +103,18 @@ Building the table on demand increased the first Linux checklist visit
 from 259 to 631 ms. Combined window construction and first visit fell
 from 1783 to 781 ms. These offscreen samples exclude display latency.
 The post-merge macOS check passed after a hosted capacity cancellation.
+
+## PERF-03
+
+[PR #42](https://github.com/BenSun08/design-requirement-checker/pull/42) merged as [`00e30e6`](https://github.com/BenSun08/design-requirement-checker/commit/00e30e6167eed52936c6c6d4ccbc679df9ca948b).
+[Post-merge CI](https://github.com/BenSun08/design-requirement-checker/actions/runs/52613484119)
+passed on macOS and Windows with Python 3.13.
+
+Lookup reuse is confined to one import and replays warnings on every
+affected table. A differential check of 688 synthetic inputs matched
+684 parsed values and four errors with unchanged source bytes.
+For 3,000 paragraphs with five runs each, median parse time fell 57.91%
+on Linux and [53.83%](https://github.com/BenSun08/design-requirement-checker/actions/runs/52609220547)
+and [56.77%](https://github.com/BenSun08/design-requirement-checker/actions/runs/52609969480)
+in two Windows comparisons. One-run controls also improved. Peak changes
+were small and inconsistent. The probes exclude disk access and real documents.
