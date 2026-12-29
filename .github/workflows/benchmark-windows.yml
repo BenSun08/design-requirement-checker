@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       group:
-        description: Benchmark cases
+        description: Benchmark cases or synthetic review screenshots
         required: true
         type: choice
         options:
@@ -17,6 +17,7 @@ on:
           - occurrence
           - parse
           - verify
+          - layout
 
 permissions:
   contents: read
@@ -45,10 +46,31 @@ jobs:
           cache: pip
       - name: Install pinned dependencies
         run: python -m pip install -e ".[dev]"
+      - name: Render synthetic review at 100% scale
+        if: inputs.group == 'layout'
+        env:
+          QT_QPA_PLATFORM: windows
+          QT_SCALE_FACTOR: "1"
+        run: python scripts/review_layout.py --output screenshots/100
+      - name: Render synthetic review at 125% scale
+        if: inputs.group == 'layout'
+        env:
+          QT_QPA_PLATFORM: windows
+          QT_SCALE_FACTOR: "1.25"
+        run: python scripts/review_layout.py --output screenshots/125
+      - uses: actions/upload-artifact@v6
+        if: inputs.group == 'layout'
+        with:
+          name: synthetic-layout-${{ github.sha }}
+          path: screenshots/*/*.png
+          if-no-files-found: error
+          retention-days: 30
       - name: Measure both revisions on this runner
+        if: inputs.group != 'layout'
         run: |
           python scripts/benchmark.py --base "$env:BASE_SHA" --group "$env:BENCHMARK_GROUP" --output benchmark-results
       - uses: actions/upload-artifact@v6
+        if: inputs.group != 'layout'
         with:
           name: synthetic-${{ inputs.group }}-${{ github.sha }}
           path: benchmark-results/*.json

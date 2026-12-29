@@ -47,3 +47,15 @@ Alternating search at 300 rows fell from 53.34 to 19.96 ms on Linux and
 5.97 to 2.77 ms on [hosted Windows](https://github.com/BenSun08/design-requirement-checker/actions/runs/52509961531).
 Small peak differences showed no sustained growth over 100 filter actions.
 Offscreen results exclude physical display and IME behavior.
+
+## UX-02
+
+[PR #38](https://github.com/BenSun08/design-requirement-checker/pull/38) merged as [`08cf699`](https://github.com/BenSun08/design-requirement-checker/commit/08cf69919e5e40e40fbffd1dbd8f8fc8c7b61a85).
+[Post-merge CI](https://github.com/BenSun08/design-requirement-checker/actions/runs/52520991331)
+passed on macOS and Windows with Python 3.13.
+
+A UK filter or query no longer masks Italy's unresolved result. Same-market
+reload, cancellation and failed switches keep the current query. Focus,
+late worker, failure and zero-match checks passed offscreen. Native IME
+behavior remains unverified. Post-merge macOS passed after hosted runner
+capacity retries.

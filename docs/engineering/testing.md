@@ -108,3 +108,21 @@ Inspect both the job log and the JSON artifact. Offscreen Windows measurements
 do not establish native display latency, deployment or historical accuracy.
 Record both revisions, samples, failures, exclusions and unresolved gaps in
 the PR. Keep local reports out of Git.
+
+## Synthetic review layouts
+
+For a visual check of the current revision, choose the same manual Windows
+workflow with group `layout` and a trusted ancestor SHA. This runs
+[review_layout.py](../../scripts/review_layout.py) with the Windows Qt
+platform plugin at scale factors 1 and 1.25, without running timings.
+Inspect the logged device pixel ratio and logical dimensions and the PNG
+artifact for each scale. Check market alignment, readable detail, visible
+actions and warning access at 1024 × 600 and 1440 × 900 for zero, two and
+six warnings. A hosted widget render cannot verify a physical monitor.
+
+Locally run `python scripts/review_layout.py --output screenshots/100`
+in a fresh process for each scale with a new output directory. Set
+`QT_SCALE_FACTOR` before startup. For headless Linux set
+`QT_QPA_PLATFORM=offscreen`. This captures only widgets built from the
+synthetic fixture and an in-memory market. Keep all output local or in the
+manual workflow's temporary artifact.
