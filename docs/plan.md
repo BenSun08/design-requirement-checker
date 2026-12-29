@@ -126,7 +126,9 @@ The [verification records](history/verification-records.md) separate synthetic
 DOCX regressions, UI tests, packaging checks and manual observations by revision.
 The [review matrix](history/review-remediation.md) records the failure modes and
 fixes. The [source CI run for `afa4923`](https://github.com/BenSun08/design-requirement-checker/actions/runs/49501496625)
-passed on macOS and Windows. For newer work check CI on the exact revision.
+passed on macOS and Windows. The [desktop polish record](history/desktop-polish.md)
+links each optimization to its matched baseline and post-merge CI. For
+newer work check CI on the exact revision.
 
 Historical accuracy is **NOT MEASURED**. Formal deployment is **DEFERRED**.
 The [measurement guide](validation/historical-validation.md) and
@@ -167,12 +169,16 @@ remain unscheduled and exploratory work remains uncommitted.
 
 ### Desktop polish and performance
 
-Start with a repeatable synthetic benchmark on production paths. Prioritize
-result-list updates and review continuity, then checklist rendering, import,
-evidence selection and measured matching costs. The [implementation plan](plans/ux-performance.md)
-defines scenarios, independent parity checks and proposed budgets per ID.
-Use the [queue](tasks.md#active-work) for sequencing and authorization.
-Linux probes guide prioritization. Windows claims need matched Windows runs.
+The [implementation plan](plans/ux-performance.md) defines workloads, parity
+checks and performance budgets. The [delivery record](history/desktop-polish.md)
+links measurements to revisions. Use [paired benchmarks](engineering/testing.md#synthetic-benchmarks)
+on the same host for future comparisons. Windows claims need Windows runs.
+
+A Qt proxy filters a completed run. Its delegate paints visible rows.
+Keeping the same result selected preserves the detail document, including
+the chosen hit, expanded records and scroll position. Successful market
+changes clear the query and filter. Only the visible completed workspace
+accepts search and filter commands, even when no rows match.
 
 The checklist owns its draft and counts before it creates a table. Opening
 the checklist for the first time pays the cost of creating all rows. Later
@@ -191,7 +197,8 @@ distinct from an absent property that permits further inheritance.
 The review window indexes block IDs per document and checks source
 coordinates before showing context. Group locations on first visit to an
 immutable result, with absolute indices back into its original evidence.
-Keep those groups for the run. Each visit starts at the primary hit.
+Keep those groups for the run. Selecting a different result starts at
+its primary hit. Location and hit lists each show up to 12 entries per page.
 The read-only detail browser uses Qt text frames so browsing updates only
 the location table. Selecting a hit can also replace its comparison and
 context. The title, review reasons and totals stay in place.

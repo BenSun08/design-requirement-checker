@@ -210,12 +210,19 @@ def test_source_listings_include_only_selected_documents(tmp_path):
         "docs/spec.md",
         "docs/plan.md",
         "docs/tasks.md",
+        "docs/plans/ux-performance.md",
+        "docs/history/desktop-polish.md",
         "docs/history/milestones.md",
         "docs/history/verification-records.md",
         "docs/history/market-workflows.md",
         "docs/history/review-remediation.md",
     }
-    excluded = {"docs/history/draft.md", "docs/validation/cases.md", "docs/study-pack/article.md"}
+    excluded = {
+        "docs/plans/draft.md",
+        "docs/history/draft.md",
+        "docs/validation/cases.md",
+        "docs/study-pack/article.md",
+    }
     for path in selected | excluded | {"AGENTS.md", "README.md", "pyproject.toml", "LICENSE"}:
         file = root / path
         file.parent.mkdir(parents=True, exist_ok=True)

@@ -81,6 +81,8 @@ def source_listings(root: Path, pack: Path, inventory: dict, sha: str) -> list[s
     paths.update(f"docs/{name}.md" for name in ("constitution", "spec", "plan", "tasks"))
     paths.update(
         {
+            "docs/plans/ux-performance.md",
+            "docs/history/desktop-polish.md",
             "docs/history/milestones.md",
             "docs/history/verification-records.md",
             "docs/history/market-workflows.md",

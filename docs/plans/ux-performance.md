@@ -1,7 +1,11 @@
 # Desktop polish and performance implementation plan
 
-Use [active work](../tasks.md#active-work) for priority, dependencies and
-status. Pick one ID per bounded change. Follow the [architecture and
+Use the [task queue](../tasks.md#active-work) for priority, dependencies and
+status. The scenarios below describe the original problems and acceptance
+criteria. See the [delivery record](../history/desktop-polish.md) for results,
+revisions and remaining gaps.
+
+Pick one ID per bounded change. Follow the [architecture and
 invariants](../constitution.md), [workspace behavior](../spec.md#8-review-workspace-ux)
 and [engineering decisions](../plan.md#4-key-technical-decisions). Update the
 spec with approved behavior changes and record measured outcomes in the PR.
@@ -140,7 +144,7 @@ publication. Preserve policy and deterministic ordering.
 
 **Keep the reviewer’s place.** Select the second of two 2s/3s occurrences,
 expand hits, scroll and search for `开门` with the same item still visible.
-Currently `_show_detail` resets to primary evidence. In `ui/main_window.py`
+The original `_show_detail` reset to primary evidence. In `ui/main_window.py`
 retain evidence ID, expansion and scroll for the same run and visible item.
 Test first-visible fallback when filtered out, empty detail at zero matches
 and fresh primary selection after a rerun or replacement.
@@ -148,7 +152,7 @@ and fresh primary selection after a rerun or replacement.
 ### UX-02
 
 **Scope queries to usable results.** A UK `未配置` filter or `制动踏板`
-query can hide Italy’s only unresolved result. Reset both on successful
+query previously hid Italy’s only unresolved result. Reset both on successful
 market change. Keep both on cancelled switching. Enable search, filters
 and Ctrl+F only for the visible completed workspace, including zero matches.
 Verify that typing on the checklist never edits hidden search. Cover empty,
