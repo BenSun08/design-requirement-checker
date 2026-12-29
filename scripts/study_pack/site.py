@@ -21,7 +21,11 @@ SECTION_NAMES = {
 
 
 def listing_path(path: str) -> str:
-    return "sources/" + path.replace("/", "--") + ".html"
+    # Artifact upload skips dotfiles. Keep the original name in the listing and manifest.
+    name = path.replace("/", "--")
+    if name.startswith("."):
+        name = "dot-" + name[1:]
+    return f"sources/{name}.html"
 
 
 def source_link(reference: str, inventory: dict, root: Path) -> str:

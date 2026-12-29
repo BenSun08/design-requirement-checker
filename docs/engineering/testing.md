@@ -54,7 +54,12 @@ git diff --check origin/main...HEAD
   [manual workflow](../../.github/workflows/build-repository-study-pack.yml)
   in an isolated build environment. Follow [the build notes](../plan.md#offline-repository-study-tooling).
   Check the ZIP after extraction, including offline browser navigation.
-  Markdown source checks alone cannot validate rendered output.
+  When testing the hosted build, also extract the downloaded artifact
+  into a fresh directory. For example, if extracted into `review`, run
+  `python scripts/build_study_pack.py --validate-only --output review/repository-study-pack`.
+  Confirm its file count matches `validation.files` in `repository-info.json`.
+  The upload service skips hidden paths. Keep workflow listings visible
+  and preserve their original repository paths in the source map.
 
 CI exercises Python 3.13 on macOS and Windows. Report local results and
 both platform jobs separately. Record failures with exact selectors and
