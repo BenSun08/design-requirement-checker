@@ -1,25 +1,17 @@
-"""Checklist management page (T2 shell / Task 5 logic).
+"""Checklist draft and its on-demand table.
 
-Editable baseline workspace, extracted verbatim from the former modal
-``ChecklistDialog`` so it can live as a primary application section (the
-检查项管理 navigation tab) instead of a modal utility. The page renders the
-current snapshot in a ``QTableWidget``, lets the reviewer Add/Edit items via
-``ItemEditorDialog``, and hands the updated immutable tuple to a save handler
-on 保存基准. The handler (wired by MainWindow) validates and persists; only
-when it reports success does this page emit ``saved``. On validation or
-persistence failure the page stays open with the candidate rows intact, so an
-unsuccessful save never silently discards the reviewer's edits. Save /
-persistence / result invalidation live in MainWindow — this page only mutates
-its own in-memory working copy. Qt-only: never touches JSON or matching
-directly.
+The in-memory items and counts stay current while the document tab is active.
+Only a successful save publishes the candidate through MainWindow.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+from functools import partial
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QResizeEvent
+from PySide6.QtGui import QBrush, QColor, QShowEvent
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -52,10 +44,21 @@ _STATUS_COLUMN = 5
 _ACTIONS_COLUMN = 6
 
 
+@dataclass(frozen=True)
+class _ChecklistRow:
+    cells: tuple[QTableWidgetItem, ...]
+    toggle: QPushButton
+
+    @property
+    def index(self) -> int:
+        # Qt keeps this position current when a preceding row is deleted.
+        return self.cells[_STATUS_COLUMN].row()
+
+
 class ChecklistPage(QWidget):
     """View and manage the current baseline in-memory working copy.
 
-    ``items`` is the immutable snapshot passed from MainWindow on activation.
+    ``items`` is the current snapshot supplied by MainWindow.
     ``save_handler`` receives the candidate snapshot when the reviewer
     requests a save; it must return ``True`` only after validation and
     persistence both succeeded — only then is ``saved`` emitted. Without a
@@ -117,36 +120,10 @@ class ChecklistPage(QWidget):
         )
         outer.addWidget(notice)
 
-        # Table — prototype column structure (编号/功能名称/分类/预期要求/
-        # 状态/操作) plus the production 检测短语 column. 备注 stays in the
-        # item editor. Every row carries its own 编辑/禁用|启用/删除 buttons.
-        self._table = QTableWidget(len(self._items), len(_COLUMN_HEADERS))
-        self._table.setHorizontalHeaderLabels(_COLUMN_HEADERS)
-        self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
-        self._table.verticalHeader().setVisible(False)
-        self._table.verticalHeader().setMinimumSectionSize(60)
-        self._table.setWordWrap(True)
-        self._table.setTextElideMode(Qt.TextElideMode.ElideNone)
-        self._table.setShowGrid(False)
-        hdr = self._table.horizontalHeader()
-        hdr.setStretchLastSection(False)
-        hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        # Include the table cell's padding around the three button widgets.
-        # ResizeToContents only counts the widget hint, then Qt subtracts
-        # that padding and clips the labels inside the resulting cell.
-        self._table.setColumnWidth(6, 204)
-        for column, width in ((0, 90), (1, 150), (2, 90), (3, 140), (5, 64)):
-            self._table.setColumnWidth(column, width)
-        self._row_height_timer = QTimer(self)
-        self._row_height_timer.setSingleShot(True)
-        self._row_height_timer.timeout.connect(self._table.resizeRowsToContents)
-        hdr.sectionResized.connect(lambda *_args: self._row_height_timer.start(0))
-        self._populate_table()
-        self._table.doubleClicked.connect(lambda _index: self._on_edit_selected())
-        outer.addWidget(self._table, 1)
+        self._table: QTableWidget | None = None
+        self._rows: dict[str, _ChecklistRow] = {}
+        self._table_slot = QVBoxLayout()
+        outer.addLayout(self._table_slot, 1)
 
         self._feedback_label = QLabel()
         self._feedback_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -184,23 +161,74 @@ class ChecklistPage(QWidget):
         footer.addWidget(buttons)
         outer.addLayout(footer)
 
-    def resizeEvent(self, event: QResizeEvent) -> None:
-        super().resizeEvent(event)
-        # Column stretches settle after page geometry changes. Recalculate
-        # wrapped row heights on the next event-loop turn, without delays.
-        self._row_height_timer.start(0)
+    def showEvent(self, event: QShowEvent) -> None:
+        self.ensure_table()
+        super().showEvent(event)
 
-    # --- working-copy sync ---------------------------------------------------
+    def ensure_table(self) -> QTableWidget:
+        """Render the current snapshot only when first needed or replaced."""
+        if self._table is None:
+            self._table = self._build_table()
+            self._table_slot.addWidget(self._table)
+            # A child added during showEvent otherwise starts at Qt's default
+            # size. Lay it out before calculating the first wrapped row heights.
+            self._table.show()
+            self._table_slot.activate()
+        table = self._table
+        if not table.rowCount() and self._items:
+            table.setRowCount(len(self._items))
+            for row, item in enumerate(self._items):
+                self._insert_cells(table, row, item)
+            self._row_height_timer.start(0)
+        # An activated tab may already have rows when its header first stretches.
+        if self.isVisible() and self._row_height_timer.isActive():
+            self._row_height_timer.stop()
+            table.resizeRowsToContents()
+        return table
+
+    def _build_table(self) -> QTableWidget:
+        table = QTableWidget(0, len(_COLUMN_HEADERS))
+        table.setStyleSheet(
+            f"QPushButton {{ padding: 4px 8px; font-size: {style.FONT_SECONDARY_PT}pt; }}"
+        )
+        table.setHorizontalHeaderLabels(_COLUMN_HEADERS)
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        table.verticalHeader().setVisible(False)
+        table.verticalHeader().setMinimumSectionSize(60)
+        table.setWordWrap(True)
+        table.setTextElideMode(Qt.TextElideMode.ElideNone)
+        table.setShowGrid(False)
+        hdr = table.horizontalHeader()
+        hdr.setStretchLastSection(False)
+        hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        # Include the table cell's padding around the three button widgets.
+        # ResizeToContents only counts the widget hint, then Qt subtracts
+        # that padding and clips the labels inside the resulting cell.
+        table.setColumnWidth(6, 204)
+        for column, width in ((0, 90), (1, 150), (2, 90), (3, 140), (5, 64)):
+            table.setColumnWidth(column, width)
+        self._row_height_timer = QTimer(self)
+        self._row_height_timer.setSingleShot(True)
+        self._row_height_timer.timeout.connect(table.resizeRowsToContents)
+        hdr.sectionResized.connect(lambda *_args: self._row_height_timer.start(0))
+        table.doubleClicked.connect(lambda _index: self._on_edit_selected())
+        return table
 
     def load_items(self, items: Sequence[CheckItem]) -> None:
-        """Reset the working copy to a new baseline snapshot.
-
-        Called by MainWindow when the current baseline changed since this
-        page was last synced (identity check on the immutable tuple), so a
-        re-activation never resurrectes a stale candidate over a saved one.
-        """
-        self._items = list(items)
-        self._refresh_table()
+        """Saving returns the same immutable items. A fresh load can reuse their IDs."""
+        if len(items) != len(self._items) or any(
+            old is not new for old, new in zip(self._items, items, strict=True)
+        ):
+            self._items = list(items)
+            self._update_counts()
+            if self._table is not None:
+                self._rows.clear()
+                self._table.setRowCount(0)
+                if not self.isHidden():
+                    self.ensure_table()
         self._feedback_label.clear()
         self._feedback_label.hide()
 
@@ -225,78 +253,63 @@ class ChecklistPage(QWidget):
         """返回/关闭 without saving — the handler is never touched."""
         self.close_requested.emit()
 
-    def _populate_table(self) -> None:
-        """Rebuild all rows (prototype .management table).
+    def _insert_cells(self, table: QTableWidget, index: int, item: CheckItem) -> None:
+        cells = tuple(QTableWidgetItem() for _ in range(_ACTIONS_COLUMN))
+        for column, cell in enumerate(cells):
+            cell.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            table.setItem(index, column, cell)
+        cells[_STATUS_COLUMN].setData(Qt.ItemDataRole.UserRole, item.item_id)
+        actions = QWidget(table.viewport())
+        row = _ChecklistRow(cells, QPushButton(actions))
+        self._rows[item.item_id] = row
 
-        Columns: 编号 | 功能名称 | 分类 | 检测短语 | 预期要求 | 状态 | 操作.
-        The 状态 cell keeps the item_id in its UserRole data. Disabled rows
-        render muted (prototype .disabled-row). The 操作 cell carries the
-        row's own 编辑 / 禁用|启用 / 删除 buttons; the row index captured at
-        build time is always in sync because every mutation rebuilds the
-        table through :meth:`_refresh_table`.
-        """
-        self._table.setRowCount(len(self._items))
-        for row, item in enumerate(self._items):
-            cells = (
-                item.code,
-                item.name,
-                item.category or "未分类",
-                item.detection_phrase,
-                item.expected_description or "未设置 · 仅核查功能是否出现",
-                "启用" if item.enabled else "禁用",
-            )
-            for column, text in enumerate(cells):
-                cell = QTableWidgetItem(text)
-                cell.setToolTip(text)
-                cell.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-                if column == _STATUS_COLUMN:
-                    cell.setData(Qt.ItemDataRole.UserRole, item.item_id)
-                if not item.enabled:
-                    cell.setForeground(QBrush(QColor(style.MUTED)))
-                    cell.setBackground(QBrush(QColor(style.PANEL_HEADING)))
-                self._table.setItem(row, column, cell)
-            self._table.setCellWidget(row, _ACTIONS_COLUMN, self._build_row_actions(row))
-        self._table.resizeRowsToContents()
-
-    def _build_row_actions(self, row: int) -> QWidget:
-        """The per-row 编辑 / 禁用|启用 / 删除 buttons (prototype td buttons)."""
-        actions = QWidget()
         layout = QHBoxLayout(actions)
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(4)
-        item = self._items[row]
-        small = f"padding: 4px 8px; font-size: {style.FONT_SECONDARY_PT}pt; min-height: 20px;"
-        edit_button = QPushButton("编辑")
-        edit_button.setStyleSheet(small)
-        edit_button.clicked.connect(lambda _checked=False, r=row: self._edit_row(r))
-        layout.addWidget(edit_button)
-        toggle_button = QPushButton("禁用" if item.enabled else "启用")
-        toggle_button.setStyleSheet(small)
-        toggle_button.clicked.connect(lambda _checked=False, r=row: self._toggle_row(r))
-        layout.addWidget(toggle_button)
-        delete_button = QPushButton("删除")
-        delete_button.setStyleSheet(small)
-        delete_button.clicked.connect(lambda _checked=False, r=row: self._delete_row(r))
-        layout.addWidget(delete_button)
-        return actions
+        for button, callback in (
+            (QPushButton("编辑", actions), self._on_edit_selected),
+            (row.toggle, self._on_toggle_enabled),
+            (QPushButton("删除", actions), self._on_delete_selected),
+        ):
+            button.clicked.connect(partial(self._act_on_item, item.item_id, row, callback))
+            layout.addWidget(button)
+        table.setCellWidget(index, _ACTIONS_COLUMN, actions)
+        self._update_row(item)
 
-    def _edit_row(self, row: int) -> None:
-        if 0 <= row < self._table.rowCount():
-            self._table.selectRow(row)
-            self._on_edit_selected()
+    def _act_on_item(self, item_id: str, row: _ChecklistRow, action: Callable[[], None]) -> None:
+        # Retired buttons can still emit until Qt processes deferred deletions.
+        # A replacement baseline can reuse the ID. Only the live row may act.
+        if self._rows.get(item_id) is not row:
+            return
+        table = self.ensure_table()
+        top = table.verticalScrollBar().value()
+        left = table.horizontalScrollBar().value()
+        table.selectRow(row.index)
+        action()
+        table.verticalScrollBar().setValue(top)
+        table.horizontalScrollBar().setValue(left)
 
-    def _toggle_row(self, row: int) -> None:
-        if 0 <= row < self._table.rowCount():
-            self._table.selectRow(row)
-            self._on_toggle_enabled()
+    def _update_row(self, item: CheckItem) -> None:
+        row = self._rows[item.item_id]
+        values = (
+            item.code,
+            item.name,
+            item.category or "未分类",
+            item.detection_phrase,
+            item.expected_description or "未设置 · 仅核查功能是否出现",
+            "启用" if item.enabled else "禁用",
+        )
+        foreground = QBrush() if item.enabled else QBrush(QColor(style.MUTED))
+        background = QBrush() if item.enabled else QBrush(QColor(style.PANEL_HEADING))
+        for cell, text in zip(row.cells, values, strict=True):
+            if cell.text() != text:
+                cell.setText(text)
+                cell.setToolTip(text)
+            cell.setForeground(foreground)
+            cell.setBackground(background)
+        row.toggle.setText("禁用" if item.enabled else "启用")
 
-    def _delete_row(self, row: int) -> None:
-        if 0 <= row < self._table.rowCount():
-            self._table.selectRow(row)
-            self._on_delete_selected()
-
-    def _refresh_table(self) -> None:
-        self._populate_table()
+    def _update_counts(self) -> None:
         self._count_label.setText(f"共 {len(self._items)} 项")
         self._update_enabled_count()
 
@@ -324,7 +337,7 @@ class ChecklistPage(QWidget):
         self._show_feedback("已恢复为当前基准，无待保存更改。")
 
     def _show_item_change(self, action: str, item: CheckItem) -> None:
-        self._refresh_table()
+        self._update_counts()
         self._show_feedback(f"已{action}检查项 “{item.code}”。尚未保存到本地，请点击「保存基准」。")
         self.draft_changed.emit()
 
@@ -342,8 +355,7 @@ class ChecklistPage(QWidget):
         return None
 
     def _selected_row(self) -> int:
-        row = self._table.currentRow()
-        return row if row >= 0 else -1
+        return self._table.currentRow() if self._table is not None else -1
 
     def _on_add(self) -> None:
         from design_requirement_checker.ui.item_editor_dialog import ItemEditorDialog
@@ -354,7 +366,12 @@ class ChecklistPage(QWidget):
         candidate = dialog.candidate()
         if candidate is None:
             return
+        table = self.ensure_table()
+        row = len(self._items)
         self._items.append(candidate)
+        table.insertRow(row)
+        self._insert_cells(table, row, candidate)
+        table.resizeRowToContents(row)
         self._show_item_change("新增", candidate)
 
     def _on_edit_selected(self) -> None:
@@ -370,7 +387,12 @@ class ChecklistPage(QWidget):
         candidate = dialog.candidate()
         if candidate is None:
             return
+        if self._item_at_row(row) is not existing:
+            return
         self._items[row] = candidate
+        table = self.ensure_table()
+        self._update_row(candidate)
+        table.resizeRowToContents(row)
         self._show_item_change("更新", candidate)
 
     def _on_toggle_enabled(self) -> None:
@@ -378,18 +400,10 @@ class ChecklistPage(QWidget):
         existing = self._item_at_row(row)
         if existing is None:
             return
-        self._items[row] = CheckItem(
-            item_id=existing.item_id,
-            code=existing.code,
-            name=existing.name,
-            detection_phrase=existing.detection_phrase,
-            aliases=existing.aliases,
-            category=existing.category,
-            expected_description=existing.expected_description,
-            enabled=not existing.enabled,
-            notes=existing.notes,
-        )
-        self._show_item_change("禁用" if existing.enabled else "启用", existing)
+        updated = replace(existing, enabled=not existing.enabled)
+        self._items[row] = updated
+        self._update_row(updated)
+        self._show_item_change("禁用" if existing.enabled else "启用", updated)
 
     def _on_delete_selected(self) -> None:
         row = self._selected_row()
@@ -406,5 +420,12 @@ class ChecklistPage(QWidget):
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
+        if self._item_at_row(row) is not existing:
+            return
+        table = self.ensure_table()
         del self._items[row]
+        del self._rows[existing.item_id]
+        table.removeRow(row)
+        if self._items:
+            table.selectRow(min(row, len(self._items) - 1))
         self._show_item_change("删除", existing)

@@ -3159,8 +3159,10 @@ class TestFooterAndResponsiveChecks:
         items = tuple(_item(f"i{i}", phrase=f"功能{i}") for i in range(120))
         window = MainWindow(check_items=items)
         page = window._management_page
-        assert page._table.rowCount() == 120
+        assert page._table is None
         assert page._count_label.text() == "共 120 项"
+        window._on_manage_clicked()
+        assert page._table.rowCount() == 120
         # The last row still carries its own action buttons.
         assert page._table.cellWidget(119, 6) is not None
         window.close()
@@ -3326,6 +3328,75 @@ class TestPrototypeProportions:
         window.close()
 
 
+def test_incremental_checklist_loads_latest_hidden_snapshot_and_preserves_draft(
+    qapp, f11_window, monkeypatch
+):
+    from PySide6.QtWidgets import QMessageBox, QTableWidget
+
+    from design_requirement_checker import application
+    from design_requirement_checker.domain import Market
+
+    window, _ = f11_window
+    window.show()
+    page = window._management_page
+    window._market_selector.setCurrentIndex(1)
+    qapp.processEvents()
+    assert page._table is None and page.findChild(QTableWidget) is None
+    assert page.current_items() == (_item("it"),)
+    assert page._enabled_label.text() == "已启用 1 项"
+    window._nav_tabs.setCurrentIndex(1)
+    table = page._table
+    actions = table.cellWidget(0, 6)
+    _market_action(actions, "禁用").click()
+    draft = page.current_items()
+    assert not draft[0].enabled and page._enabled_label.text() == "已启用 0 项"
+    window._nav_tabs.setCurrentIndex(0)
+    monkeypatch.setattr(window, "_confirm_market_switch", lambda _dest: "stay")
+    window._market_selector.setCurrentIndex(0)
+    assert window._market_selector.currentData() == Market.IT
+    assert "未保存" in window._nav_tabs.tabText(1)
+    window._nav_tabs.setCurrentIndex(1)
+    assert page.current_items() == draft and page._table is table
+    assert table.cellWidget(0, 6) is actions and table.currentRow() == 0
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: None)
+
+    def denied(*args, **kwargs):
+        raise PermissionError("synthetic failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(application, "save_market_baseline", denied)
+        _market_action(page, "保存基准").click()
+    assert table.cellWidget(0, 6) is actions and page.current_items() == draft
+    assert application.load_market_baseline(Market.IT).items == (_item("it"),)
+    _market_action(actions, "启用").click()
+    assert not window._has_pending_draft()
+    window._nav_tabs.setCurrentIndex(0)
+    window._market_selector.setCurrentIndex(0)
+    assert page.current_items() == (_item("uk"),)
+    assert page._count_label.text() == "共 1 项" and page._enabled_label.text() == "已启用 1 项"
+    assert table.rowCount() == 0
+    window._nav_tabs.setCurrentIndex(1)
+    assert table.item(0, 5).data(Qt.ItemDataRole.UserRole) == "uk"
+
+
+def test_incremental_checklist_snapshot_and_counts_before_activation(qapp, worker_window):
+    from dataclasses import replace
+
+    from design_requirement_checker.domain import Market
+
+    window = worker_window(check_items=(_item(),), market=Market.UK)
+    page = window._management_page
+    new_items = (_item("one"), replace(_item("two"), enabled=False))
+    window.set_check_items(new_items)
+    assert page._table is None
+    assert page.current_items() == new_items
+    assert page._count_label.text() == "共 2 项" and page._enabled_label.text() == "已启用 1 项"
+    assert not window._has_pending_draft()
+    window._on_manage_clicked()
+    assert page._table.rowCount() == 2
+    assert page._table.item(1, 5).text() == "禁用"
+
+
 def test_f11_draft_across_tabs(qapp, monkeypatch, tmp_path):
     from PySide6.QtWidgets import QMessageBox
 
@@ -3342,7 +3413,7 @@ def test_f11_draft_across_tabs(qapp, monkeypatch, tmp_path):
     assert window.results
     window._nav_tabs.setCurrentIndex(1)
     page = window._management_page
-    next(button for button in page.findChildren(QPushButton) if button.text() == "禁用").click()
+    _checklist_action(page, "禁用").click()
     window._nav_tabs.setCurrentIndex(0)
     assert window.results == ()
     assert not window._run_button.isEnabled()
@@ -3352,12 +3423,12 @@ def test_f11_draft_across_tabs(qapp, monkeypatch, tmp_path):
     assert window.state is UiState.READY
     window._nav_tabs.setCurrentIndex(1)
     assert not page.current_items()[0].enabled
-    next(button for button in page.findChildren(QPushButton) if button.text() == "启用").click()
+    _checklist_action(page, "启用").click()
     assert "无待保存更改" in page._feedback_label.text()
     window._nav_tabs.setCurrentIndex(0)
     assert window._run_button.isEnabled()
     window._nav_tabs.setCurrentIndex(1)
-    next(button for button in page.findChildren(QPushButton) if button.text() == "禁用").click()
+    _checklist_action(page, "禁用").click()
     next(button for button in page.findChildren(QPushButton) if button.text() == "保存基准").click()
     reopened, _, _ = baseline_store.load_baseline(baseline_path)
     assert reopened[0].item_id == "a"
@@ -3562,7 +3633,7 @@ def test_f11_dirty_switch(f11_window, decision, switched, saved):
     _set_market_query(window)
     window._nav_tabs.setCurrentIndex(1)
     page = window._management_page
-    next(b for b in page.findChildren(QPushButton) if b.text() == "禁用").click()
+    _checklist_action(page, "禁用").click()
     seen = []
 
     def choose():
@@ -3609,7 +3680,7 @@ def test_f11_failed_switch_save(f11_window, monkeypatch, failure_phase):
     _set_market_query(window)
     window._nav_tabs.setCurrentIndex(1)
     page = window._management_page
-    next(b for b in page.findChildren(QPushButton) if b.text() == "禁用").click()
+    _checklist_action(page, "禁用").click()
     errors = []
     monkeypatch.setattr(
         QMessageBox, "critical", lambda parent, title, message: errors.append(message)
@@ -4092,6 +4163,11 @@ def _market_action(dialog, label):
     return next(button for button in dialog.findChildren(QPushButton) if button.text() == label)
 
 
+def _checklist_action(page, label, row=0):
+    # A page-wide search can still find retired buttons awaiting Qt deletion.
+    return _market_action(page._table.cellWidget(row, 6), label)
+
+
 def _answer_market_delete(answer, captured):
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication, QMessageBox
@@ -4112,7 +4188,7 @@ def test_f12_manage_add_rename_and_keep_draft(f12_window):
     window.apply_market_catalog(catalog)
     window._nav_tabs.setCurrentIndex(1)
     page = window._management_page
-    _market_action(page, "禁用").click()
+    _checklist_action(page, "禁用").click()
     draft = page.current_items()
 
     def drive(dialog):
@@ -4344,7 +4420,7 @@ def test_f12_external_retirement_preserves_open_draft(f12_window, monkeypatch, o
     window.apply_market_catalog(catalog)
     window._nav_tabs.setCurrentIndex(1)
     page = window._management_page
-    _market_action(page, "禁用").click()
+    _checklist_action(page, "禁用").click()
     draft = page.current_items()
     messages = []
     monkeypatch.setattr(QMessageBox, "critical", lambda parent, title, text: messages.append(text))
@@ -4406,7 +4482,7 @@ def test_f12_delete_disabled_until_retired_draft_is_resolved(f12_window, monkeyp
     window.apply_market_catalog(catalog)
     window._nav_tabs.setCurrentIndex(1)
     page = window._management_page
-    _market_action(page, "禁用").click()
+    _checklist_action(page, "禁用").click()
     draft = page.current_items()
     monkeypatch.setattr(QMessageBox, "critical", lambda *args: None)
 
@@ -4457,7 +4533,7 @@ def test_f12_catalog_update_reconciles_sync_failure(f12_window, monkeypatch, ope
     window.apply_market_catalog(catalog)
     window._nav_tabs.setCurrentIndex(1)
     page = window._management_page
-    _market_action(page, "禁用").click()
+    _checklist_action(page, "禁用").click()
     draft = page.current_items()
     index = store.default_path().parent / "markets" / "catalog" / "index.json"
     original = index.read_bytes()
@@ -4589,9 +4665,9 @@ def test_f12_save_and_switch_keeps_later_draft_when_selection_fails(
     assert page._unsaved_label.isHidden() and "已保存" in page._feedback_label.text()
     assert window._run_button.isEnabled()
 
-    _market_action(page, "禁用").click()
+    _checklist_action(page, "禁用").click()
     later_draft = page.current_items()
-    assert later_draft != saved
+    assert not later_draft[0].enabled and later_draft[1] == saved[1]
     assert window._has_pending_draft()
     assert "未保存" in window._nav_tabs.tabText(1) and not page._unsaved_label.isHidden()
     assert not window._run_button.isEnabled()
@@ -4646,7 +4722,7 @@ def test_f12_stale_market_draft_cannot_overwrite_another_window(
         window._nav_tabs.setCurrentIndex(1)
         page = window._management_page
         if existing:
-            _market_action(page, "禁用").click()
+            _checklist_action(page, "禁用").click()
         else:
             page.load_items((_item("new"),))
 
@@ -4685,7 +4761,7 @@ def test_market_save_retries_unreadable_backup(f11_window, monkeypatch):
     monkeypatch.setattr(QMessageBox, "information", lambda *args: successes.append(args[-1]))
     window._nav_tabs.setCurrentIndex(1)
     page = window._management_page
-    _market_action(page, "禁用").click()
+    _checklist_action(page, "禁用").click()
     draft = page.current_items()
     read = Path.read_bytes
 
@@ -4699,7 +4775,7 @@ def test_market_save_retries_unreadable_backup(f11_window, monkeypatch):
         _market_action(page, "保存基准").click()
     assert not successes and "重试" in errors[-1]
     assert window._market_baseline == saved and window._has_pending_draft()
-    assert page.current_items() == draft and _market_action(page, "启用").isEnabled()
+    assert page.current_items() == draft and _checklist_action(page, "启用").isEnabled()
     _market_action(page, "保存基准").click()
     assert not successes and "不兼容" in errors[-1]
     assert (primary.read_bytes(), backup.read_bytes()) == original
@@ -4748,7 +4824,7 @@ def test_f11_unconfirmed_backup_is_viewable_but_cannot_be_saved(f11_window, monk
         assert window._baseline_id == it_id
         assert page.current_items() == (_item("it"),)
         assert "无法确认" in window._baseline_banner.text()
-        _market_action(page, "禁用").click()
+        _checklist_action(page, "禁用").click()
         draft = page.current_items()
         _market_action(page, "保存基准").click()
         assert "无法确认" in messages[-1] and "草稿" in messages[-1]
@@ -4772,7 +4848,9 @@ def test_f11_unconfirmed_backup_is_viewable_but_cannot_be_saved(f11_window, monk
     monkeypatch.setattr(window, "_confirm_market_switch", lambda _: "discard")
     window._market_selector.setCurrentIndex(window._market_selector.findData("UK"))
     window._market_selector.setCurrentIndex(window._market_selector.findData("IT"))
-    _market_action(page, "禁用").click()
+    _checklist_action(page, "禁用").click()
+    assert page.current_items()[0].item_id == "it" and not page.current_items()[0].enabled
+    assert window._has_pending_draft()
     _market_action(page, "保存基准").click()
     assert not window._has_pending_draft()
     items, _, source = store.load_baseline(primary)
@@ -4853,11 +4931,11 @@ def test_review_restoring_retired_draft_does_not_enable_verification(f12_window,
     window.set_document(document)
     window._nav_tabs.setCurrentIndex(1)
     page = window._management_page
-    _market_action(page, "禁用").click()
+    _checklist_action(page, "禁用").click()
     assert window._has_pending_draft()
     monkeypatch.setattr(QMessageBox, "critical", lambda *args: None)
     window.apply_market_catalog(app.delete_market(app.prepare_market_deletion("UK")).catalog)
-    _market_action(page, "启用").click()
+    _checklist_action(page, "启用").click()
     assert not window._has_pending_draft()
     assert window._document is document
     assert window._current_market_id() == "UK"
@@ -4934,7 +5012,7 @@ def test_review_close_protects_working_draft(f12_window, monkeypatch, decision):
     window, catalog = f12_window
     window.apply_market_catalog(catalog)
     window._nav_tabs.setCurrentIndex(1)
-    _market_action(window._management_page, "禁用").click()
+    _checklist_action(window._management_page, "禁用").click()
     draft = window._management_page.current_items()
     observed = []
     timer = QTimer(window)
@@ -4985,7 +5063,7 @@ def test_review_delayed_close_prompts_once_after_retiring_worker(qapp, f12_windo
     window, catalog = f12_window
     window.apply_market_catalog(catalog)
     window._nav_tabs.setCurrentIndex(1)
-    _market_action(window._management_page, "禁用").click()
+    _checklist_action(window._management_page, "禁用").click()
     draft = window._management_page.current_items()
     entered = threading.Event()
     release = threading.Event()
@@ -5084,7 +5162,7 @@ def test_review_gui_returns_while_market_lock_is_held(qapp, f12_window, monkeypa
     elif operation == "save":
         window._nav_tabs.setCurrentIndex(1)
         page = window._management_page
-        _market_action(page, "禁用").click()
+        _checklist_action(page, "禁用").click()
         draft = page.current_items()
         with hold_lock():
             _market_action(page, "保存基准").click()
@@ -5194,7 +5272,7 @@ def test_only_market_reload_keeps_document_draft_decision_and_rejects_late_run(
             assert not window._run_button.isEnabled()
             assert "重新加载" in window._scope_label.text()
             window._nav_tabs.setCurrentIndex(1)
-            _market_action(window._management_page, "禁用").click()
+            _checklist_action(window._management_page, "禁用").click()
             draft = window._management_page.current_items()
             reload = _market_action(window, "重新加载基准")
             assert reload.isVisible() and reload.isEnabled()
@@ -5314,7 +5392,7 @@ def test_multiline_legacy_alias_survives_append_and_market_save(f12_window, monk
         _market_action(editor, "保存检查项").click()
 
     QTimer.singleShot(0, append_alias)
-    _market_action(page, "编辑").click()
+    _checklist_action(page, "编辑").click()
     assert window._has_pending_draft()
     monkeypatch.setattr(QMessageBox, "information", lambda *args: None)
     _market_action(page, "保存基准").click()
@@ -5423,7 +5501,7 @@ def test_only_market_busy_reload_invalidates_results_and_keeps_draft(
     assert window._detail_view.toPlainText() and window.results[0].status is CheckStatus.MISSING
     if dirty:
         window._nav_tabs.setCurrentIndex(1)
-        _market_action(window._management_page, "禁用").click()
+        _checklist_action(window._management_page, "禁用").click()
         draft = window._management_page.current_items()
         window._nav_tabs.setCurrentIndex(0)
     if changed:
@@ -5519,7 +5597,7 @@ def test_busy_reload_retry_cannot_confirm_an_unreadable_primary(
     document = _document(_block("body:p0", "最新"))
     window.set_document(document)
     window._nav_tabs.setCurrentIndex(1)
-    _market_action(window._management_page, "禁用").click()
+    _checklist_action(window._management_page, "禁用").click()
     draft = window._management_page.current_items()
     window._nav_tabs.setCurrentIndex(0)
     latest = (_item("latest", "最新"),)
@@ -5583,7 +5661,7 @@ def test_market_save_detects_stale_review_even_without_edits(
     page = window._management_page
     window._nav_tabs.setCurrentIndex(1)
     if dirty:
-        _market_action(page, "禁用").click()
+        _checklist_action(page, "禁用").click()
     draft = page.current_items()
     latest = (_item("latest", "最新"),)
     app.save_market_baseline("UK", latest)
@@ -5640,7 +5718,7 @@ def test_save_cannot_confirm_market_scope(f12_window, qapp, monkeypatch, obstacl
     window._nav_tabs.setCurrentIndex(1)
     page = window._management_page
     if dirty:
-        _market_action(page, "禁用").click()
+        _checklist_action(page, "禁用").click()
     draft = page.current_items()
     if obstacle == "retired":
         app.delete_market(app.prepare_market_deletion("UK"))

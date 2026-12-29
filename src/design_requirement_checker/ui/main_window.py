@@ -500,11 +500,6 @@ class MainWindow(QMainWindow):
         if market is not None:
             self._management_page.set_market_name(self._market_names[market])
         self._pages.addWidget(self._management_page)
-        #: Identity of the baseline snapshot the management page last loaded.
-        #: A different object (set_check_items installs a new tuple) means
-        #: the page's working copy must be re-synced on next activation;
-        #: identical object means unsaved candidates survive tab switches.
-        self._management_source: tuple[CheckItem, ...] | None = self._check_items
         root.addWidget(self._pages, 1)
         self._nav_tabs.currentChanged.connect(self._on_nav_changed)
 
@@ -1042,32 +1037,17 @@ class MainWindow(QMainWindow):
     # --- navigation (prototype: tabs, not a modal utility) -----------------
 
     def _on_nav_changed(self, index: int) -> None:
+        if index == 1:
+            self._management_page.ensure_table()
         self._pages.setCurrentIndex(index)
         self._update_query_actions()
-        if index == 1:
-            self._sync_management_page()
-
-    def _sync_management_page(self) -> None:
-        """Re-sync the management working copy only when the baseline moved.
-
-        ``set_check_items`` installs a new immutable tuple, so identity is the
-        cheap dirty check: same object → the page may hold unsaved candidates
-        that survive tab switches; different object → the working copy is
-        stale and must be rebuilt from the current snapshot.
-        """
-        if self._management_source is not self._check_items:
-            self._management_page.load_items(self._check_items)
-            self._management_source = self._check_items
 
     def _on_management_close(self) -> None:
         """返回文档核查 — leaving the section never publishes anything."""
         self._nav_tabs.setCurrentIndex(0)
 
     def _has_pending_draft(self) -> bool:
-        return (
-            self._management_source is self._check_items
-            and self._management_page.current_items() != self._check_items
-        )
+        return self._management_page.current_items() != self._check_items
 
     def _on_draft_changed(self) -> None:
         if self._has_pending_draft():
@@ -1126,7 +1106,6 @@ class MainWindow(QMainWindow):
                 if not self._save_baseline_snapshot(self._management_page.current_items()):
                     return
                 # The editor stays in the source market if selecting the destination fails.
-                self._management_source = self._check_items
                 self._management_page.show_saved()
         try:
             loaded = application.select_market(destination)
@@ -1207,8 +1186,6 @@ class MainWindow(QMainWindow):
         self.set_check_items(loaded.items or ())
         if changed_market:
             self._reset_query()
-        self._management_page.load_items(self._check_items)
-        self._management_source = self._check_items
         self._management_page.set_market_name(self._market_names[market])
         self.apply_baseline_load(loaded.source, loaded.error)
         self._update_actions()
@@ -1421,7 +1398,6 @@ class MainWindow(QMainWindow):
         """Keep the saved snapshot in sync and confirm the completed write."""
         from PySide6.QtWidgets import QMessageBox
 
-        self._management_source = self._check_items
         QMessageBox.information(
             self,
             "基准保存成功",
@@ -1442,11 +1418,9 @@ class MainWindow(QMainWindow):
         if clicked is save:
             if not self._save_baseline_snapshot(self._management_page.current_items()):
                 return False
-            self._management_source = self._check_items
             return True
         if clicked is discard:
             self._management_page.load_items(self._check_items)
-            self._management_source = self._check_items
             self._update_actions()
             return True
         return False
@@ -2306,7 +2280,6 @@ class MainWindow(QMainWindow):
         check invalidates the previous review. Leaving the section (返回文档核查)
         never saves.
         """
-        self._sync_management_page()
         self._nav_tabs.setCurrentIndex(1)
 
     @application.market_access_without_wait()
@@ -2452,6 +2425,7 @@ class MainWindow(QMainWindow):
         otherwise).
         """
         self._check_items = items
+        self._management_page.load_items(items)
         if baseline_id:
             self._baseline_id = baseline_id
         self._empty_caption.setText(self._empty_state_caption())

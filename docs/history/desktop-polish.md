@@ -73,3 +73,17 @@ gave 149 / 148 pixels at 100% / 125% and 35-pixel aligned market controls.
 The probe uses a child widget to avoid virtual desktop limits. Physical
 monitors and OS window frames are untested. The original Linux header
 assertion now passes. Hosted macOS capacity retries succeeded.
+
+## UX-04
+
+[PR #40](https://github.com/BenSun08/design-requirement-checker/pull/40) merged as [`a8dd647`](https://github.com/BenSun08/design-requirement-checker/commit/a8dd6473163278acf5a7d0323532d1b57e879247).
+[Post-merge CI](https://github.com/BenSun08/design-requirement-checker/actions/runs/52587516488)
+passed on macOS and Windows with Python 3.13.
+
+Chinese guidance covers 25 warning types, import and worker failures,
+startup diagnostics and unknown codes. The checklist footer and tab reflect
+the saved snapshot across restoration, failed saves and market transitions.
+[Windows renders](https://github.com/BenSun08/design-requirement-checker/actions/runs/52572610790)
+kept the compact detail heights. No real-document or usability study was
+run. A synthetic capture before Qt deferred deletion showed overlapping
+old checklist actions after a toggle, to be checked in PERF-02.
