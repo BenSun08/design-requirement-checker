@@ -459,8 +459,11 @@ share the height of the tallest native size hint. The default window is
 - Disable is reversible; delete requires confirmation. Disabled items are
   persisted but excluded from the next run.
 - Add, edit, enable, disable, and confirmed delete update the list and its
-  item count immediately. The page names the action and item and indicates
-  that the changes are pending until Save Baseline (保存基准) succeeds.
+  item count immediately. Edit and toggle keep the affected item selected
+  and preserve the scroll position within the available range. After a
+  deletion select the next row, or the preceding row at the end of the list.
+  The page names the action and item and indicates that the changes are
+  pending until Save Baseline (保存基准) succeeds.
   The tab and checklist footer both show 未保存 while the draft differs
   from the saved snapshot. The marker survives a failed write or cancelled
   switch. Clear it on restoration, explicit discard or successful save,

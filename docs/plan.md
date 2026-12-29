@@ -174,6 +174,13 @@ defines scenarios, independent parity checks and proposed budgets per ID.
 Use the [queue](tasks.md#active-work) for sequencing and authorization.
 Linux probes guide prioritization. Windows claims need matched Windows runs.
 
+The checklist owns its draft and counts before it creates a table. Opening
+the checklist for the first time pays the cost of creating all rows. Later
+edits reuse the cells and buttons indexed by stable item ID. Qt supplies
+the current row after deletions. A new load retires the previous controls
+even when the data has identical values. A save of the same immutable
+items preserves the controls and selection.
+
 ### F11 implementation plan
 
 **Goal.** An engineer can verify the same imported document against separately
