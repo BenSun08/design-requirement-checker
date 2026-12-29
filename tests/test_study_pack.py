@@ -168,7 +168,7 @@ def test_custom_pack_archive_name_does_not_collide_with_other_output(tmp_path, m
     assert second_zip.read_bytes() == b"custom already built"
 
 
-def test_review_authored_study_pack_source_links_resolve():
+def test_review_authored_study_pack_source_links_resolve(tmp_path):
     from scripts.build_study_pack import ARTICLES, read_articles
 
     root = Path(__file__).resolve().parents[1]
@@ -177,10 +177,12 @@ def test_review_authored_study_pack_source_links_resolve():
     assert articles
     assert set(articles) == {f"{s}/{p}.md" for s, pages in SECTIONS.items() for p in pages}
     inventory = inspect_sources(root)
+    listings = source_listings(root, tmp_path, inventory, "test")
     for page, content in articles.items():
         references = re.findall(r"\[\[([^\]]+)\]\]", content)
         assert references, page
         for reference in references:
+            assert reference.partition("::")[0] in listings, (page, reference)
             source_link(reference, inventory, root)
 
 
