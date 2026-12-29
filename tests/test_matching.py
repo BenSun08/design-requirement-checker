@@ -714,6 +714,105 @@ class TestDeterminismAndOrdering:
         assert [r.check_item.item_id for r in results] == ["item-0", "item-1", "item-2"]
 
 
+def test_segment_search_skips_absent_terms_and_restarts_after_gaps(monkeypatch):
+    from dataclasses import replace
+
+    searches = []
+    original = matching_module._find_all
+
+    def observe(norm, needle):
+        searches.append(needle)
+        return original(norm, needle)
+
+    monkeypatch.setattr(matching_module, "_find_all", observe)
+    block = replace(make_block(0, [("DC/DC/DC", False)]), text_gaps=(3,))
+    document = replace(make_document(block), coverage=Coverage.LIMITED, warnings=("omission",))
+    item = make_item("x", "DC/DC", "other", aliases=("absent",))
+    (result,) = verify(document, (item,))
+    assert searches == ["DC/DC"]
+    assert [e.matched_span for e in result.evidence] == [(3, 8)]
+
+
+def test_shared_normalized_terms_preserve_fields_spans_aliases_and_conflicts():
+    phrase = "ALARM (D)"
+    expected = "ALARM (D)延时2s"
+    text = "ALARM　 （D）延时2s。ALARM (D)延时3s"
+    items = (
+        make_item("a", phrase, expected, aliases=("ALARM　 （D）",)),
+        make_item("b", "unused", expected, aliases=(phrase,)),
+    )
+    results = verify(make_document(make_block(0, [(text, False)])), items)
+    assert [r.check_item.item_id for r in results] == ["a", "b"]
+    for result in results:
+        key = result.check_item.item_id
+        assert result.status is CheckStatus.CONFIGURED
+        assert result.comparison_state is ComparisonState.DIFFERENT
+        assert result.comparison_reason == "mixed-comparison-occurrences"
+        assert result.review_reasons == ("conflicting-key-parameters",)
+        assert result.primary_evidence_id == f"{key}@0:0"
+        first, candidate, last = result.evidence
+        assert [e.evidence_id for e in result.evidence] == [f"{key}@0:{i}" for i in range(3)]
+        assert [e.matched_span for e in result.evidence] == [(0, 10), (0, 14), (15, 24)]
+        assert [e.requirement_span for e in result.evidence] == [(0, 14), (0, 14), (15, 28)]
+        assert [e.transformations for e in result.evidence] == [("N1", "N3"), ("N1", "N3"), ()]
+        assert first.conflicting_parameters == ("2s",)
+        assert last.conflicting_parameters == ("3s",)
+        assert candidate.match_type is MatchType.EXPECTED_DESCRIPTION
+        assert candidate.comparison_blocker == "unassociated-expected-description"
+        assert not candidate.conflicting_parameters
+        if key == "a":
+            assert (first.match_type, last.match_type) == (MatchType.NORMALIZED, MatchType.EXACT)
+            assert first.alias_id == last.alias_id == ""
+        else:
+            assert first.match_type is last.match_type is MatchType.ALIAS
+            assert first.alias_id == last.alias_id == "b-alias-0"
+
+
+def test_transformation_reuse_is_scoped_to_one_block(monkeypatch):
+    calls = []
+    original = matching_module._active_rules
+
+    def observe(text):
+        calls.append(text)
+        return original(text)
+
+    monkeypatch.setattr(matching_module, "_active_rules", observe)
+    items = tuple(make_item(str(i), f"unused-{i}", "A(B)") for i in range(3))
+    document = make_document(
+        make_block(0, [("A（B）", False)]),
+        make_block(1, [("A（B）", True)]),
+    )
+    for _ in range(2):
+        calls.clear()
+        for result in verify(document, items):
+            assert [e.transformations for e in result.evidence] == [("N3",), ("N3",)]
+            assert [e.strike_coverage for e in result.evidence] == [
+                StrikeCoverage.NONE,
+                StrikeCoverage.FULL,
+            ]
+        assert calls.count("A（B）") == calls.count("A(B)") == 2
+
+
+def test_equal_visible_text_with_different_omissions_never_shares_spans():
+    from dataclasses import replace
+
+    visible = make_block(0, [("ALARMALARM", False)])
+    omitted = replace(make_block(1, [("ALARMALARM", False)]), text_gaps=(2,))
+    items = (make_item("a", "ALARM"), make_item("b", "ALARM"))
+    for blocks in ((visible, omitted), (omitted, visible)):
+        document = replace(
+            make_document(*blocks), coverage=Coverage.LIMITED, warnings=("omission",)
+        )
+        for result in verify(document, items):
+            by_id = {
+                block.block_id: [
+                    e.matched_span for e in result.evidence if e.block_id == block.block_id
+                ]
+                for block in blocks
+            }
+            assert by_id == {"body:p0": [(0, 5), (5, 10)], "body:p1": [(5, 10)]}
+
+
 class TestCancellation:
     def test_checkpoint_covers_scan_association_classification_and_return(self) -> None:
         calls = {"n": 0}

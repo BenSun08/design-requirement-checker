@@ -687,6 +687,42 @@ class TestVerifyDocument:
         assert outcome.state is VerificationState.CANCELLED
         assert outcome.results == ()  # never a partial completed result set
 
+    def test_cancel_at_each_stage_prevents_the_next_operation_and_publication(self, monkeypatch):
+        from design_requirement_checker import matching
+
+        document = _document(_block("body:p0", "开门"), _block("body:p1", "无关"))
+        items = (_item("a", "开门"), _item("b", "开门"))
+        events = []
+
+        def observe(name):
+            stage = getattr(matching, name)
+
+            def record(*args):
+                events.append(name)
+                return stage(*args)
+
+            monkeypatch.setattr(matching, name, record)
+
+        scan, associate = "_collect_candidates", "_associate_candidates"
+        table, classify = "_associate_table_descriptions", "_classify"
+        for name in (scan, associate, table, classify):
+            observe(name)
+        stages = [scan, scan, associate] * 2 + [table, classify] * 2
+        for stop in range(len(stages) + 1):
+            events.clear()
+            checks = 0
+
+            def cancel():
+                nonlocal checks
+                checks += 1
+                return checks == stop + 1
+
+            outcome = verify_document(document, items, cancel)
+            assert outcome.state is VerificationState.CANCELLED
+            assert outcome.results == ()
+            assert events == stages[:stop]
+            assert checks == stop + 1
+
     def test_cancelled_run_is_distinct_from_all_missing(self) -> None:
         document = _document(_block("body:p0", "无关内容"))
         completed = verify_document(document, (_item("a", "功能"),))

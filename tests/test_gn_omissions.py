@@ -77,6 +77,33 @@ def test_hidden_gn_prefix_blocks_comparison(tmp_path, wrapper, left, hidden, rig
     assert [(e.match_type, e.block_id, e.matched_span) for e in result.evidence] == expected
 
 
+def test_shared_expected_text_preserves_candidates_on_both_sides_of_a_hidden_heading(tmp_path):
+    from dataclasses import replace
+
+    doc = Word()
+    doc.add_paragraph("GN36：ALARM")
+    fixtures.add_interrupted_paragraph(doc, "GN", "37：Other", "", "sdt")
+    _table(doc)
+    doc.add_paragraph("GN38：Other")
+    _table(doc)
+    other = replace(OTHER, expected_description="Delay2s")
+    _, (alarm, linked) = _verify(doc, tmp_path, ALARM, other)
+    _assert_uncertain(alarm)
+    assert linked.status is CheckStatus.CONFIGURED
+    assert linked.comparison_state is ComparisonState.SAME
+    assert linked.primary_evidence_id == "b@6:3"
+    assert [e.evidence_id for e in alarm.evidence] == ["a@0:0", "a@3:1", "a@6:2"]
+    assert [e.evidence_id for e in linked.evidence] == ["b@3:0", "b@4:1", "b@6:2", "b@6:3"]
+    for result in (alarm, linked):
+        assert [
+            (e.block_id, e.matched_span, e.comparison_blocker)
+            for e in result.evidence
+            if e.match_type is MatchType.EXPECTED_DESCRIPTION
+        ] == [
+            (f"t{i}r1c0:table-cell:p0", (0, 7), "unassociated-expected-description") for i in (0, 1)
+        ]
+
+
 def test_intervening_omissions_retain_independent_hits_and_restart_at_visible_heading(tmp_path):
     doc = Word()
     doc.add_paragraph("GN36：ALARM")

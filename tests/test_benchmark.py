@@ -8,7 +8,7 @@ from threading import Event
 import pytest
 
 from design_requirement_checker import application, docx_adapter
-from design_requirement_checker.domain import CheckStatus, ComparisonState
+from design_requirement_checker.domain import CheckStatus, ComparisonState, MatchType
 from scripts import benchmark, benchmark_cases
 from scripts.benchmark_cases import Case, check_results, measure, scale_fixture, serialize_docx
 
@@ -33,6 +33,32 @@ def test_fixture_and_production_verification_have_independent_ground_truth():
         check_results(replace(case, hits=3), outcome)
     with pytest.raises(ValueError, match="count"):
         check_results(replace(case, items=1), outcome)
+
+
+def test_shared_gn_descriptions_retain_all_candidates_and_link_only_the_matching_table():
+    case = Case("verify", 12, 2, hits=5, shared_gn=True)
+    document, items = scale_fixture(case)
+    assert [item.expected_description for item in items] == ["收到有效信号后延时2s允许输出"] * 2
+    outcome = application.verify_document(document, items, Event().is_set)
+    check_results(case, outcome)
+    for index, result in enumerate(outcome.results):
+        assert result.status is CheckStatus.CONFIGURED
+        assert result.comparison_state is ComparisonState.SAME
+        candidates = [e for e in result.evidence if e.match_type is MatchType.EXPECTED_DESCRIPTION]
+        assert [e.location.cell.table_index for e in candidates] == [0, 1]
+        assert all(e.comparison_blocker == "unassociated-expected-description" for e in candidates)
+        (linked,) = (e for e in result.evidence if e.match_type is MatchType.TABLE_DESCRIPTION)
+        assert linked.evidence_id == result.primary_evidence_id
+        assert linked.location.cell.table_index == index
+        assert linked.raw_text == "收到有效信号后延时2s允许输出"
+        assert [
+            e.matched_term
+            for e in result.evidence
+            if e.comparison_blocker == "function-table-locator"
+        ] == [f"延时功能{index:03}控制", f"功能{index}增加延时"]
+    assert benchmark_cases.run_case(case, 1)["evidence_count"] == 10
+    with pytest.raises(ValueError, match="heading and four cells"):
+        scale_fixture(replace(case, blocks=9))
 
 
 @pytest.mark.parametrize("runs", [1, 5])
@@ -60,9 +86,14 @@ def test_warmup_validated_but_excluded_and_p95_uses_nearest_rank(monkeypatch):
     assert benchmark.summarize(list(range(20, 0, -1))) == {"median_ms": 10.5, "p95_ms": 19}
 
 
-@pytest.mark.parametrize("field", ["fixture_sha256", "output_sha256", "ui"])
+@pytest.mark.parametrize("field", ["fixture_sha256", "output_sha256", "evidence_count", "ui"])
 def test_incomparable_results_are_rejected(field):
-    result = {"fixture_sha256": "same", "output_sha256": "same", "ui": {"scale": 1}}
+    result = {
+        "fixture_sha256": "same",
+        "output_sha256": "same",
+        "evidence_count": 2,
+        "ui": {"scale": 1},
+    }
     with pytest.raises(ValueError, match=field):
         benchmark._compare(result, {**result, field: "changed"})
 
@@ -75,6 +106,7 @@ def test_benchmark_uses_fresh_workers_and_separate_memory_samples(monkeypatch, t
         return {
             "fixture_sha256": "source",
             "output_sha256": "result",
+            "evidence_count": 2,
             "ui": None,
             "peak_bytes": 1000 if iterations == 2 else 3000,
             "samples_ms": [1.0] * iterations,
@@ -100,6 +132,7 @@ def test_benchmark_uses_fresh_workers_and_separate_memory_samples(monkeypatch, t
     assert env["smoke_only"] is False
     report = json.loads((destination / "verify-800.json").read_text(encoding="utf-8"))
     assert report["head"]["peak_bytes"] == 1000
+    assert report["head"]["evidence_count"] == report["base"]["evidence_count"] == 2
     assert report["base"]["samples_ms"] == [1.0] * 20
     assert report["change_percent"] == {"median_ms": 0, "p95_ms": 0, "peak_bytes": 0}
     with pytest.raises(SystemExit) as error:

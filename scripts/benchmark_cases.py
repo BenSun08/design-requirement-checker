@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from threading import Event
 from time import perf_counter_ns
@@ -13,13 +13,16 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from design_requirement_checker import application, docx_adapter
 from design_requirement_checker.domain import (
+    BlockType,
     CheckItem,
     CheckItemAlias,
     CheckStatus,
     ComparisonState,
     Coverage,
     Document,
+    DocumentBlock,
     Market,
+    TableCellCoordinates,
 )
 
 
@@ -31,6 +34,7 @@ class Case:
     runs: int = 1
     hits: int = 2
     aliases: int = 0
+    shared_gn: bool = False
 
 
 CASES = {
@@ -40,6 +44,7 @@ CASES = {
     "verify-800": Case("verify", 800, 60),
     "verify-3000": Case("verify", 3000, 100),
     "verify-aliases": Case("verify", 3000, 100, aliases=2),
+    "verify-gn": Case("verify", 3000, 100, hits=103, shared_gn=True),
     "filter-100": Case("filter", 800, 100),
     "filter-300": Case("filter", 800, 300),
     "search-100": Case("search", 800, 100),
@@ -50,10 +55,41 @@ CASES = {
 }
 
 
+_SHARED_DESCRIPTION = "收到有效信号后延时2s允许输出"
+
+
+def _add_gn_tables(blocks: list[DocumentBlock], items: tuple[CheckItem, ...]) -> None:
+    """Each section has two distinct locators and one shared description."""
+    from s6_probe import make_block
+
+    step = len(blocks) // len(items)
+    if step < 5:
+        raise ValueError("Each GN section requires a heading and four cells")
+    for i, item in enumerate(items):
+        start = i * step
+        blocks[start] = make_block(start, [(f"GN{i + 1}：{item.name}", False)])
+        cells = ("名称", "功能描述", item.detection_phrase, _SHARED_DESCRIPTION)
+        for offset, text in enumerate(cells):
+            row, column = divmod(offset, 2)
+            block = make_block(0, [(text, False)])
+            location = replace(
+                block.location,
+                block_id=f"t{i}:r{row}:c{column}:p0",
+                block_type=BlockType.TABLE_CELL_PARAGRAPH,
+                part="table-cell",
+                cell=TableCellCoordinates(i, row, column),
+            )
+            blocks[start + offset + 1] = DocumentBlock(
+                location.block_id, location.block_type, text, block.runs, location
+            )
+
+
 def scale_fixture(case: Case) -> tuple[Document, tuple[CheckItem, ...]]:
     from s6_probe import generate_scale_document
 
-    seeds, blocks = generate_scale_document(case.blocks, case.items, case.hits)
+    seeds, blocks = generate_scale_document(
+        case.blocks, case.items, 0 if case.shared_gn else case.hits
+    )
     items = tuple(
         CheckItem(
             item_id=seed.item_id,
@@ -61,7 +97,9 @@ def scale_fixture(case: Case) -> tuple[Document, tuple[CheckItem, ...]]:
             name=f"延时功能{j:03}控制",
             category="电气控制",
             detection_phrase=seed.detection_phrase,
-            expected_description=seed.expected_description,
+            expected_description=(
+                _SHARED_DESCRIPTION if case.shared_gn else seed.expected_description
+            ),
             aliases=tuple(
                 CheckItemAlias(f"a-{j}-{k}", f"设置第{j}项延迟{k}秒") for k in range(case.aliases)
             ),
@@ -70,6 +108,8 @@ def scale_fixture(case: Case) -> tuple[Document, tuple[CheckItem, ...]]:
     )
     if len(items) != case.items or len(blocks) != case.blocks:
         raise ValueError("Synthetic generator returned the wrong dimensions")
+    if case.shared_gn:
+        _add_gn_tables(blocks, items)
     fingerprint = sha256(repr(blocks).encode()).hexdigest()
     return Document(
         blocks[0].location.document_id, "scale.docx", fingerprint, tuple(blocks), Coverage.COMPLETE
@@ -112,11 +152,12 @@ def check_results(case: Case, outcome: application.VerificationOutcome) -> None:
         or len(outcome.results) != case.items
     ):
         raise ValueError("Unexpected verification state or result count")
+    comparison = ComparisonState.SAME if case.shared_gn else ComparisonState.DIFFERENT
     for i, result in enumerate(outcome.results):
         if (
             result.check_item.item_id != f"item-{i}"
             or result.status is not CheckStatus.CONFIGURED
-            or result.comparison_state is not ComparisonState.DIFFERENT
+            or result.comparison_state is not comparison
             or len(result.evidence) != case.hits
         ):
             raise ValueError(f"Unexpected result or evidence for item {i}")
@@ -280,6 +321,9 @@ def run_case(case: Case, iterations: int) -> dict:
         samples, ui = _ui_samples(case, iterations, document, items, output)
     return {
         "peak_bytes": peak_bytes(),
+        "evidence_count": (
+            sum(len(r.evidence) for r in output.results) if case.operation != "parse" else None
+        ),
         "samples_ms": samples,
         "fixture_sha256": fixture,
         "output_sha256": sha256(repr(output).encode()).hexdigest(),

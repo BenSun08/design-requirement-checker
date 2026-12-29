@@ -24,7 +24,7 @@ if __name__ == "__main__":
 
 from scripts.benchmark_cases import CASES, run_case  # noqa: E402
 
-CHECKS = ("fixture_sha256", "output_sha256", "ui")
+CHECKS = ("fixture_sha256", "output_sha256", "evidence_count", "ui")
 GROUPS = {
     "parse": ("parse",),
     "verify": ("verify",),
@@ -176,9 +176,12 @@ def main() -> None:
             report = {"case": asdict(CASES[name])}
             for key, source in sources.items():
                 result = report[key] = _measure(source, name, args.iterations)
+                count = result["evidence_count"]
+                evidence = f" evidence={count}" if count is not None else ""
                 print(
                     f"{name} {key} {revisions[key][:8]} median={result['median_ms']:.2f} ms "
-                    f"p95={result['p95_ms']:.2f} ms peak={result['peak_bytes'] / 2**20:.2f} MiB",
+                    f"p95={result['p95_ms']:.2f} ms peak={result['peak_bytes'] / 2**20:.2f} MiB"
+                    f"{evidence}",
                     flush=True,
                 )
             if "base" in report:

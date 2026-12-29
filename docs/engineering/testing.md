@@ -84,8 +84,8 @@ by names from `--help`. For a smoke check use `--iterations 1`. Fewer than
 - Each case and revision has its own process. Input generation, ZIP
   timestamp normalization, UI setup and verification of outputs are outside
   the timed operation. Parsing uses in-memory bytes. Verification uses
-  prebuilt domain blocks and a fresh cancellation event. Only synthetic
-  inputs from S6 are reused. All measured code runs on production paths.
+  prebuilt domain blocks and a fresh cancellation event. The S6 probe
+  supplies synthetic inputs. All measured code runs on production paths.
 - Qt defaults to offscreen at 1440 × 900. Apply the app style, use the UK
   market and drain Qt events and deferred deletions three times per action.
   Search alternates full and ten-row results, starting with full after warmup.
@@ -108,6 +108,49 @@ Inspect both the job log and the JSON artifact. Offscreen Windows measurements
 do not establish native display latency, deployment or historical accuracy.
 Record both revisions, samples, failures, exclusions and unresolved gaps in
 the PR. Keep local reports out of Git.
+
+### Matching profiles
+
+The `verify` group times 800 blocks × 60 items without aliases and
+3,000 × 100 with zero or two aliases, each with two hits per item.
+The `verify-gn` stress case has 3,000 blocks, 100 distinct GN headings
+and one description repeated in all 100 tables. Each item has two identity hits, one linked
+cell and 100 independent description hits. Check the reported
+`evidence_count` separately from the number of scans. The paired runner
+rejects different evidence counts or full output hashes.
+
+For attribution, run this Python snippet from the checkout root with
+the project interpreter. Each case warms once and profiles one call.
+Use the same fixture generator for both source revisions. Use unprofiled
+paired timings for performance claims.
+
+```python
+import sys
+from cProfile import Profile
+from pstats import Stats
+from threading import Event
+
+sys.path.insert(0, "tests")
+from design_requirement_checker.application import verify_document
+from scripts.benchmark_cases import CASES, check_results, scale_fixture
+
+for name in ("verify-3000", "verify-aliases", "verify-gn"):
+    case = CASES[name]
+    document, items = scale_fixture(case)
+    reference = verify_document(document, items, Event().is_set)
+    check_results(case, reference)
+    profile = Profile()
+    measured = profile.runcall(verify_document, document, items, Event().is_set)
+    assert measured == reference
+    print(name, sum(len(r.evidence) for r in measured.results))
+    Stats(profile).sort_stats("cumulative").print_stats("matching.py|method 'find'")
+```
+
+Compare candidate collection, segmented search (`_find_all`), block and
+table association, and classification. Cumulative times overlap. The
+membership test for absent terms is included in candidate collection.
+A positive check still requires segmented search across visible text.
+Every case with 3,000 blocks and 100 items has 303,201 cancellation checks.
 
 ## Synthetic review layouts
 
