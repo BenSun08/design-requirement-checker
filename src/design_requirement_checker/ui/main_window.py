@@ -66,7 +66,6 @@ from design_requirement_checker.domain import (
     Coverage,
     Document,
     DocumentBlock,
-    DocumentLocation,
     Market,
     MatchEvidence,
     MatchType,
@@ -76,6 +75,17 @@ from design_requirement_checker.domain import (
 )
 from design_requirement_checker.ui import style
 from design_requirement_checker.ui.checklist_page import ChecklistPage
+from design_requirement_checker.ui.detail_sections import DetailSections
+from design_requirement_checker.ui.evidence import (
+    MATCH_TYPE_LABELS,
+    EvidenceLocations,
+    EvidencePage,
+    cell_path_text,
+    occurrence_comparison,
+)
+from design_requirement_checker.ui.evidence import (
+    format_location as format_location,
+)
 from design_requirement_checker.ui.market_dialog import MarketDialog
 from design_requirement_checker.ui.messages import import_failure_text, verification_failure_text
 from design_requirement_checker.ui.notices import CoverageNotice, open_details
@@ -95,15 +105,6 @@ class _VerificationScope:
     saved_baseline: BaselineLoadResult | None
     rule_revision: str
 
-
-_MATCH_TYPE_LABELS = {
-    MatchType.EXACT: "精确匹配",
-    MatchType.NORMALIZED: "规范化匹配",
-    MatchType.ALIAS: "别名匹配",
-    MatchType.FUNCTION_NAME: "功能名称匹配",
-    MatchType.EXPECTED_DESCRIPTION: "预期要求匹配",
-    MatchType.TABLE_DESCRIPTION: "功能描述表格关联",
-}
 
 # UI-only mapping of review reason and reminder tokens to Chinese text.
 _REASON_LABELS: dict[str, str] = {
@@ -156,66 +157,6 @@ class UiState(Enum):
     COMPLETED = "completed"
     CANCELLED = "cancelled"
     FAILED = "failed"
-
-
-def _cell_path_text(location: DocumentLocation) -> str:
-    """One-based table-cell path of a location, without the paragraph index."""
-    cells = [*location.ancestor_path]
-    if location.cell is not None:
-        cells.append(location.cell)
-    return " › ".join(
-        f"表{c.table_index + 1} · 行{c.row_index + 1} · 单元格{c.column_index + 1}" for c in cells
-    )
-
-
-def format_location(location: DocumentLocation) -> str:
-    """Human-readable one-based location; domain coordinates are zero-based."""
-    if location.part == "body":
-        return f"正文 · 段{location.paragraph_index + 1}"
-    return f"{_cell_path_text(location)} · 段{location.paragraph_index + 1}"
-
-
-def _evidence_location_groups(evidence: tuple[MatchEvidence, ...]) -> list[list[int]]:
-    """Group overlapping source spans and hits within a linked description cell."""
-    cell_anchors: dict[str, int] = {}
-    for index, entry in enumerate(evidence):
-        if entry.match_type is MatchType.TABLE_DESCRIPTION:
-            cell_anchors[entry.block_id] = index
-            for paragraph in entry.additional_cell_paragraphs:
-                cell_anchors[paragraph.block_id] = index
-    groups: dict[int, list[int]] = {}
-    previous_block = ""
-    group_start = 0
-    group_end = 0
-    for index, entry in enumerate(evidence):
-        anchor = cell_anchors.get(entry.block_id)
-        if anchor is None:
-            start, end = entry.requirement_span
-            if entry.block_id != previous_block or start >= group_end:
-                previous_block, group_start, group_end = entry.block_id, index, end
-            else:
-                group_end = max(group_end, end)
-            anchor = group_start
-        groups.setdefault(anchor, []).append(index)
-    return list(groups.values())
-
-
-def _occurrence_comparison(entry: MatchEvidence) -> str:
-    if entry.comparison_state is ComparisonState.SAME:
-        return "完整匹配"
-    if entry.comparison_state is ComparisonState.DIFFERENT:
-        return "描述有差异"
-    if entry.comparison_blocker == "no-associated-requirement-content":
-        return "描述不足"
-    return "未比较描述"
-
-
-_OCCURRENCE_STRIKE_LABELS = {
-    StrikeCoverage.NONE: "有效",
-    StrikeCoverage.FULL: "已划除",
-    StrikeCoverage.PARTIAL: "部分划线",
-    StrikeCoverage.UNKNOWN: "划线格式未知",
-}
 
 
 def _format_run_html(run: TextRun) -> str:
@@ -356,7 +297,7 @@ def format_blocks_html(document: Document) -> str:
             if location.cell is None or (location.ancestor_path, location.cell) != cell_key:
                 break
             group_end += 1
-        parts.append(f"<p><b>{html.escape(_cell_path_text(block.location))}</b></p>")
+        parts.append(f"<p><b>{html.escape(cell_path_text(block.location))}</b></p>")
         for cell_block in blocks[index:group_end]:
             runs_html = _format_preview_block(cell_block)
             parts.append(
@@ -467,6 +408,8 @@ class MainWindow(QMainWindow):
             raise ValueError(f"unknown baseline_load_state: {baseline_load_state!r}")
         self._baseline_load_state: str = baseline_load_state
         self._document: Document | None = None
+        self._block_positions: dict[str, int] = {}
+        self._locations: dict[str, EvidenceLocations] = {}
         self._results: tuple[CheckResult, ...] = ()
         self._state: UiState = UiState.EMPTY
         #: Monotonic operation generation; workers complete only when their
@@ -529,8 +472,8 @@ class MainWindow(QMainWindow):
         self._close_requested = False
         self._closing_draft_prompt = False
         self._detail_result: CheckResult | None = None
-        self._evidence_index: int = 0
-        self._show_evidence_hits = False
+        self._evidence_page: EvidencePage | None = None
+        self._detail_sections: DetailSections | None = None
         self._update_actions()
 
     # --- shell: header, navigation, pages (prototype parity) ----------------
@@ -985,6 +928,7 @@ class MainWindow(QMainWindow):
         detail_layout.setSpacing(0)
         self._detail_view = QTextBrowser()
         self._detail_view.setOpenExternalLinks(False)
+        self._detail_view.setOpenLinks(False)
         self._detail_view.setObjectName("detailView")
         self._detail_view.setStyleSheet(
             f"#detailView {{ border: 0; background: {style.CARD}; padding: 0; }}"
@@ -1478,6 +1422,7 @@ class MainWindow(QMainWindow):
         """Replace the current document; clears results and invalidates ops."""
         self._op_generation += 1
         self._document = document
+        self._block_positions = {block.block_id: i for i, block in enumerate(document.blocks)}
         self._clear_verification_results()
         self._state = UiState.READY
         self._show_document(document)
@@ -1496,6 +1441,7 @@ class MainWindow(QMainWindow):
         """Apply results only if the generation is still current."""
         if generation != self._op_generation:
             return False
+        self._locations.clear()
         self._results = tuple(results)
         self._state = UiState.COMPLETED
         self._result_list.set_results(self._results)
@@ -1612,9 +1558,7 @@ class MainWindow(QMainWindow):
         self._no_matches.setVisible(count == 0)
         self._result_list.setVisible(count > 0)
         if not count:
-            self._detail_result = None
-            self._evidence_index = 0
-            self._show_evidence_hits = False
+            self._reset_detail()
             self._detail_view.setHtml(
                 f'<p style="color: {style.MUTED}">没有符合条件的检查项。</p>'
                 f'<p style="color: {style.MUTED}">调整筛选或搜索词可重新显示结果。</p>'
@@ -1636,150 +1580,83 @@ class MainWindow(QMainWindow):
             return
         self._show_detail(result)
 
+    def _reset_detail(self) -> None:
+        self._detail_result = None
+        self._evidence_page = None
+        self._detail_sections = None
+
+    @property
+    def _evidence_index(self) -> int:
+        return self._evidence_page.index if self._evidence_page else 0
+
+    @property
+    def _show_evidence_hits(self) -> bool:
+        return self._evidence_page is not None and self._evidence_page.expanded
+
     def _show_detail(self, result: CheckResult) -> None:
+        self._reset_detail()
         self._detail_result = result
-        self._show_evidence_hits = False
-        self._evidence_index = next(
-            (
-                i
-                for i, evidence in enumerate(result.evidence)
-                if evidence.evidence_id == result.primary_evidence_id
-            ),
-            0,
+        title = self._detail_title_html(result)
+        reasons = self._review_reasons_html(result)
+        if not result.evidence or result.status is CheckStatus.MISSING:
+            self._detail_view.setHtml(title + self._comparison_html(result, None, None) + reasons)
+            return
+        item_id = result.check_item.item_id
+        locations = self._locations.get(item_id)
+        if locations is None or locations.result is not result:
+            locations = EvidenceLocations(result)
+            self._locations[item_id] = locations
+        self._evidence_page = EvidencePage(locations)
+        self._detail_sections = DetailSections(
+            self._detail_view, title, reasons + f"<p>{locations.summary}</p>"
         )
-        self._render_detail()
+        self._render_selection()
 
     def _select_evidence(self, index: int) -> None:
-        if self._detail_result is None:
-            return
-        if 0 <= index < len(self._detail_result.evidence):
-            self._evidence_index = index
-            self._render_detail()
+        self._on_evidence_anchor(QUrl(f"evidence:{index}"))
 
     def _on_evidence_anchor(self, url: QUrl) -> None:
-        scheme, _, value = url.toString().partition(":")
-        if scheme == "evidence-details" and value == "toggle":
-            scrollbar = self._detail_view.verticalScrollBar()
-            position = scrollbar.value()
-            self._show_evidence_hits = not self._show_evidence_hits
-            self._render_detail()
-            scrollbar.setValue(position)
-        elif scheme in ("evidence", "evidence-location") and value.isdigit():
-            if scheme == "evidence-location":
-                self._show_evidence_hits = False
-            self._select_evidence(int(value))
-
-    def _evidence_locations_html(self, evidence: tuple[MatchEvidence, ...]) -> str:
-        groups = _evidence_location_groups(evidence)
-        representatives = [
-            max(
-                group,
-                key=lambda i: (
-                    evidence[i].match_type is MatchType.TABLE_DESCRIPTION,
-                    evidence[i].comparison_state is ComparisonState.SAME,
-                    evidence[i].comparison_state is ComparisonState.DIFFERENT,
-                    evidence[i].match_type is not MatchType.EXPECTED_DESCRIPTION,
-                ),
-            )
-            for group in groups
-        ]
-        locations: list[tuple[list[int], int]] = []
-        locator_hits: list[tuple[list[int], int]] = []
-        for group, index in zip(groups, representatives, strict=True):
-            entry = evidence[index]
-            if (
-                entry.match_type is MatchType.EXPECTED_DESCRIPTION
-                or entry.comparison_blocker == "function-table-locator"
-            ):
-                locator_hits.append((group, index))
-            else:
-                locations.append((group, index))
-        entries = [evidence[i] for _, i in locations]
-        totals = (
-            ("完整匹配", sum(e.comparison_state is ComparisonState.SAME for e in entries)),
-            ("描述有差异", sum(e.comparison_state is ComparisonState.DIFFERENT for e in entries)),
-            ("已划除", sum(e.strike_coverage is StrikeCoverage.FULL for e in entries)),
-        )
-        summary = [f"相关位置 {len(locations)} 处"]
-        summary.extend(f"{label} {count} 处" for label, count in totals if count)
-        rows = ["<tr><th>位置</th><th>原文状态</th><th>本处比较</th></tr>"]
-        for row_index, (group, index) in enumerate(locations + locator_hits):
-            if row_index == len(locations):
-                rows.append(f'<tr><th colspan="3">定位与候选 {len(locator_hits)} 处</th></tr>')
-            entry = evidence[index]
-            location = html.escape(format_location(entry.location))
-            strike = _OCCURRENCE_STRIKE_LABELS[entry.strike_coverage]
-            if entry.strike_coverage is StrikeCoverage.NONE:
-                if entry.ambiguous or entry.match_type is MatchType.EXPECTED_DESCRIPTION:
-                    strike = "待确认归属"
-                elif entry.comparison_blocker == "function-table-locator":
-                    strike = "仅用于定位"
-            comparison = _occurrence_comparison(entry)
-            if entry.conflicting_parameters:
-                values = html.escape("、".join(entry.conflicting_parameters))
-                comparison += f"<br>参数不一致（{values}）"
-            current = self._evidence_index in group
-            row_style = f' bgcolor="{style.CONTEXT_CURRENT}"' if current else ""
-            rows.append(
-                f"<tr{row_style}>"
-                f'<td><a href="evidence-location:{index}">{location}</a></td>'
-                f"<td>{strike}</td><td>{comparison}</td></tr>"
-            )
-            if current and len(group) > 1:
-                toggle = (
-                    "收起本处命中记录"
-                    if self._show_evidence_hits
-                    else f"展开本处 {len(group)} 条命中记录"
-                )
-                hit_details = f'<a href="evidence-details:toggle">{toggle}</a>'
-                if self._show_evidence_hits:
-                    links = " · ".join(
-                        f'<a href="evidence:{i}">{_MATCH_TYPE_LABELS[evidence[i].match_type]}</a>'
-                        for i in group
-                    )
-                    hit_details += f"<br>{links}"
-                rows.append(f'<tr><td colspan="3">{hit_details}</td></tr>')
-        return (
-            f"<p>{' · '.join(summary)}</p>"
-            '<table width="100%" cellspacing="0" cellpadding="5" border="1">'
-            + "".join(rows)
-            + "</table>"
-        )
-
-    def _render_detail(self) -> None:
-        """Render the selected result as the prototype .detail-pane.
-
-        Show the overall result, the selected source comparison, the
-        occurrence list and the original source context.
-        """
-        result = self._detail_result
-        if result is None:
+        page = self._evidence_page
+        sections = self._detail_sections
+        if page is None or sections is None:
             return
-        item = result.check_item
-        evidence = result.evidence
-        selected = (
-            evidence[self._evidence_index] if 0 <= self._evidence_index < len(evidence) else None
-        )
-        comparison_source = selected.description_source_text if selected is not None else ""
-        source_html = _multiline_html(comparison_source)
-        blocks = self._document.blocks if self._document is not None else ()
-        source_index = None
-        if selected is not None:
-            source_index = next(
-                (i for i, block in enumerate(blocks) if block.location == selected.location), None
-            )
-        actual_text = selected.requirement_text if selected is not None else ""
-        if selected is not None and (
-            selected.match_type is MatchType.TABLE_DESCRIPTION
-            or selected.comparison_state is ComparisonState.SAME
+        previous = page.index
+        if not page.follow(url.toString()):
+            return
+        if page.index != previous:
+            self._render_selection()
+            return
+        scrollbar = self._detail_view.verticalScrollBar()
+        position = scrollbar.value()
+        sections.locations.replace(page.html())
+        scrollbar.setValue(position)
+
+    def _render_selection(self) -> None:
+        page = self._evidence_page
+        sections = self._detail_sections
+        if page is None or sections is None:
+            return
+        result = page.locations.result
+        selected = result.evidence[page.index]
+        source_index = self._block_positions.get(selected.block_id)
+        if source_index is not None and (
+            self._document is None
+            or self._document.blocks[source_index].location != selected.location
         ):
-            actual_text = comparison_source
-        show_difference = (
-            selected is not None and selected.comparison_state is ComparisonState.DIFFERENT
+            source_index = None
+        context = (
+            f"<p>位置：{html.escape(format_location(selected.location))}</p>"
+            f'<p style="color: {style.MUTED}; font-size: 12px">'
+            "匹配方式不等于工程结论，请人工核实。</p>"
         )
-        match_method = (
-            _MATCH_TYPE_LABELS.get(selected.match_type, "") if selected is not None else ""
-        )
+        if source_index is not None:
+            context += self._source_context_html(selected, source_index)
+        sections.update(self._comparison_html(result, selected, source_index), page.html(), context)
+        self._detail_view.verticalScrollBar().setValue(0)
+
+    @staticmethod
+    def _detail_title_html(result: CheckResult) -> str:
+        item = result.check_item
         comparison_text = COMPARISON_LABELS.get(result.comparison_state, "未比较描述")
         status_text = result_status(result)
         status_color = style.status_color(status_text)
@@ -1800,9 +1677,31 @@ class MainWindow(QMainWindow):
         ]
 
         parts.append(f'<p style="color: {style.MUTED}">总体描述比较 · <b>{comparison_text}</b></p>')
+        return "".join(parts)
+
+    def _comparison_html(
+        self, result: CheckResult, selected: MatchEvidence | None, source_index: int | None
+    ) -> str:
+        item = result.check_item
+        comparison_source = selected.description_source_text if selected is not None else ""
+        source_html = _multiline_html(comparison_source)
+        blocks = self._document.blocks if self._document is not None else ()
+        actual_text = selected.requirement_text if selected is not None else ""
+        if selected is not None and (
+            selected.match_type is MatchType.TABLE_DESCRIPTION
+            or selected.comparison_state is ComparisonState.SAME
+        ):
+            actual_text = comparison_source
+        show_difference = (
+            selected is not None and selected.comparison_state is ComparisonState.DIFFERENT
+        )
+        match_method = (
+            MATCH_TYPE_LABELS.get(selected.match_type, "") if selected is not None else ""
+        )
+        parts: list[str] = []
         if selected is not None:
             parts.append(
-                f"<p>当前所选位置 · <b>{_occurrence_comparison(selected)}</b> · {match_method}</p>"
+                f"<p>当前所选位置 · <b>{occurrence_comparison(selected)}</b> · {match_method}</p>"
             )
 
         # .comparison — expected vs actual side by side.
@@ -1872,6 +1771,11 @@ class MainWindow(QMainWindow):
                 "<br>功能已出现但描述不同，请人工核实订单要求。</td></tr></table>"
             )
 
+        return "".join(parts)
+
+    @staticmethod
+    def _review_reasons_html(result: CheckResult) -> str:
+        parts: list[str] = []
         if result.comparison_reason:
             reason_text = _COMPARISON_REASON_LABELS.get(
                 result.comparison_reason, result.comparison_reason
@@ -1893,23 +1797,7 @@ class MainWindow(QMainWindow):
                 "<p>未配置是检测结果，不代表已确认无需配置。</p>"
                 f'<p style="color: {style.MUTED}">没有匹配证据，因此不显示虚构的原文位置。</p>'
             )
-        elif evidence:
-            parts.append(self._evidence_locations_html(evidence))
-            if selected is not None:
-                parts.append(f"<p>位置：{html.escape(format_location(selected.location))}</p>")
-            parts.append(
-                f'<p style="color: {style.MUTED}; font-size: 12px">'
-                "匹配方式不等于工程结论，请人工核实。</p>"
-            )
-
-        if (
-            selected is not None
-            and source_index is not None
-            and result.status is not CheckStatus.MISSING
-        ):
-            parts.append(self._source_context_html(selected, source_index))
-
-        self._detail_view.setHtml("".join(parts))
+        return "".join(parts)
 
     def _source_context_html(self, evidence: MatchEvidence, idx: int) -> str:
         """Rebuild the prototype .context block from the current document.
@@ -2451,9 +2339,8 @@ class MainWindow(QMainWindow):
         self._result_list.show()
         self._no_matches.hide()
         self._visible_count_label.setText("")
-        self._detail_result = None
-        self._evidence_index = 0
-        self._show_evidence_hits = False
+        self._locations.clear()
+        self._reset_detail()
         self._detail_view.clear()
 
     def _confirm_verification_baseline(self) -> bool:
@@ -2575,6 +2462,7 @@ class MainWindow(QMainWindow):
 
     def _clear_import_context(self) -> None:
         self._document = None
+        self._block_positions.clear()
         self._clear_verification_results()
         self._reset_query()
         self._summary_label.clear()

@@ -1870,6 +1870,205 @@ class TestReviewPosition:
         assert window._detail_view.verticalScrollBar().value() == 0
 
 
+def _paged_result(count=300):
+    blocks = tuple(_block(f"body:p{i}", f"要求{i + 1}号") for i in range(count))
+    evidence = tuple(
+        _evidence(evidence_id=f"hit{i}", requirement_text=b.text, block_id=b.block_id)
+        for i, b in enumerate(blocks)
+    )
+    return _document(*blocks), _result_with_evidence(
+        "a", status=CheckStatus.CONFIGURED, evidence=evidence
+    )
+
+
+def _follow_link(view, link):
+    assert f'href="{link}"' in view.toHtml()
+    view.anchorClicked.emit(QUrl(link))
+
+
+class TestEvidencePaging:
+    def test_every_position_is_linked_once_and_selection_survives_browsing(self, qapp):
+        import re
+
+        document, result = _paged_result()
+        window = MainWindow(check_items=(result.check_item,))
+        window.set_document(document)
+        assert window.complete_verification(window.start_verification(), (result,))
+        view = window._detail_view
+        title = view.document().find("name-a")
+        comparison = view.document().find("实际需求：要求1号")
+        context = view.document().find("当前 · 匹配位置")
+        for page in range(25):
+            if page:
+                _follow_link(view, f"evidence-page:{page}")
+            ids = re.findall(r'href="evidence-location:(\d+)"', view.toHtml())
+            assert list(map(int, ids)) == list(range(page * 12, page * 12 + 12))
+            assert "相关位置 300 处" in view.toPlainText()
+            assert window._evidence_index == 0
+        assert "位置 289–300 / 300" in view.toPlainText()
+        assert "下一页" not in view.toPlainText()
+        assert "返回所选" in view.toPlainText()
+        assert comparison.selectedText() == "实际需求：要求1号"
+        assert context.selectedText() == "当前 · 匹配位置"
+        _follow_link(view, "evidence-location:299")
+        assert "实际需求：要求300号" in view.toPlainText()
+        assert "要求299号" in view.toPlainText() and "下一段" not in view.toPlainText()
+        assert "返回所选" not in view.toPlainText()
+        _follow_link(view, "evidence-page:0")
+        _follow_link(view, "evidence-location:11")
+        _follow_link(view, "evidence-page:1")
+        _follow_link(view, "evidence-location:12")
+        text = view.toPlainText()
+        assert "实际需求：要求13号" in text
+        assert "要求12号" in text and "要求14号" in text and "要求300号" not in text
+        assert title.selectedText() == "name-a"
+        assert view.document().blockCount() < 100
+        window.close()
+
+    def test_mouse_click_on_next_page_preserves_comparison_scroll_and_filter(self, qapp):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+
+        document, result = _paged_result(13)
+        window = MainWindow(check_items=(result.check_item,))
+        window.set_document(document)
+        assert window.complete_verification(window.start_verification(), (result,))
+        window.resize(1024, 600)
+        window.show()
+        view = window._detail_view
+        qapp.processEvents()
+        cursor = view.document().find("下一页")
+        assert not cursor.isNull()
+        cursor.setPosition(cursor.selectionStart())
+        view.setTextCursor(cursor)
+        view.ensureCursorVisible()
+        qapp.processEvents()
+        point = view.cursorRect(cursor).center() + QPoint(3, 0)
+        assert view.anchorAt(point) == "evidence-page:1"
+        position = view.verticalScrollBar().value()
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+        window._search_input.setText("name-a")
+        qapp.processEvents()
+        assert view.verticalScrollBar().value() == position
+        assert "位置 13 / 13" in view.toPlainText()
+        assert "实际需求：要求1号" in view.toPlainText()
+        _follow_link(view, "evidence-page:0")
+        assert "位置 1–12 / 13" in view.toPlainText()
+        window.close()
+
+    def test_large_group_keeps_absolute_hit_indices_and_late_primary(self, qapp):
+        from dataclasses import replace
+
+        document, result = _paged_result(13)
+        repeated = tuple(
+            replace(result.evidence[-1], evidence_id=f"alias{i}", match_type=MatchType.ALIAS)
+            for i in range(24)
+        )
+        result = replace(result, evidence=result.evidence + repeated, primary_evidence_id="alias23")
+        window = MainWindow(check_items=(result.check_item,))
+        window.set_document(document)
+        window._show_detail(result)
+        view = window._detail_view
+        assert "位置 13 / 13" in view.toPlainText()
+        assert "展开本处 25 条命中记录" in view.toPlainText()
+        _follow_link(view, "evidence-details:toggle")
+        assert "命中 25 / 25" in view.toPlainText()
+        assert 'href="evidence:36"' in view.toHtml()
+        assert 'href="evidence:35"' not in view.toHtml()
+        _follow_link(view, "evidence-hit-page:0")
+        assert "命中 1–12 / 25" in view.toPlainText()
+        assert window._evidence_index == 36
+        _follow_link(view, "evidence:12")
+        assert "精确匹配" in view.toPlainText().split("预期要求 · 检查基准")[0]
+        _follow_link(view, "evidence-hit-page:1")
+        _follow_link(view, "evidence:24")
+        assert result.evidence[window._evidence_index].evidence_id == "alias11"
+        assert "别名匹配" in view.toPlainText().split("预期要求 · 检查基准")[0]
+        assert "收起本处命中记录" in view.toPlainText()
+        _follow_link(view, "evidence-location:12")
+        assert window._evidence_index == 12
+        assert "收起本处命中记录" not in view.toPlainText()
+        window.close()
+
+    def test_candidates_follow_requirements_and_keep_their_source_indices(self, qapp):
+        from dataclasses import replace
+
+        document, result = _paged_result(26)
+        hits = tuple(
+            replace(entry, match_type=MatchType.EXPECTED_DESCRIPTION) if i % 2 == 0 else entry
+            for i, entry in enumerate(result.evidence)
+        )
+        window = MainWindow(check_items=(result.check_item,))
+        window.set_document(document)
+        window._show_detail(replace(result, evidence=hits))
+        view = window._detail_view
+        text = view.toPlainText()
+        assert "相关位置 13 处" in text and "定位与候选 13 处" in text
+        assert "另有 13 处定位与候选" in text
+        assert text.index("正文 · 段26") < text.index("定位与候选 13 处")
+        _follow_link(view, "evidence-page:2")
+        assert "定位与候选 13 处" in view.toPlainText()
+        _follow_link(view, "evidence-location:24")
+        assert "候选原文：要求25号" in view.toPlainText()
+        _follow_link(view, "evidence-page:0")
+        _follow_link(view, "evidence-location:1")
+        assert "实际需求：要求2号" in view.toPlainText()
+        window.close()
+
+    def test_indices_are_reused_in_scope_and_retired_on_replacement(self, qapp, monkeypatch):
+        from dataclasses import replace
+
+        from design_requirement_checker.ui import evidence
+
+        original = evidence._evidence_location_groups
+        calls = []
+
+        def group(hits):
+            calls.append(len(hits))
+            return original(hits)
+
+        monkeypatch.setattr(evidence, "_evidence_location_groups", group)
+        document, result = _paged_result(14)
+        other = _result_with_evidence("b", status=CheckStatus.CONFIGURED, evidence=(_evidence(),))
+        window = MainWindow(check_items=(result.check_item, other.check_item))
+        window.set_document(document)
+        assert window.complete_verification(window.start_verification(), (result, other))
+        view = window._detail_view
+        edits = QSignalSpy(view.document().contentsChanged)
+        for link in (
+            "evidence-location:0",
+            "evidence:14",
+            "evidence:-1",
+            "evidence:" + "1" * 5000,
+            "evidence-details:toggle",
+            "evidence-page:2",
+            "evidence-hit-page:1",
+            "unknown:2",
+        ):
+            view.anchorClicked.emit(QUrl(link))
+        assert edits.count() == 0
+        window._select_evidence(13)
+        _select_row(window, 1)
+        _select_row(window, 0)
+        assert calls == [14, 1]
+        assert window._evidence_index == 0
+        assert window.complete_verification(window.start_verification(), (result,))
+        assert calls == [14, 1, 14]
+        target = _block("body:p13", "新文档")
+        window.set_document(_document(target, _block("body:p14", "新后文")))
+        assert not window._locations
+        hit = _evidence(block_id=target.block_id, requirement_text=target.text)
+        window._show_detail(replace(result, evidence=(hit,), primary_evidence_id=hit.evidence_id))
+        assert "上一段" not in view.toPlainText()
+        assert "新后文" in view.toPlainText() and "要求14号" not in view.toPlainText()
+        stale = replace(hit, location=replace(hit.location, paragraph_index=0))
+        window._show_detail(replace(result, evidence=(stale,)))
+        assert "原文上下文" not in view.toPlainText()
+        window._clear_import_context()
+        assert not window._block_positions and not window._locations
+        window.close()
+
+
 class TestMultiEvidence:
     def test_occurrence_list_shows_individual_comparisons_and_conflicting_values(
         self, qapp, tmp_path
