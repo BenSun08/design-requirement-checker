@@ -65,6 +65,8 @@ dist/
 *.egg-info/
 .eggs/
 wheels/
+wheelhouse/
+offline-dev-bundle/
 
 # PyInstaller generated temporary files
 # NOTE:
@@ -91,6 +93,8 @@ release/
 # Application runtime data directory
 runtime/
 runtime-data/
+baseline.json
+/markets/
 
 # Temporary application files
 tmp/
@@ -207,7 +211,8 @@ screenshots/
 samples/private/
 samples/local/
 
-# User-imported DOCX files
+# Source documents stay local. Generate synthetic cases with tests/fixture_factory.py.
+*.[dD][oO][cC][xX]
 imports/
 
 # Temporary exported documents
@@ -221,8 +226,12 @@ exports/
 # Real/sanitized historical DOCX and the working manifest stay local unless
 # explicitly approved for commit. Only examples/templates are versioned.
 validation/corpus-local/
-validation/manifest.json
-validation/reports/latest-results.json
+validation/manifest*.json
+!validation/manifest.example.json
+validation/labels/*
+!validation/labels/example.json
+validation/reports/*
+!validation/reports/.gitkeep
 
 
 # ============================================================
