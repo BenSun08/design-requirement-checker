@@ -57,7 +57,8 @@ shared [debug launch](../../.vscode/launch.json) uses the editor's selected inte
 
 Keep the canonical [authority order](../constitution.md#2-source-of-truth-hierarchy).
 Route each fact to one owner and link from other pages. Preserve the bilingual
-README and maintain project guidance in English.
+README and maintain project guidance in English. Obtain owner approval
+before introducing a documentation generator or a new documentation dependency.
 
 | Material | Location |
 | --- | --- |

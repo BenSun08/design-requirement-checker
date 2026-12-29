@@ -54,6 +54,8 @@ def test_private_files_stay_local_and_synthetic_templates_remain_available():
         "validation/reports/.gitkeep",
     }
     assert all((ROOT / path).is_file() for path in public)
+    # A forced add bypasses check-ignore. Also guard the actual index.
+    assert not _git("ls-files", "--cached", "--ignored", "--exclude-per-directory=.gitignore")
     assert _git("check-ignore", "--no-index", "--", *sorted(private | public)) == private
 
 
@@ -118,11 +120,17 @@ def test_work_queue_covers_plan_once_and_dependencies_precede_consumers():
     assert seen == set(ids)
 
 
+def _events(workflow: str) -> set[str]:
+    # Repository workflows use a top-level on block with one event per line.
+    body = workflow.split("\non:\n", 1)[1]
+    section = re.split(r"(?m)^[^\s#]", body, maxsplit=1)[0]
+    return {line.split("#", 1)[0].strip() for line in section.splitlines()} - {""}
+
+
 def test_source_ci_covers_both_targets_and_keeps_builds_manual():
     workflows = ROOT / ".github/workflows"
     source = (workflows / "ci.yml").read_text(encoding="utf-8")
-    events = source.split("\non:\n", 1)[1].split("\n\n", 1)[0]
-    assert set(events.split()) == {"push:", "pull_request:"}
+    assert _events(source) == {"push:", "pull_request:"}
     for os in ("macos-latest", "windows-latest"):
         assert f"- {os}" in source
     assert 'python-version: "3.13"' in source
@@ -132,4 +140,4 @@ def test_source_ci_covers_both_targets_and_keeps_builds_manual():
     assert "run: python -m pytest -q\n" in source
     for name in ("build-windows", "build-offline-dev-bundle", "build-repository-study-pack"):
         build = (workflows / f"{name}.yml").read_text(encoding="utf-8")
-        assert build.split("\non:\n", 1)[1].split("\n\n", 1)[0].strip() == "workflow_dispatch:"
+        assert _events(build) == {"workflow_dispatch:"}

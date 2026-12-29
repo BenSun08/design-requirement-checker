@@ -415,8 +415,9 @@ default window is 1440 × 900 with a 1024 × 600 minimum.
 - Keyboard: Up/Down/Enter row navigation, Ctrl+F search focus, dialog focus
   trap with Escape.
 - UI lifecycle: EMPTY / IMPORTING / READY / VERIFYING / COMPLETED /
-  CANCELLED / FAILED drive action enablement; import and verification run in
-  the background with indeterminate progress and cooperative cancel.
+  CANCELLED / FAILED drive action enablement. Import and verification run
+  in the background with indeterminate progress. Only verification supports
+  cooperative cancellation. Closing during import waits asynchronously.
 
 ## 9. Baseline management
 

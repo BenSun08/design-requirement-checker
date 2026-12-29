@@ -386,9 +386,9 @@ owner authorization to start.
 
 ## 12. Change-governance rules
 
-- Changing matching policy requires: a focused regression test reproducing
-  the concern, comparison against `spec.md` semantics, and an explicit policy
-  decision — never a silent redefinition.
+- Reproduce matching concerns with a focused regression, compare against
+  [the specified semantics](spec.md#6-matching-semantics) and report policy
+  conflicts to the owner. Changing policy requires an explicit owner decision.
 - Changing the DOCX stack, persistence contract, domain status/resolution
   model or threading model requires an explicit owner decision recorded in
   the canonical docs.

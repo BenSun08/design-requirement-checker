@@ -41,8 +41,6 @@
 
 ## 中文指南
 
-参与开发可先看[环境配置](docs/engineering/development.md)、[验证命令](docs/engineering/testing.md)和[当前任务](docs/tasks.md#active-work)。[体验与性能计划](docs/plans/ux-performance.md)记录了合成样例的测量条件和后续验收标准。
-
 演示中的 FD-GN37 在两处分别写着 **45 分钟** 和 **30 分钟**。即使当前选中的一处与基准一致，整体仍提示描述有差异。核查工具保留两处原文，方便逐条复核。
 
 文件在本机处理，应用不会上传或改写原始 `.docx`。
@@ -91,6 +89,8 @@
 升级前请关闭应用，备份整个 `%APPDATA%\Design Requirement Checker` 目录。可以稍后再将旧清单分配给尚未使用的市场。旧版继续读取根目录中的基准，市场内的新修改不会同步回旧版。详见[升级与回退](#upgrade-and-rollback)。
 
 </details>
+
+参与开发可先看[环境配置](docs/engineering/development.md)、[验证命令](docs/engineering/testing.md)和[当前任务](docs/tasks.md#active-work)。[体验与性能计划](docs/plans/ux-performance.md)记录了合成样例的测量条件和后续验收标准。
 
 ## English
 
@@ -206,8 +206,9 @@ structures. The [baseline store](src/design_requirement_checker/baseline_store.p
 owns local JSON files and recovery. See the [architecture rules](docs/constitution.md).
 
 `__main__.py` is the composition root. Import and verification run off the
-UI thread on `QThread` workers with cooperative cancellation and stale-result
-suppression.
+UI thread on `QThread` workers. Both paths suppress stale results.
+Verification supports cooperative cancellation. Closing during import
+waits asynchronously for the worker to exit.
 
 ## Development
 
@@ -230,11 +231,12 @@ macOS and Windows with Python 3.13. The production target is Windows 10/11 x64.
 End users should use the packaged Windows `.exe`. For development on an offline
 Windows PC, manually run the `Build Windows offline development bundle` GitHub
 Actions workflow and download its artifact. Transfer it with the matching
-repository source and an official Python 3.13 x64 installer to the offline PC,
-then follow `README-OFFLINE-INSTALL.txt` in the bundle. It supports development,
-tests, quality checks, running from source, and local Windows PyInstaller
-packaging. Copy the entire resulting `DesignRequirementChecker/` directory
-when transferring the packaged application.
+Git checkout and an official Python 3.13 x64 installer to the offline PC.
+Full checks need Git, commit history and a local comparison base. Follow
+`README-OFFLINE-INSTALL.txt` in the bundle for the offline dependencies,
+running from source and local Windows PyInstaller packaging. Copy the entire
+resulting `DesignRequirementChecker/` directory when transferring the packaged
+application.
 
 ## Offline repository study pack
 

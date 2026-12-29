@@ -82,10 +82,11 @@ baseline_store.py  the only persistence boundary
 __main__.py    composition root
 ```
 
-Background work uses `QObject` workers on `QThread`s with signal handoff and
-`threading.Event` cooperative cancellation. During `QThread.finished` the
-worker moves itself back to its creating GUI thread. The window retains
-both objects until a nonblocking `wait(0)` confirms termination, retrying
+Background work uses `QObject` workers on `QThread`s with signal handoff.
+Verification checks a `threading.Event` for cooperative cancellation.
+During `QThread.finished` the worker moves itself back to its creating GUI
+thread. The window retains both objects until a nonblocking `wait(0)`
+confirms termination, retrying
 via a timer if needed. This keeps worker destruction on the GUI thread.
 A macOS offscreen reimport stalled while Qt disconnected worker signals
 and the window updated rich text. The worker was waiting for the Python

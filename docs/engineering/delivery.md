@@ -9,7 +9,7 @@ are met. Respect explicit limits such as local-only work or stopping at a PR.
 
 1. Inspect `git status --short --branch`, `git remote -v` and the target.
    Keep unrelated edits intact. Use an isolated checkout if necessary.
-   Confirm the established project remote and fetch `origin main`.
+   Confirm the established project remote and run `git fetch origin main`.
 2. Verify prerequisite merges and both CI jobs on the latest main commit.
    Inspect repository rules, required reviews and deployment integrations
    using GitHub or an authenticated CLI. Verify the local Git identity.
@@ -20,7 +20,10 @@ are met. Respect explicit limits such as local-only work or stopping at a PR.
    [review](review.md) each slice. Stage named paths only. Inspect
    `git diff --cached` and run `git diff --cached --check` before committing.
    Use focused messages such as `fix(ui): preserve evidence selection`.
-   Leave unrelated staged changes alone. Avoid empty commits and squashing.
+   If unrelated changes are already staged, isolate the task or use
+   `git commit --only -- <paths>` for files wholly owned by this change.
+   Check `git show --stat HEAD` and confirm the unrelated index is intact.
+   Avoid empty commits and squashing.
 
 ## Pull request and merge
 

@@ -32,7 +32,7 @@ processing and deferred deletion. They approximate interaction cost and
 exclude physical display latency. Parsing excludes file I/O and fixture
 generation. Verification excludes parsing and rendering. These samples
 establish neither Windows performance nor historical accuracy. The
-[earlier S6 spike](../plan.md#6-validation-evidence-summary) used a different
+[earlier S6 spike](../plan.md#4-key-technical-decisions) used a different
 engine. Tail latency and memory were unmeasured.
 
 ### PERF-00

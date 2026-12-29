@@ -152,18 +152,14 @@ planning or implementation:
 
 ## Definition of ready
 
-A work item is ready when:
-
-1. its product semantics exist in `spec.md` (new features) or the defect is
-   reproduced with a failing focused test;
-2. its engineering constraints are checked against `constitution.md`;
-3. its prerequisite evidence or owner authorization exists (especially for
-   deferred/backlog sections);
-4. it is bounded enough for one focused branch with reviewable subtasks.
+1. A new feature has defined semantics in [the spec](spec.md), a defect
+   has a failing regression, or a documentation, tooling or benchmark task
+   has an observable acceptance case.
+2. The change respects the [engineering constraints](constitution.md).
+3. All required evidence and applicable owner approvals are in place.
+4. The work fits a focused branch with reviewable subtasks.
 
 ## Definition of done
-
-For ordinary implementation within the authorized scope:
 
 1. Focused regressions pass with independently written expected outcomes.
 2. Run the [full quality gates](engineering/testing.md) and inspect failures.
