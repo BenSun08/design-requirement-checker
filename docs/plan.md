@@ -511,6 +511,9 @@ Label pre-merge artifacts as candidates. Build and verify the release
 artifact from the approved post-merge source. Track source CI, packaging,
 artifact inspection, native GUI acceptance and deployment separately.
 Historical corpus measurement, approved thresholds, pilot scope and formal
-deployment evidence remain separate owner decisions. A push, PR, merge,
-tag, GitHub Release, build dispatch, distribution and deployment each
-require their own authorization.
+deployment evidence remain separate owner decisions. Follow
+[ordinary source delivery](engineering/delivery.md) through post-merge CI
+under [change governance](constitution.md#12-change-governance-rules).
+Tags, release build dispatch, GitHub Releases and distribution require
+specific authorization. Check deployment triggers before push and merge.
+Production requires explicit or standing authorization for the target.

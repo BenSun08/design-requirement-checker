@@ -41,6 +41,8 @@
 
 ## 中文指南
 
+参与开发可先看[环境配置](docs/engineering/development.md)、[验证命令](docs/engineering/testing.md)和[当前任务](docs/tasks.md#active-work)。[体验与性能计划](docs/plans/ux-performance.md)记录了合成样例的测量条件和后续验收标准。
+
 演示中的 FD-GN37 在两处分别写着 **45 分钟** 和 **30 分钟**。即使当前选中的一处与基准一致，整体仍提示描述有差异。核查工具保留两处原文，方便逐条复核。
 
 文件在本机处理，应用不会上传或改写原始 `.docx`。
@@ -209,22 +211,19 @@ suppression.
 
 ## Development
 
+After [setup](docs/engineering/development.md), use the project interpreter.
+On Windows replace `.venv/bin/python` with `.\.venv\Scripts\python.exe`.
+
 ```sh
-.venv/bin/python -m pytest -q
-.venv/bin/python -m ruff check .
-.venv/bin/python -m ruff format --check .
-.venv/bin/python -m mypy src
-.venv/bin/python -m pip check
-git diff --check
+.venv/bin/python scripts/verify.py doctor
+.venv/bin/python scripts/verify.py docs
+.venv/bin/python scripts/verify.py all --base origin/main
 ```
 
-GitHub Actions CI runs these checks on `macos-latest` and `windows-latest`
-with Python 3.13. Debug by selecting the `.venv` interpreter in VS Code /
-Cursor and launching the `design_requirement_checker` module
-(`.vscode/launch.json` is shared and interpreter-path-free).
-
-macOS and Windows are development and CI platforms; the production runtime
-target is Windows 10/11 x64 only.
+See [testing](docs/engineering/testing.md) for focused suites and individual
+checks, [review](docs/engineering/review.md) for risks and
+[delivery](docs/engineering/delivery.md) for the PR workflow. CI runs on
+macOS and Windows with Python 3.13. The production target is Windows 10/11 x64.
 
 ## Offline Windows development setup
 
@@ -283,7 +282,13 @@ constitution > spec > plan > tasks):
 - [docs/tasks.md](docs/tasks.md) — actionable work list: completed, deferred
   and backlog items with ready/done definitions.
 
-[AGENTS.md](AGENTS.md) is the operating manual for AI coding agents.
+Start with [AGENTS.md](AGENTS.md) for task-specific routes or the
+[documentation map](docs/engineering/development.md#where-documentation-belongs)
+for placement. See [active work](docs/tasks.md#active-work) for priorities and
+the [desktop polish and performance plan](docs/plans/ux-performance.md)
+for measurements and acceptance criteria. Earlier evidence lives in
+[history](docs/history/). [Validation guidance](docs/validation/historical-validation.md)
+and [offline lessons](docs/study-pack/) are grouped by purpose.
 
 The [v0.1 prototype](prototype/index.html) and the
 [multi-market prototype](prototype/multi-market/index.html) preserve the

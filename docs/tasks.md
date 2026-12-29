@@ -163,16 +163,17 @@ A work item is ready when:
 
 ## Definition of done
 
-A task is done when:
+For ordinary implementation within the authorized scope:
 
-1. focused tests pass with independently written expected outcomes;
-2. the full quality gates pass: `python -m pytest -q`, `ruff check .`,
-   `ruff format --check .`, `mypy src`, `pip check`, `git diff --check`;
-3. CI is green on macOS and Windows (Python 3.13);
-4. the diff has been reviewed against the actual implementation, not only
-   commit messages or green CI;
-5. documentation matches observed behavior — no unverified PASS claims;
-6. the branch/PR is **not** auto-merged; merge requires its own authorization.
+1. Focused regressions pass with independently written expected outcomes.
+2. Run the [full quality gates](engineering/testing.md) and inspect failures.
+   Both supported platforms pass on the reviewed revision.
+3. [Review the diff](engineering/review.md), resolve blocking issues and
+   update affected documentation with observed behavior and evidence gaps.
+4. Follow [change governance](constitution.md#12-change-governance-rules)
+   and the [delivery procedure](engineering/delivery.md). Confirm the
+   explicit merge and both post-merge CI jobs on main. If the user limits
+   delivery or a gate blocks it, report that boundary and remaining work.
 
 ## Post-merge review of PR #29
 
