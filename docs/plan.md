@@ -181,6 +181,13 @@ the current row after deletions. A new load retires the previous controls
 even when the data has identical values. A save of the same immutable
 items preserves the controls and selection.
 
+Each DOCX import owns a separate style resolver. Cache inherited single
+and double strike independently by property, style reference and origin.
+Run overrides and the selection of each style layer stay local to the run.
+Replay the warnings from a lookup wherever that layer is consulted so
+that every affected table stays limited. An ambiguous declaration remains
+distinct from an absent property that permits further inheritance.
+
 ### F11 implementation plan
 
 **Goal.** An engineer can verify the same imported document against separately
