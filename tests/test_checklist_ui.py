@@ -717,6 +717,21 @@ class TestChecklistWorkspace:
             dialog._on_delete_selected()
         assert len(dialog.current_items()) == 1
 
+    def test_incremental_delete_last_selects_preceding_then_clears_selection(self, qapp):
+        from design_requirement_checker.ui.checklist_page import ChecklistPage
+
+        page = ChecklistPage((_item("a"), _item("b")))
+        page.set_market_name("英国")
+        table = page.ensure_table()
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            table.selectRow(1)
+            page._on_delete_selected()
+            assert table.currentRow() == 0 and page.current_items() == (_item("a"),)
+            page._on_delete_selected()
+        assert table.currentRow() == -1 and table.rowCount() == 0
+        assert page.current_items() == ()
+        assert page._count_label.text() == "共 0 项" and page._enabled_label.text() == "已启用 0 项"
+
     def test_delete_confirm_refreshes_rows_and_persists_on_save(self, qapp, tmp_path) -> None:
         baseline_path = tmp_path / "baseline.json"
         first, deleted, last = _item("a", "门控制"), _item("b", "温度报警"), _item("c", "过流保护")

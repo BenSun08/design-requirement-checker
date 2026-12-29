@@ -180,6 +180,9 @@ class ChecklistPage(QWidget):
 
     def _build_table(self) -> QTableWidget:
         table = QTableWidget(0, len(_COLUMN_HEADERS))
+        table.setStyleSheet(
+            f"QPushButton {{ padding: 4px 8px; font-size: {style.FONT_SECONDARY_PT}pt; }}"
+        )
         table.setHorizontalHeaderLabels(_COLUMN_HEADERS)
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -248,20 +251,18 @@ class ChecklistPage(QWidget):
             cell.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             table.setItem(index, column, cell)
         cells[_STATUS_COLUMN].setData(Qt.ItemDataRole.UserRole, item.item_id)
-        row = _ChecklistRow(cells, QPushButton())
+        actions = QWidget(table.viewport())
+        row = _ChecklistRow(cells, QPushButton(actions))
         self._rows[item.item_id] = row
 
-        actions = QWidget()
         layout = QHBoxLayout(actions)
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(4)
-        small = f"padding: 4px 8px; font-size: {style.FONT_SECONDARY_PT}pt; min-height: 20px;"
         for button, callback in (
-            (QPushButton("编辑"), self._on_edit_selected),
+            (QPushButton("编辑", actions), self._on_edit_selected),
             (row.toggle, self._on_toggle_enabled),
-            (QPushButton("删除"), self._on_delete_selected),
+            (QPushButton("删除", actions), self._on_delete_selected),
         ):
-            button.setStyleSheet(small)
             button.clicked.connect(partial(self._act_on_item, item.item_id, row, callback))
             layout.addWidget(button)
         table.setCellWidget(index, _ACTIONS_COLUMN, actions)
