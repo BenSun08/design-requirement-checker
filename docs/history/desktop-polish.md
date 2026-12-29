@@ -118,3 +118,18 @@ on Linux and [53.83%](https://github.com/BenSun08/design-requirement-checker/act
 and [56.77%](https://github.com/BenSun08/design-requirement-checker/actions/runs/52609969480)
 in two Windows comparisons. One-run controls also improved. Peak changes
 were small and inconsistent. The probes exclude disk access and real documents.
+
+## PERF-04
+
+[PR #43](https://github.com/BenSun08/design-requirement-checker/pull/43) merged as [`a375fc8`](https://github.com/BenSun08/design-requirement-checker/commit/a375fc87fb316b1a11a10dc78a56f4f0cacae96e).
+[Post-merge CI](https://github.com/BenSun08/design-requirement-checker/actions/runs/52625328318)
+passed on macOS and Windows with Python 3.13.
+
+For 300 hits, the median time to select another occurrence fell from
+126.34 to 6.23 ms on Linux and from 56.94 to 3.63 ms on
+[hosted Windows](https://github.com/BenSun08/design-requirement-checker/actions/runs/52617026092).
+All locations remain reachable in pages of 12. A Linux comparison of
+140 selections matched evidence IDs, nonblank comparison and context lines,
+strike fragments and highlights. The changed list and blank-line spacing
+were excluded. Offscreen checks omit display latency. The hosted
+macOS checks passed on retry after capacity cancellations.

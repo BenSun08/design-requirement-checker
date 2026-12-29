@@ -196,6 +196,14 @@ The read-only detail browser uses Qt text frames so browsing updates only
 the location table. Selecting a hit can also replace its comparison and
 context. The title, review reasons and totals stay in place.
 
+Matching checks cancellation before each item and block search. An
+absent normalized term can skip segmented search. A possible match still
+goes through the omission boundaries, original offsets and field priority
+rules. Reuse normalization rule labels for identical text during one
+block association. Keep spans, strike and classification specific to the
+occurrence. [Matching profiles](engineering/testing.md#matching-profiles)
+guide further work on repeated expressions.
+
 ### F11 implementation plan
 
 **Goal.** An engineer can verify the same imported document against separately
