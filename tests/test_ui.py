@@ -355,6 +355,7 @@ class TestBackgroundImport:
         window = worker_window()
         window._start_import("/fake/path.docx")
         assert window.state is UiState.IMPORTING
+        _assert_query_controls(window, False)
         assert window._import_button.isEnabled() is False
         assert window._run_button.isEnabled() is False
         # Cancel is not offered during import (no cooperative cancellation).
@@ -2472,14 +2473,77 @@ class TestKeyboardNavigation:
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
 
-        window = MainWindow(check_items=(_item(),))
+        window = _window_with_results(qapp, (_result("uk", status=CheckStatus.MISSING),))
         window.show()
         window._result_list.setFocus()
         qapp.processEvents()
         QTest.keyClick(window, Qt.Key_F, Qt.ControlModifier)
         qapp.processEvents()
         assert window._search_input.hasFocus()
+        window._search_input.setText("no match")
+        _assert_query_controls(window, True)
+        window._filter_buttons["全部"].setFocus()
+        QTest.keyClick(window, Qt.Key_F, Qt.ControlModifier)
+        qapp.processEvents()
+        assert window._search_input.hasFocus()
+        window._search_input.clear()
+        assert _visible_codes(window) == ["UK"]
         window.close()
+
+
+def _assert_query_controls(window, enabled):
+    assert window._search_input.isEnabled() is enabled
+    assert window._search_shortcut.isEnabled() is enabled
+    assert all(button.isEnabled() is enabled for button in window._filter_buttons.values())
+
+
+def test_query_controls_follow_lifecycle_and_leave_failures_visible(qapp):
+    window = MainWindow(check_items=(_item(),))
+    _assert_query_controls(window, False)
+    document = _document(_block("body:p0", "功能"))
+    window.set_document(document)
+    _assert_query_controls(window, False)
+    window.start_verification()
+    _assert_query_controls(window, False)
+    window.cancel_verification()
+    _assert_query_controls(window, False)
+    window.start_verification()
+    window.fail_verification("synthetic failure")
+    _assert_query_controls(window, False)
+    window.show_import_outcome(ImportFailure("test.docx", "file-access-error", "denied"))
+    _assert_query_controls(window, False)
+    before = window._detail_view.toPlainText()
+    assert "无法读取" in before
+    window._filter_buttons["仅异常"].click()
+    window._search_input.setText("test")
+    assert window._detail_view.toPlainText() == before
+    assert window._filter_buttons["全部"].isChecked()
+    window.close()
+
+
+def test_checklist_typing_never_targets_hidden_review_query(qapp):
+    from PySide6.QtTest import QTest
+
+    window = _window_with_results(qapp, (_result("uk", status=CheckStatus.MISSING),))
+    window.show()
+    window._search_input.setText("UK")
+    window._filter_buttons["未配置"].click()
+    window._nav_tabs.setCurrentIndex(1)
+    table = window._management_page._table
+    table.setFocus()
+    qapp.processEvents()
+    _assert_query_controls(window, False)
+    activations = QSignalSpy(window._search_shortcut.activated)
+    QTest.keyClick(table, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+    qapp.processEvents()
+    assert activations.count() == 0
+    assert table.hasFocus()
+    QTest.keyClicks(table, "test")
+    window._nav_tabs.setCurrentIndex(0)
+    _assert_query_controls(window, True)
+    assert window._search_input.text() == "UK"
+    assert window._filter_buttons["未配置"].isChecked()
+    window.close()
 
 
 class TestPureFormatting:
@@ -3270,6 +3334,7 @@ def test_f11_late_verification(qapp, monkeypatch, worker_window, terminal):
         )
         assert window._thread is current_thread
         assert window.state is UiState.VERIFYING
+        _assert_query_controls(window, False)
         assert not window._progress.isHidden()
         assert window.results == ()
         release_new.set()
@@ -3301,6 +3366,76 @@ def f11_window(qapp, monkeypatch, tmp_path, worker_window):
         ),
         it_id,
     )
+
+
+@pytest.mark.parametrize("filter_name, query", [("未配置", ""), ("全部", "制动踏板")])
+def test_switch_resets_query_and_shows_new_markets_unresolved_result(
+    qapp, f11_window, filter_name, query
+):
+    from dataclasses import replace
+
+    window, _ = f11_window
+    block = replace(_block("body:p0", "功能"), runs=(_run("功能", None),))
+    window.set_document(_document(block))
+    window._run_button.click()
+    assert _process_until(qapp, lambda: window.state is UiState.COMPLETED)
+    window._filter_buttons[filter_name].click()
+    window._search_input.setText(query)
+    assert _visible_codes(window) == []
+    _assert_query_controls(window, True)
+    window._market_selector.setCurrentIndex(1)
+    assert window.state is UiState.READY
+    _assert_query_controls(window, False)
+    assert window._filter_buttons["全部"].isChecked()
+    assert window._search_input.text() == ""
+    window._run_button.click()
+    assert _process_until(qapp, lambda: window.state is UiState.COMPLETED)
+    _assert_query_controls(window, True)
+    assert _visible_codes(window) == ["IT"]
+    assert window._detail_result.resolution is Resolution.UNRESOLVED
+    assert "待人工核查" in window._detail_view.toPlainText()
+
+
+def _set_market_query(window):
+    window.set_document(_document(_block("body:p0", "无匹配项")))
+    assert window.complete_verification(
+        window.start_verification(), (_result("it", status=CheckStatus.MISSING),)
+    )
+    window._filter_buttons["未配置"].click()
+    window._search_input.setText("IT")
+
+
+def test_failed_market_selection_preserves_visible_results_and_query(f11_window, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from design_requirement_checker import application
+
+    def cannot_select(market):
+        raise OSError("synthetic selection failure")
+
+    window, _ = f11_window
+    window._market_selector.setCurrentIndex(1)
+    _set_market_query(window)
+    result = window._detail_result
+    monkeypatch.setattr(application, "select_market", cannot_select)
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: None)
+    window._market_selector.setCurrentIndex(0)
+    assert window._market_selector.currentText() == "意大利"
+    assert window._filter_buttons["未配置"].isChecked()
+    assert window._search_input.text() == "IT"
+    assert window._detail_result is result and _visible_codes(window) == ["IT"]
+    _assert_query_controls(window, True)
+
+
+def test_same_market_reload_keeps_query(f11_window):
+    window, _ = f11_window
+    window._market_selector.setCurrentIndex(1)
+    _set_market_query(window)
+    window._market_reload.click()
+    assert window.state is UiState.READY
+    assert window._filter_buttons["未配置"].isChecked()
+    assert window._search_input.text() == "IT"
+    _assert_query_controls(window, False)
 
 
 def test_f11_market_workspace(f11_window, monkeypatch):
@@ -3349,6 +3484,7 @@ def test_f11_dirty_switch(f11_window, decision, switched, saved):
 
     window, it_id = f11_window
     window._market_selector.setCurrentIndex(1)
+    _set_market_query(window)
     window._nav_tabs.setCurrentIndex(1)
     page = window._management_page
     next(b for b in page.findChildren(QPushButton) if b.text() == "禁用").click()
@@ -3375,6 +3511,8 @@ def test_f11_dirty_switch(f11_window, decision, switched, saved):
     loaded = application.load_market_baseline(Market.IT)
     assert loaded.baseline_id == it_id
     assert loaded.items[0].enabled is not saved
+    assert window._search_input.text() == ("" if switched else "IT")
+    assert window._filter_buttons["全部" if switched else "未配置"].isChecked()
     if switched:
         window._market_selector.setCurrentIndex(1)
         assert page.current_items()[0].enabled is not saved
@@ -3391,6 +3529,7 @@ def test_f11_failed_switch_save(f11_window, monkeypatch, failure_phase):
 
     window, it_id = f11_window
     window._market_selector.setCurrentIndex(1)
+    _set_market_query(window)
     window._nav_tabs.setCurrentIndex(1)
     page = window._management_page
     next(b for b in page.findChildren(QPushButton) if b.text() == "禁用").click()
@@ -3411,6 +3550,8 @@ def test_f11_failed_switch_save(f11_window, monkeypatch, failure_phase):
         patch.setattr(baseline_store, "_phase_replace", fail)
         window._market_selector.setCurrentIndex(0)
     assert errors and "controlled disk failure" in errors[0]
+    assert window._search_input.text() == "IT"
+    assert window._filter_buttons["未配置"].isChecked()
     assert window._market_selector.currentText() == "意大利"
     assert application.selected_market() is Market.IT
     assert not page.current_items()[0].enabled

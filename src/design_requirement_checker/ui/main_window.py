@@ -998,6 +998,7 @@ class MainWindow(QMainWindow):
 
     def _on_nav_changed(self, index: int) -> None:
         self._pages.setCurrentIndex(index)
+        self._update_query_actions()
         if index == 1:
             self._sync_management_page()
 
@@ -1151,10 +1152,13 @@ class MainWindow(QMainWindow):
                 self._market_selector.removeItem(self._market_selector.findData(retired))
             del self._market_names[retired]
             self._retired_draft = False
+        changed_market = self._market != market
         self._market = market
         self._restore_market_selector()
         self._baseline_id = loaded.baseline_id or ""
         self.set_check_items(loaded.items or ())
+        if changed_market:
+            self._reset_query()
         self._management_page.load_items(self._check_items)
         self._management_source = self._check_items
         self._management_page.set_market_name(self._market_names[market])
@@ -1981,6 +1985,19 @@ class MainWindow(QMainWindow):
         # failure must show its reason in the detail view instead.
         show_empty = self._document is None and s is not UiState.FAILED
         self._workspace_stack.setCurrentIndex(0 if show_empty else 1)
+        self._update_query_actions()
+
+    def _update_query_actions(self) -> None:
+        # Zero matches still needs search and filters to restore visible rows.
+        active = (
+            self._state is UiState.COMPLETED
+            and self._pages.currentIndex() == 0
+            and self._workspace_stack.currentIndex() == 1
+        )
+        self._search_input.setEnabled(active)
+        self._search_shortcut.setEnabled(active)
+        for button in self._filter_buttons.values():
+            button.setEnabled(active)
 
     def _can_run(self) -> bool:
         return (
@@ -2509,12 +2526,15 @@ class MainWindow(QMainWindow):
             f" · 覆盖范围：{coverage_text}"
         )
 
-    def _clear_import_context(self) -> None:
-        self._document = None
-        self._clear_verification_results()
+    def _reset_query(self) -> None:
         with QSignalBlocker(self._search_input):
             self._search_input.clear()
         self._set_filter("全部")
+
+    def _clear_import_context(self) -> None:
+        self._document = None
+        self._clear_verification_results()
+        self._reset_query()
         self._summary_label.clear()
         self._summary_label.setVisible(False)
         self._warnings_label.clear()

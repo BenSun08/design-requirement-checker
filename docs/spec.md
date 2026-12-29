@@ -390,6 +390,9 @@ default window is 1440 × 900 with a 1024 × 600 minimum.
   the reviewer scrolls the codes and names under `本次核查范围`.
 - Results are grouped by review priority, preserving checklist order within
   each group. Search covers code, name, category and expected description.
+  Search, Ctrl+F and filters are available only in the active document
+  workspace after verification completes, including when nothing matches.
+  Opening the checklist leaves the query intact and disables the shortcut.
   Filtering updates the visible count while summary totals describe the run.
   If the selected result stays visible in this run, keep its exact evidence
   hit, expansion and detail scroll position. Otherwise select the first
@@ -610,9 +613,11 @@ the checklist. Both controller families use the same entry point.
   promptly with retry feedback. The existing selection and draft remain
   available. A retry rechecks the current saved data under the same lock.
 - A clean switch updates both tabs immediately. Keep the imported document.
-  Clear the previous results, summary and evidence selection. Show the new
-  scope and prompt the engineer to rerun. With no imported document, keep
-  the import view and update its market and count.
+  Clear the previous results, summary and evidence selection. On a change
+  of market ID, clear the search and select 全部. Preserve both query controls
+  on a cancelled or failed switch and on reload of the same market.
+  Show the new scope and prompt the engineer to rerun. With no imported
+  document, keep the import view and update its market and count.
 - If a catalog refresh reveals that another instance retired the current
   market, keep any unsaved draft attached to its original ID in memory.
   Mark the selection as retired and block save and verification. Restoring

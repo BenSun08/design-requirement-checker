@@ -34,3 +34,16 @@ Linux search p95 remained 120.92 ms. See the PR for raw samples and revisions.
 passed synthetic UI Automation, including the configured row name.
 Explicit Return and keypad Enter handling fixed the initial macOS failure.
 Physical display and screen-reader validation remain open.
+
+## UX-01
+
+[PR #37](https://github.com/BenSun08/design-requirement-checker/pull/37) merged as [`93d70cb`](https://github.com/BenSun08/design-requirement-checker/commit/93d70cb408d2584b9abd62b13562944cd908a4b5).
+[Post-merge CI](https://github.com/BenSun08/design-requirement-checker/actions/runs/52512947399)
+passed on macOS and Windows with Python 3.13.
+
+Same-run filters preserved the selected 3s occurrence, expansion and scroll
+without editing the detail document. Reruns restarted at the primary match.
+Alternating search at 300 rows fell from 53.34 to 19.96 ms on Linux and
+5.97 to 2.77 ms on [hosted Windows](https://github.com/BenSun08/design-requirement-checker/actions/runs/52509961531).
+Small peak differences showed no sustained growth over 100 filter actions.
+Offscreen results exclude physical display and IME behavior.
