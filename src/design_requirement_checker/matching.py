@@ -13,6 +13,7 @@ import re
 from bisect import bisect_left
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from functools import cache
 from itertools import pairwise
 
 from design_requirement_checker.domain import (
@@ -436,6 +437,10 @@ def _collect_candidates(
     """
     best: dict[tuple[MatchType, tuple[int, int]], _Candidate] = {}
     for term, alias_id, configured_type, term_norm in terms:
+        # A miss rules out every segment. A possible hit still needs to
+        # fit within one visible segment, even across a repeated phrase.
+        if term_norm not in norm.text:
+            continue
         for norm_start, norm_end in _find_all(norm, term_norm):
             raw_span = map_span(norm, norm_start, norm_end)
             match_type = configured_type
@@ -447,7 +452,7 @@ def _collect_candidates(
             current = best.get(key)
             if current is None or _TYPE_RANK[match_type] < _TYPE_RANK[current.match_type]:
                 best[key] = candidate
-    return list(best.values())
+    return list(best.values()) if best else []
 
 
 def _has_leading_prohibition(block: DocumentBlock, start: int, item: CheckItem) -> bool:
@@ -471,6 +476,11 @@ def _associate_candidates(
     overlapping phrases across items can be detected. Ordering follows the raw
     span (via the equivalent normalized span) then term text.
     """
+    if not candidates:
+        return []
+    # Many fields can report the same text. Share only its normalization
+    # rules, scoped to this block. Spans and formatting belong to each hit.
+    active_rules = cache(_active_rules)
     ordered = sorted(candidates, key=lambda c: (c.norm_span, c.term))
     identity = [c for c in ordered if c.match_type is not MatchType.EXPECTED_DESCRIPTION]
 
@@ -521,8 +531,8 @@ def _associate_candidates(
             if candidate.match_type is MatchType.EXACT
             else tuple(
                 dict.fromkeys(
-                    _active_rules(block.text[raw_span[0] : raw_span[1]])
-                    + _active_rules(candidate.term)
+                    active_rules(block.text[raw_span[0] : raw_span[1]])
+                    + active_rules(candidate.term)
                 )
             )
         )
