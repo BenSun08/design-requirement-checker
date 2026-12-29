@@ -11,7 +11,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QSignalBlocker, Qt, QThread, QTimer, QUrl
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, QThread, QTimer, QUrl
 from PySide6.QtGui import (
     QCloseEvent,
     QColor,
@@ -76,6 +76,7 @@ from design_requirement_checker.domain import (
 )
 from design_requirement_checker.ui import style
 from design_requirement_checker.ui.checklist_page import ChecklistPage
+from design_requirement_checker.ui.coverage_notice import CoverageNotice
 from design_requirement_checker.ui.market_dialog import MarketDialog
 from design_requirement_checker.ui.result_list import COMPARISON_LABELS, ResultList, result_status
 from design_requirement_checker.ui.workers import ImportWorker, VerificationWorker
@@ -396,14 +397,22 @@ _BASELINE_SOURCE_TO_UI_STATE = {
 class _MarketSelector(QComboBox):
     """Keep the native combo interaction and draw a scalable chevron on its flat button."""
 
-    def __init__(self) -> None:
+    def __init__(self, *actions: QPushButton) -> None:
         super().__init__()
+        self._actions = actions
         self.setObjectName("marketSelector")
         self.setAccessibleName("当前市场")
         self.setMinimumWidth(152)
         self.setMaximumWidth(240)
         self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.setItemDelegate(QStyledItemDelegate(self))
+
+    def sizeHint(self) -> QSize:
+        # AdjustToContents also resizes the combo outside the parent layout.
+        size = super().sizeHint()
+        for action in self._actions:
+            size.setHeight(max(size.height(), action.sizeHint().height()))
+        return size
 
     def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)
@@ -551,20 +560,34 @@ class MainWindow(QMainWindow):
         title.setFont(title_font)
         row.addWidget(title)
         row.addStretch()
-        self._market_selector = _MarketSelector()
         self._market_reload = QPushButton("重新加载基准")
         self._market_reload.clicked.connect(self._reload_current_market)
         self._manage_markets_button = QPushButton("市场管理")
         self._manage_markets_button.setVisible(self._catalog_enabled)
         self._manage_markets_button.clicked.connect(self._open_market_management)
+        self._market_selector = _MarketSelector(self._market_reload, self._manage_markets_button)
         if self._market is not None:
             market_label = QLabel("当前市场")
             market_label.setStyleSheet(f"color: {style.MUTED};")
             market_label.setBuddy(self._market_selector)
             row.addWidget(market_label)
-            row.addWidget(self._market_selector)
-            row.addWidget(self._market_reload)
-            row.addWidget(self._manage_markets_button)
+            # Fit the group to its tallest native size hint, including after
+            # style or font changes. Let each control fill that shared height.
+            controls = QWidget()
+            controls.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+            group = QHBoxLayout(controls)
+            group.setContentsMargins(0, 0, 0, 0)
+            group.setSpacing(row.spacing())
+            for control in (
+                self._market_selector,
+                self._market_reload,
+                self._manage_markets_button,
+            ):
+                policy = control.sizePolicy()
+                policy.setVerticalPolicy(QSizePolicy.Policy.Minimum)
+                control.setSizePolicy(policy)
+                group.addWidget(control)
+            row.addWidget(controls)
             for market, name in self._market_names.items():
                 self._market_selector.addItem(name, market)
             self._restore_market_selector()
@@ -631,6 +654,7 @@ class MainWindow(QMainWindow):
         """The 文档核查 page: notices, document bar, empty/work areas."""
         page = QWidget()
         layout = QVBoxLayout(page)
+        self._workspace_layout = layout
         layout.setContentsMargins(style.MARGIN_PAGE, 18, style.MARGIN_PAGE, 18)
         layout.setSpacing(12)
 
@@ -641,16 +665,14 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._baseline_banner)
 
         # LIMITED coverage notice — compact card, never buried or hidden.
-        self._warnings_label = QLabel("")
-        self._warnings_label.setWordWrap(True)
-        self._warnings_label.setVisible(False)
-        self._warnings_label.setStyleSheet(style.banner_stylesheet())
-        layout.addWidget(self._warnings_label)
+        self._coverage_notice = CoverageNotice()
+        layout.addWidget(self._coverage_notice)
 
         # --- document bar (prototype document-bar) ---
         bar = QWidget()
         bar.setObjectName("documentBar")
         bar_row = QHBoxLayout(bar)
+        self._document_layout = bar_row
         bar_row.setContentsMargins(16, 12, 16, 12)
         bar_row.setSpacing(12)
         left = QVBoxLayout()
@@ -841,6 +863,7 @@ class MainWindow(QMainWindow):
             f"#summaryBar {{ background: {style.CARD}; border: 1px solid {style.BORDER}; }}"
         )
         row = QHBoxLayout(bar)
+        self._summary_layout = row
         row.setContentsMargins(0, 14, 0, 14)
         row.setSpacing(0)
         self._summary_card_values: dict[str, QLabel] = {}
@@ -884,6 +907,7 @@ class MainWindow(QMainWindow):
         """Summary cards, filters, search and the result/detail splitter."""
         area = QWidget()
         layout = QVBoxLayout(area)
+        self._review_layout = layout
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
 
@@ -897,6 +921,7 @@ class MainWindow(QMainWindow):
         filter_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self._filter_row = filter_row
         filters = QWidget()
+        filters.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         filter_buttons_row = QHBoxLayout(filters)
         filter_buttons_row.setContentsMargins(0, 0, 0, 0)
         filter_buttons_row.setSpacing(5)
@@ -954,13 +979,14 @@ class MainWindow(QMainWindow):
 
         detail_pane = QWidget()
         detail_layout = QVBoxLayout(detail_pane)
-        detail_layout.setContentsMargins(0, 0, 0, 0)
+        self._detail_layout = detail_layout
+        detail_layout.setContentsMargins(24, 22, 24, 22)
         detail_layout.setSpacing(0)
         self._detail_view = QTextBrowser()
         self._detail_view.setOpenExternalLinks(False)
         self._detail_view.setObjectName("detailView")
         self._detail_view.setStyleSheet(
-            f"#detailView {{ border: 0; background: {style.CARD}; padding: 22px 24px; }}"
+            f"#detailView {{ border: 0; background: {style.CARD}; padding: 0; }}"
         )
         self._detail_view.document().setDocumentMargin(0)
         self._detail_view.document().setDefaultStyleSheet(
@@ -991,6 +1017,19 @@ class MainWindow(QMainWindow):
         # At 600 logical pixels high, retain all import controls by reducing
         # whitespace, never by shrinking the text or the header/navigation.
         short = self.height() < 720
+        self._coverage_notice.set_compact(short or compact)
+        margin = 8 if short else 18
+        self._workspace_layout.setContentsMargins(
+            style.MARGIN_PAGE, margin, style.MARGIN_PAGE, margin
+        )
+        self._workspace_layout.setSpacing(6 if short else 12)
+        self._document_layout.setContentsMargins(16, 6 if short else 12, 16, 6 if short else 12)
+        self._summary_layout.setContentsMargins(0, 5 if short else 14, 0, 5 if short else 14)
+        self._review_layout.setSpacing(6 if short else 10)
+        if short:
+            self._detail_layout.setContentsMargins(14, 10, 14, 10)
+        else:
+            self._detail_layout.setContentsMargins(24, 22, 24, 22)
         self._empty_page_layout.setContentsMargins(0, 12 if short else 32, 0, 12 if short else 32)
         self._empty_card_layout.setContentsMargins(24, 20 if short else 54, 24, 20 if short else 54)
 
@@ -2514,12 +2553,7 @@ class MainWindow(QMainWindow):
             f"    ·    指纹：{document.content_fingerprint[:12]}…"
         )
         self._summary_label.setVisible(True)
-        if document.warnings:
-            self._warnings_label.setText("检查范围受限：" + "、".join(document.warnings))
-            self._warnings_label.setVisible(True)
-        else:
-            self._warnings_label.setText("")
-            self._warnings_label.setVisible(False)
+        self._coverage_notice.set_warnings(document.warnings)
         self._detail_view.setHtml(format_blocks_html(document))
         self.statusBar().showMessage(
             f"已导入 {document.filename} · {len(document.blocks)} 个文本块"
@@ -2537,8 +2571,7 @@ class MainWindow(QMainWindow):
         self._reset_query()
         self._summary_label.clear()
         self._summary_label.setVisible(False)
-        self._warnings_label.clear()
-        self._warnings_label.setVisible(False)
+        self._coverage_notice.set_warnings(())
 
     def _show_failure(self, failure: ImportFailure) -> None:
         self._state = UiState.FAILED

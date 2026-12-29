@@ -377,9 +377,11 @@ Presentation follows the browser prototype using native Qt widgets: a
 76-logical-pixel minimum header, 48-logical-pixel minimum navigation, 24-pixel
 page side margins, and a centered import card capped at 800 logical pixels.
 Native installed fonts use explicit point sizes; no fonts are bundled.
-At compact window sizes, search moves below the filters and import-card
-whitespace contracts while the header and text retain their scale. The
-default window is 1440 × 900 with a 1024 × 600 minimum.
+At compact widths, search moves below the filters. At short heights, the
+import card and review workspace use less vertical padding. Keep the header
+and text at their normal scale. The market selector and adjacent actions
+share the height of the tallest native size hint. The default window is
+1440 × 900 with a 1024 × 600 minimum.
 
 - The header groups the product title and shared market controls. The
   navigation row keeps the local-processing privacy note. The document bar
@@ -419,7 +421,10 @@ default window is 1440 × 900 with a 1024 × 600 minimum.
   label; MISSING detail shows the scope-limited message with no fabricated
   location; NOT_COMPARED shows the human-readable reason.
 - A persistent 检查范围受限 notice marks LIMITED runs and survives
-  filtering/navigation.
+  filtering and navigation. Keep the count and 查看详情 visible. Omit the
+  single-line preview below 1200 logical pixels wide or 720 high. A
+  scrollable, read-only dialog gives keyboard access to the full list at
+  any size. Close it when replacing the document.
 - A footer showing run progress follows completion, cancellation and
   invalidation. Preserve newer market and checklist feedback.
 - Selection highlight must never resemble engineering approval; no "passed"
