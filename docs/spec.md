@@ -415,8 +415,9 @@ default window is 1440 × 900 with a 1024 × 600 minimum.
 - Keyboard: Up/Down/Enter row navigation, Ctrl+F search focus, dialog focus
   trap with Escape.
 - UI lifecycle: EMPTY / IMPORTING / READY / VERIFYING / COMPLETED /
-  CANCELLED / FAILED drive action enablement; import and verification run in
-  the background with indeterminate progress and cooperative cancel.
+  CANCELLED / FAILED drive action enablement. Import and verification run
+  in the background with indeterminate progress. Only verification supports
+  cooperative cancellation. Closing during import waits asynchronously.
 
 ## 9. Baseline management
 
@@ -519,7 +520,7 @@ v2 market changes are never copied back automatically.
 - LIMITED coverage still allows results from the checked scope. Review
   omitted material in the source document. Text on opposite sides of a
   recorded inline omission cannot establish a single match.
-- Check [excluded symbols, fields and wrappers](tasks.md#docx-candidate-findings)
+- Check [excluded symbols, fields and wrappers](history/verification-records.md#docx-candidate-findings)
   in Word. LIMITED identifies skipped material without interpreting its
   contents or determining which compatibility branch Word displayed.
 - No automatic engineering approval — the tool surfaces evidence and
@@ -824,6 +825,16 @@ The prototype uses browser storage. The
 defines the catalog, deletion commit and legacy assignment receipt. Under
 F12, a deferred assignment can target any active market without a primary or
 backup, subject to the existing confirmation and verified-copy rules.
+
+### Planned desktop polish
+
+The [proposed work packages](plans/ux-performance.md#review-workflow)
+target evidence continuity, workspace-specific search and filters, compact
+warnings, action alignment, localized recovery and visible draft state.
+These are future acceptance criteria. Sections 8–11 describe current behavior.
+Preserve all evidence and its source locations, independent comparison,
+coverage and cancellation across rendering changes. Enhanced diff and
+preview remain separate V0.2 candidates.
 
 ### V0.2 candidates
 

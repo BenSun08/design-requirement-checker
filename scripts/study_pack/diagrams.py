@@ -74,15 +74,18 @@ DIAGRAMS = {
     SIGNAL --> GUARD["GUI callback checks generation and document"]
     SIGNAL --> QUIT["DirectConnection: thread.quit"]
     QUIT --> FINISHED["QThread.finished"]
-    FINISHED --> RETIRE["Join final termination; release owned worker and thread"]
-    RETIRE --> RETRY["If closing: QTimer.singleShot retries close"]
+    FINISHED --> OWNER["Return worker to GUI affinity"]
+    OWNER --> CHECK{"GUI: thread.wait(0) succeeded?"}
+    CHECK -- "no" --> TIMER["QTimer retries the check"] --> CHECK
+    CHECK -- "yes" --> RETIRE["Release worker and schedule thread deletion"]
+    RETIRE --> RETRY["If closing and last thread: retry close via QTimer"]
     """,
     "assets/shutdown.svg": """flowchart TD
-    CLOSE["closeEvent"] --> CANCEL["Set verification cancellation Event"]
+    CLOSE["closeEvent"] --> RUNNING{"Any owned threads?"}
+    RUNNING -- "yes" --> CANCEL["Set verification cancellation Event if present"]
     CANCEL --> QUIT["Request quit on every owned thread"]
-    QUIT --> RUNNING{"Any owned thread still running?"}
-    RUNNING -- "yes" --> IGNORE["Ignore close; return to event loop"]
-    IGNORE --> FINISH["Wait asynchronously for QThread.finished"]
+    QUIT --> IGNORE["Ignore close and return to event loop"]
+    IGNORE --> FINISH["Wait asynchronously for native thread exit"]
     FINISH --> CLEAN["Retire exact thread and worker by identity"]
     CLEAN --> TIMER["Last thread: schedule close with QTimer"]
     TIMER --> CLOSE

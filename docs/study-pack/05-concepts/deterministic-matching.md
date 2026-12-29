@@ -10,19 +10,22 @@ cover the original tabs rather than an invented one-character position.
 
 ## 2. Detect configured identity
 
-The matcher searches `detection_phrase` and explicit aliases, not the display
-name. EXACT/NORMALIZED/ALIAS records how an occurrence qualified; an alias says
-which function was mentioned, not whether the expected description is satisfied.
-A phrase shared across items is a configuration issue; overlapping different
-phrases can make identity ambiguous.
+Identity hits can come from `detection_phrase`, explicit aliases and the
+function name. A nonblank expected description is searched separately.
+Description hits alone require review. Overlapping identity hits from
+different items can make identity ambiguous.
 
-## 3. Associate within one block
+## 3. Associate source text
 
-A requirement span extends forward from the phrase to the earliest delimiter,
-next qualifying match or block end. Decimal punctuation inside numbers is not
-a boundary. It never borrows text from a previous clause, next paragraph or
-adjacent table cell. Unsafe association makes comparison NOT_COMPARED with a
-reason instead of inventing a value.
+A plain-text requirement span extends forward from the phrase to the earliest
+delimiter, next qualifying match or block end. Decimal punctuation inside
+numbers is preserved. The span stays within its paragraph.
+
+A separate rule links a matched `GN<number>:` heading to a unique eligible
+table and its `功能描述` column. Paragraphs within one description cell can
+be compared together while retaining their original locations. A shared
+heading, uncertain column or omission that could hide an intervening heading
+requires review. See [[docs/spec.md]] for the association and strike rules.
 
 ## 4. Classify while retaining evidence
 
@@ -31,8 +34,10 @@ reason instead of inventing a value.
 | None in checked scope | RESOLVED / MISSING, no source evidence |
 | Consistent active qualifying evidence | RESOLVED / CONFIGURED |
 | All clean qualifying evidence fully struck | RESOLVED / STRUCK_OUT |
-| Partial/unknown strike, active+struck, conflicting active values | UNRESOLVED / status unset |
-| Only ambiguous identity evidence | UNRESOLVED / status unset |
+| Unknown strike or unexplained partial or mixed strike | UNRESOLVED / status unset |
+| Only ambiguous identities or only expected-description hits | UNRESOLVED / status unset |
+| Qualifying surviving description after a supported strike edit | CONFIGURED with a review reminder |
+| Conflicting aligned parameters in otherwise resolved active evidence | CONFIGURED with a review reminder |
 
 All qualifying evidence is retained. `_classify` uses non-ambiguous occurrences
 for classification when they exist; ambiguous evidence elsewhere does not
@@ -44,5 +49,8 @@ is absent outside the supported checked scope.
 
 References: [[src/design_requirement_checker/matching.py::normalize]],
 [[src/design_requirement_checker/matching.py::map_span]],
+[[src/design_requirement_checker/matching.py::_search_terms]],
 [[src/design_requirement_checker/matching.py::_associate_candidates]],
+[[src/design_requirement_checker/matching.py::_associate_table_descriptions]],
+[[src/design_requirement_checker/matching.py::_classify]],
 [[tests/test_matching.py]]. Next: [practice questions](../06-learning-path/exercises.html).

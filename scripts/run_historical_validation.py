@@ -10,7 +10,7 @@ Loads the ground-truth manifest, runs the production checker
 predictions with the independent labels and writes machine-readable per-case
 results. Exit code is 0 when the evaluation completed (regardless of metric
 values — pass/fail thresholds are an owner decision, see
-validation/release-readiness-proposal.md) and 1 on any contract/run failure.
+docs/validation/release-readiness-proposal.md) and 1 on any contract/run failure.
 """
 
 from __future__ import annotations

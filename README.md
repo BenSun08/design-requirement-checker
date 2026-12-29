@@ -90,6 +90,8 @@
 
 </details>
 
+参与开发可先看[环境配置](docs/engineering/development.md)、[验证命令](docs/engineering/testing.md)和[当前任务](docs/tasks.md#active-work)。[体验与性能计划](docs/plans/ux-performance.md)记录了合成样例的测量条件和后续验收标准。
+
 ## English
 
 The desktop app reads local `.docx` files without uploading or modifying them.
@@ -204,38 +206,37 @@ structures. The [baseline store](src/design_requirement_checker/baseline_store.p
 owns local JSON files and recovery. See the [architecture rules](docs/constitution.md).
 
 `__main__.py` is the composition root. Import and verification run off the
-UI thread on `QThread` workers with cooperative cancellation and stale-result
-suppression.
+UI thread on `QThread` workers. Both paths suppress stale results.
+Verification supports cooperative cancellation. Closing during import
+waits asynchronously for the worker to exit.
 
 ## Development
 
+After [setup](docs/engineering/development.md), use the project interpreter.
+On Windows replace `.venv/bin/python` with `.\.venv\Scripts\python.exe`.
+
 ```sh
-.venv/bin/python -m pytest -q
-.venv/bin/python -m ruff check .
-.venv/bin/python -m ruff format --check .
-.venv/bin/python -m mypy src
-.venv/bin/python -m pip check
-git diff --check
+.venv/bin/python scripts/verify.py doctor
+.venv/bin/python scripts/verify.py docs
+.venv/bin/python scripts/verify.py all --base origin/main
 ```
 
-GitHub Actions CI runs these checks on `macos-latest` and `windows-latest`
-with Python 3.13. Debug by selecting the `.venv` interpreter in VS Code /
-Cursor and launching the `design_requirement_checker` module
-(`.vscode/launch.json` is shared and interpreter-path-free).
-
-macOS and Windows are development and CI platforms; the production runtime
-target is Windows 10/11 x64 only.
+See [testing](docs/engineering/testing.md) for focused suites and individual
+checks, [review](docs/engineering/review.md) for risks and
+[delivery](docs/engineering/delivery.md) for the PR workflow. CI runs on
+macOS and Windows with Python 3.13. The production target is Windows 10/11 x64.
 
 ## Offline Windows development setup
 
 End users should use the packaged Windows `.exe`. For development on an offline
 Windows PC, manually run the `Build Windows offline development bundle` GitHub
 Actions workflow and download its artifact. Transfer it with the matching
-repository source and an official Python 3.13 x64 installer to the offline PC,
-then follow `README-OFFLINE-INSTALL.txt` in the bundle. It supports development,
-tests, quality checks, running from source, and local Windows PyInstaller
-packaging. Copy the entire resulting `DesignRequirementChecker/` directory
-when transferring the packaged application.
+Git checkout and an official Python 3.13 x64 installer to the offline PC.
+Full checks need Git, commit history and a local comparison base. Follow
+`README-OFFLINE-INSTALL.txt` in the bundle for the offline dependencies,
+running from source and local Windows PyInstaller packaging. Copy the entire
+resulting `DesignRequirementChecker/` directory when transferring the packaged
+application.
 
 ## Offline repository study pack
 
@@ -283,7 +284,13 @@ constitution > spec > plan > tasks):
 - [docs/tasks.md](docs/tasks.md) — actionable work list: completed, deferred
   and backlog items with ready/done definitions.
 
-[AGENTS.md](AGENTS.md) is the operating manual for AI coding agents.
+Start with [AGENTS.md](AGENTS.md) for task-specific routes or the
+[documentation map](docs/engineering/development.md#where-documentation-belongs)
+for placement. See [active work](docs/tasks.md#active-work) for priorities and
+the [desktop polish and performance plan](docs/plans/ux-performance.md)
+for measurements and acceptance criteria. Earlier evidence lives in
+[history](docs/history/). [Validation guidance](docs/validation/historical-validation.md)
+and [offline lessons](docs/study-pack/) are grouped by purpose.
 
 The [v0.1 prototype](prototype/index.html) and the
 [multi-market prototype](prototype/multi-market/index.html) preserve the
@@ -304,7 +311,7 @@ historical browser interactions and use sample data.
 - Symbols and field markers interrupt matches. Wrapped custom XML blocks,
   rows and cells remain excluded. Affected tables require review. For
   conflicting compatibility layouts, locations use the fallback grid.
-  See the [DOCX regression record](docs/tasks.md#docx-candidate-findings).
+  See the [DOCX regression record](docs/history/verification-records.md#docx-candidate-findings).
 - A potentially hidden intervening GN heading can prevent reliable
   description association. Review the source in Word. Uncertain strike
   formatting and ambiguous merged headers can also require manual review.

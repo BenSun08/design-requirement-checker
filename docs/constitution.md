@@ -26,8 +26,10 @@ plan.md           (how it is built — stack, architecture decisions, milestones
 tasks.md          (what work exists — completed / deferred / backlog)
 ```
 
-When documents conflict, the higher document wins. `AGENTS.md` and `README.md`
-are entry points and must link here rather than restate this material.
+When documents conflict, the higher document wins. [AGENTS.md](../AGENTS.md)
+and [README.md](../README.md) route readers to the relevant sections.
+[Supporting material](engineering/development.md#where-documentation-belongs)
+explains execution or preserves evidence. These four documents own current policy.
 
 ## 3. Core engineering principles
 
@@ -378,24 +380,33 @@ storage remain outside this model.
 
 Future capabilities must first be recorded in `spec.md` (Future Features),
 then scheduled in `plan.md` and `tasks.md`, **before** implementation. Agents
-must not silently implement future features. For the current v0.1 internal
-demo milestone, Task 6 historical measurement, Task 7 formal deployment
-validation and any V0.2 feature require explicit owner authorization to
-start.
+must not silently implement future features. Task 6 historical measurement,
+Task 7 formal deployment validation and any V0.2 feature require explicit
+owner authorization to start.
 
 ## 12. Change-governance rules
 
-- Changing matching policy requires: a focused regression test reproducing
-  the concern, comparison against `spec.md` semantics, and an explicit policy
-  decision — never a silent redefinition.
+- Reproduce matching concerns with a focused regression, compare against
+  [the specified semantics](spec.md#6-matching-semantics) and report policy
+  conflicts to the owner. Changing policy requires an explicit owner decision.
 - Changing the DOCX stack, persistence contract, domain status/resolution
   model or threading model requires an explicit owner decision recorded in
   the canonical docs.
-- Quality gates before any task is considered done: full `pytest`, `ruff
-  check`, `ruff format --check`, `mypy src`, `pip check`, `git diff --check`;
-  CI green on macOS and Windows (Python 3.13).
-- Work proceeds on bounded branches with focused commits; PRs are not
-  auto-merged.
+- Run the [quality gates](engineering/testing.md) including full pytest,
+  Ruff lint and format, mypy on src, pip check and Git whitespace checks.
+  Require green macOS and Windows source CI on Python 3.13.
+- Authorized ordinary implementation includes focused commits on a bounded
+  branch, push to the established remote and PR management. Review-only
+  and preview requests stay read-only. Respect narrower user instructions.
+- Review the actual diff, resolve blocking feedback and satisfy all current
+  checks, required reviews and repository rules. An agent may then explicitly
+  merge the reviewed ordinary PR and must verify CI on the merged main SHA.
+  Never enable auto-merge, bypass protections or push directly to main.
+- Check deployment triggers before push and merge. Production deployment
+  requires explicit or standing authorization for the project and target.
+  Public releases, destructive operations, force pushes, rewriting shared
+  history, discarding work and irreversible data changes need explicit approval.
+  Follow the [delivery procedure](engineering/delivery.md).
 
 ## 13. Core principle
 

@@ -27,7 +27,8 @@ HTML escaping protects display of literal engineering text.
 
 ## Important invariants and design reasons
 
-Generation protects freshness; verification also checks document ID. Thread →
+Verification checks generation, document ID, market, saved snapshot and
+cancellation before publishing. Thread →
 worker ownership survives clearing the current-operation pointer. MISSING shows
 no invented source context. Coverage notices remain visible while filtering.
 Description differences do not become missing items. A baseline save publishes
@@ -38,9 +39,10 @@ only after persistence, then increments generation to invalidate late workers.
 A stale callback must clean up its own thread without clearing a newer one.
 Dropping the last worker reference before thread retirement risks native crashes.
 `quit` stops a thread event loop, not a synchronous parser already running.
-The source currently joins the termination tail after `finished`; close itself
-does not block. UI imports store path/error types, an existing coupling called
-out on the dependency page.
+After `finished`, the GUI polls `thread.wait(0)` via a timer until the native
+thread exits. The window defers close while it still owns any thread. UI
+imports store path/error types, an existing coupling described on the
+dependency page.
 
 References: [[src/design_requirement_checker/ui/main_window.py::MainWindow]],
 [[src/design_requirement_checker/ui/main_window.py::_description_diff_html]], [[tests/test_ui.py]].

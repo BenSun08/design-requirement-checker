@@ -15,13 +15,13 @@ Use [the reading order](reading-order.html) to inspect the relevant source.
 
 <details><summary>Why is primary never moved away before new-primary installation?</summary><p>If final replacement failed after moving primary away, the normal primary path would disappear. Copying old primary to a separate temporary backup keeps it available throughout preparation. A failed final install can leave the backup refreshed, while primary and in-memory snapshot remain old.</p></details>
 
-<details><summary>What happens when a table cell contains a function requirement?</summary><p>Each cell paragraph is a block with table/row/column coordinates and nested ancestor path. Matching examines that block normally, including its run strike. It does not join the cell with neighbouring cells. Merged masters are extracted once.</p></details>
+<details><summary>What happens when a table cell contains a function requirement?</summary><p>Each cell paragraph is a block with table/row/column coordinates and nested ancestor path. Matching examines that block normally, including its run strike. Within a linked GN table, the paragraphs of a single description cell can be compared together. Merged masters are extracted once.</p></details>
 
 <details><summary>Raw text is A, two tabs, B. What raw span corresponds to the normalized space?</summary><p>The normalized text is A B. The space maps to half-open raw span [1,3), covering both tabs. Normalization never replaces stored raw text, so evidence highlighting can still point to the exact input.</p></details>
 
-<details><summary>Active evidence says 延时3s; expected description is 延时2s. Is the item MISSING?</summary><p>No. Assuming unambiguous, comparable evidence, it is CONFIGURED + DIFFERENT. Presence and description equality are independent. Conflicting active occurrences with different key values would be a separate reason for UNRESOLVED.</p></details>
+<details><summary>Active evidence says 延时3s; expected description is 延时2s. Is the item MISSING?</summary><p>No. Assuming unambiguous, comparable evidence, it is CONFIGURED + DIFFERENT. Presence and description equality are independent. Conflicting values in aligned parameters add a review reminder and may still leave the item CONFIGURED.</p></details>
 
-<details><summary>Does clearing the current worker pointer mean the worker is safe to destroy?</summary><p>No. A retiring thread can still need that QObject. The thread-to-worker map retains it until the finished callback joins final termination and releases ownership. Generation checks alone cannot prevent a native lifetime crash.</p></details>
+<details><summary>Does clearing the current worker pointer mean the worker is safe to destroy?</summary><p>No. A retiring thread can still need that QObject. The thread-to-worker map retains it until a nonblocking check confirms that the native thread has exited. Generation checks alone cannot prevent a native lifetime crash.</p></details>
 
 <details><summary>Primary has an unsupported schema but backup is readable. Should load silently use backup?</summary><p>No. An incompatible schema indicates a version/downgrade situation, not ordinary corruption. The dedicated error stops fallback so newer data is not silently hidden or overwritten.</p></details>
 

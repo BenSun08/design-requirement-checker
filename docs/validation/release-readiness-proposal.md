@@ -9,8 +9,8 @@ document.
 
 **No historical validation measurement has been performed.** The
 independently labelled real/sanitized corpus required by Task 6 has not been
-supplied (see `validation/README.md` — T6.4 BLOCKED). Therefore every metric
-is currently NOT MEASURED, with denominator 0:
+supplied. [Historical validation](historical-validation.md) is deferred
+pending explicit owner authorization. All historical sample counts are zero.
 
 | Metric | Measured value |
 |---|---|
@@ -24,17 +24,15 @@ is currently NOT MEASURED, with denominator 0:
 | Unsupported-warning document rate | NOT MEASURED — N/A (0/0) |
 | Review-time change | NOT MEASURED — no timing study recorded |
 
-Synthetic unit/integration tests (528+ passing) prove implementation
-consistency with the validated S6/domain contract only. They are **not**
-historical evidence and contribute no numbers above.
+[Synthetic tests](fixtures.md) exercise implementation behavior and
+contribute no observations to these historical metrics.
 
 ## 2. Proposed thresholds (clearly labelled as proposal)
 
-These are suggested **starting points for discussion**, not gates derived
-from measurements (none exist yet) and not product-document requirements.
-Project docs (docs/spec.md §15 acceptance item 6) require agreeing release
-thresholds before pilot but do not define numeric values, so none are
-inherited here.
+These suggestions are starting points for discussion. The
+[desktop acceptance criteria](../spec.md#15-desktop-acceptance-criteria)
+require independent historical validation before any production or pilot
+readiness claim. The criteria specify no numerical thresholds.
 
 - Precision (presence): PENDING OWNER APPROVAL — suggested ≥ 95% once a
   corpus of ≥ 100 labelled cases exists
@@ -52,8 +50,8 @@ exist.
 
 ## 3. Pilot scope proposal (based on documented supported scope, not metrics)
 
-Evidence available today is the declared supported scope (docs/spec.md §7,
-docs/plan.md §4), not historical measurements:
+This proposal uses the [document ingestion scope](../spec.md#7-document-ingestion-scope).
+Historical performance remains unmeasured.
 
 - Document types: `.docx` OOXML packages whose relevant content lives in
   body paragraphs and table-cell paragraphs.
@@ -73,8 +71,8 @@ docs/plan.md §4), not historical measurements:
 
 ## 4. Prerequisites before any release decision
 
-1. Supply a sanitized/real historical corpus and complete T6.4–T6.8
-   (measure, classify discrepancies, fix agreed defects, re-run).
+1. With owner authorization, evaluate an independently labelled private
+   historical corpus. Classify discrepancies, fix agreed defects and rerun.
 2. Owner approves numeric thresholds against the measured values.
 3. Task 7 no-admin Windows deployment evidence (separate gate; green CI is
    not deployment evidence).

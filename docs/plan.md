@@ -19,7 +19,7 @@ followed by the save-and-switch draft fix at the review base `6fa004e`.
 The [v0.1 browser mock](../prototype/index.html) and
 [multi-market prototype](../prototype/multi-market/index.html) preserve the
 historical interactions. Qt is the desktop runtime. The
-[whole-repository review matrix](tasks.md#whole-repository-review-remediation)
+[whole-repository review matrix](history/review-remediation.md#whole-repository-review-remediation)
 records the fixes merged in [PR #29](https://github.com/BenSun08/design-requirement-checker/pull/29)
 at `2b91ac4`. Task 6 historical measurement and Task 7
 deployment remain deferred.
@@ -32,7 +32,7 @@ deployment remain deferred.
 | UI | PySide6 / Qt Widgets (one local desktop process; no QML, no embedded web engine) |
 | DOCX access | python-docx 1.2.0 + focused OOXML/lxml access |
 | Persistence | UTF-8 JSON via `QStandardPaths.AppDataLocation` |
-| Testing | pytest (with `pytest-qt` for widget tests) |
+| Testing | pytest with direct PySide6 widget tests |
 | Lint / format / types | Ruff, Ruff format, mypy (strict on `src`) |
 | Packaging | PyInstaller 6.22.3, **onedir**, `console=False` |
 | Production target | Windows 10 / 11 x64, standard user, no admin |
@@ -46,7 +46,7 @@ a cross-platform transitive lock or an offline dependency bundle.
 The manual `build-repository-study-pack.yml` workflow builds a static study
 pack on Ubuntu with Python 3.13. `scripts/build_study_pack.py` orchestrates
 Pydeps module analysis, focused Pyan3 callable-use graphs, Mermaid SVG
-rendering, reviewed Markdown explanations and local HTML source listings.
+rendering, [reviewed explanations](study-pack/) and local HTML source listings.
 Graphviz runs through the build-only Viz.js WebAssembly renderer; Node and
 all analysis dependencies remain outside the artifact and production app.
 Python tooling pins and the Node lockfile live in `scripts/study_pack/`.
@@ -82,10 +82,11 @@ baseline_store.py  the only persistence boundary
 __main__.py    composition root
 ```
 
-Background work uses `QObject` workers on `QThread`s with signal handoff and
-`threading.Event` cooperative cancellation. During `QThread.finished` the
-worker moves itself back to its creating GUI thread. The window retains
-both objects until a nonblocking `wait(0)` confirms termination, retrying
+Background work uses `QObject` workers on `QThread`s with signal handoff.
+Verification checks a `threading.Event` for cooperative cancellation.
+During `QThread.finished` the worker moves itself back to its creating GUI
+thread. The window retains both objects until a nonblocking `wait(0)`
+confirms termination, retrying
 via a timer if needed. This keeps worker destruction on the GUI thread.
 A macOS offscreen reimport stalled while Qt disconnected worker signals
 and the window updated rich text. The worker was waiting for the Python
@@ -113,166 +114,23 @@ transcripts are preserved in Git history (see the pre-consolidation
 
 ## 5. Completed milestones
 
-**Task 1 — technical validation (spikes).** S1/S2 (DOCX fidelity, locations,
-coverage), S6 (deterministic rules and scale) and the persistence-validation
-spike executed on macOS with synthetic fixtures and hand-written expected
-labels. Result: the ingestion, matching and persistence contracts were
-selected before production code. Caveat: S3 (Windows deployment) was never
-executed; all spike evidence is synthetic-fixture evidence.
-
-**Task 2 — real DOCX ingestion.** Domain value models, the validated
-python-docx + OOXML adapter, `import_document` with categorized failures,
-and a minimal Qt document view. A same-day remediation pass closed ingestion
-gaps: hyperlink-wrapped runs extracted, header/footer variants detected,
-known unsupported structures force LIMITED, default style resolved from
-`w:default="1"`, distinct read-failure categories, whitespace-preserving
-preview. 100 tests.
-
-**Task 3 — deterministic verification.** Production `matching.py` plus the
-verification domain models, implementing exactly the validated S6 contract:
-allowlist normalization with raw-offset traceability, exact/normalized/alias
-detection from configured phrases only, forward-only spans with explicit
-uncertainty reasons, span-level strike coverage, the confirmed truth table,
-retained conflicting evidence, independent comparison, cooperative
-cancellation, deterministic ordering, rule revision `task3-v1`. 245 tests; a
-later remediation moved the cancellation checkpoint to immediately before
-each (item, block) candidate search without changing matching policy.
-
-**Task 4 — Qt review workspace.** 13 reviewable subtasks: `UiState`
-lifecycle driving enablement, monotonic operation-generation token,
-off-thread import/verification workers, QSplitter list/detail workspace,
-summary counts with the total invariant, priority ordering, six filters plus
-search over cached results, multi-evidence selector, reconstructed source
-context with span highlighting, persistent LIMITED notice, keyboard
-navigation, scoped MISSING wording. 317 tests. A teardown-segfault fix
-established the "never destroy a running QThread" ownership rule.
-
-**Task 5 — baseline management and persistence.** `baseline_store.py` with
-the two-temp-file atomic save, `.bak` recovery, strict `schemaVersion = 1`
-validation and `UnsupportedBaselineSchemaError` on both load and save; the
-checklist and item-editor dialogs with stable item/alias identities,
-duplicate-code rejection and name/phrase overlap warnings; explicit startup
-baseline conditions; result invalidation with stale suppression. 493 tests
-after a 12-commit remediation pass.
-
-**Task 6 — evaluation tooling only.** `validation/` (schema, harness,
-metrics, report renderer, README workflow) plus
-`scripts/run_historical_validation.py`, self-tested against synthetic
-fixtures. 552 tests. **The task is BLOCKED, not complete**: no independently
-labelled historical corpus has been supplied, so every metric is NOT
-MEASURED (denominator 0) and thresholds remain proposals with PENDING OWNER
-APPROVAL.
-
-**Demo closeout (2026-09-23).** Owner decision to stop formal validation for
-this milestone and close as v0.1 Internal Demo. Documentation-only slice:
-status/evidence/runbook docs written and de-drifted, `pyproject` description
-updated. No tag, no GitHub Release.
+The internal demo, deterministic matching and desktop review workspace
+preceded market selection and administration. See [milestone history](history/milestones.md),
+[matching revisions](history/verification-records.md#matching-rule-revisions)
+and [F11/F12 delivery records](history/market-workflows.md) for the original scope.
 
 ## 6. Validation evidence summary
 
-[PR #30](https://github.com/BenSun08/design-requirement-checker/pull/30)
-merged inline omission fixes at `e48b4ea`. Both Python 3.13 jobs passed in
-[post-merge source CI](https://github.com/BenSun08/design-requirement-checker/actions/runs/49292121698)
-on macOS and Windows. Additional synthetic probes on that commit exposed
-[DOCX findings and local repairs](tasks.md#docx-candidate-findings). Packaging and deployment
-require separate evidence.
+The [verification records](history/verification-records.md) separate synthetic
+DOCX regressions, UI tests, packaging checks and manual observations by revision.
+The [review matrix](history/review-remediation.md) records the failure modes and
+fixes. The [source CI run for `afa4923`](https://github.com/BenSun08/design-requirement-checker/actions/runs/49501496625)
+passed on macOS and Windows. For newer work check CI on the exact revision.
 
-The local omission remediation at `3cbd26e` passed 187 focused tests and
-all 1,140 tests on macOS with Python 3.13.7 and isolated application data.
-Ruff lint and format, mypy, pip check and diff whitespace checks passed.
-Qt checks ran offscreen. Candidate macOS and Windows CI, manual GUI review,
-packaging and clean-machine deployment were NOT RUN.
-
-The subsequent candidate at `1b2c2c2` passed 1,667 collected tests on
-macOS with Python 3.13.7, offscreen Qt and isolated application data.
-All six local quality commands and whitespace checks against both the
-reviewed main and the previous candidate passed. The [review record](tasks.md#docx-candidate-findings)
-separates the original failures from the follow-up application and
-thread-lifecycle evidence.
-
-In separate processes, the v1.0.0 source at `f66b8ef` wrote a synthetic
-primary and backup. The candidate exercised fresh startup, deferral,
-occupied-market protection, assignment, editing, market retirement and
-restart. The original pair and both unrelated market pairs remained
-byte-identical. The v1 code read the original primary and recovered from
-a separate backup-only copy. These are local source checks. Source CI,
-the Windows ZIP, its runtime check and deployment each need their own
-evidence tied to the appropriate revision.
-
-The following table records the original internal-demo readout. The
-whole-repository review matrix records the earlier PR #29 candidate separately.
-
-| Evidence | State |
-|---|---|
-| Repository test suite (552 tests, independent expected labels) | PASS |
-| Ruff check / format, strict mypy on `src`, `pip check`, `git diff --check` | PASS |
-| GitHub Actions CI, macOS 3.13 + Windows 3.13 | PASS |
-| Windows PyInstaller onedir artifact build (`build-windows.yml`) | AVAILABLE |
-| Owner manual run of the downloaded exe on a company computer | PASS — demo smoke check only |
-| Historical measured precision / recall / strike accuracy / unresolved rate | NOT MEASURED |
-| Clean-machine Win10/Win11, no-admin, offline, Python-3.8-coexistence matrix | NOT RUN |
-| DPI / Chinese-input / long-description matrices on Windows | NOT RUN |
-| Release thresholds | NOT APPROVED (proposal only) |
-
-The owner smoke check recorded no OS version, admin status, network state,
-endpoint-policy state or Python presence, and none may be inferred from it.
-
-**Prototype visual fidelity follow-up (2026-11-03, merged in PR #15).**
-The existing Qt architecture is retained. Scoped container styles remove
-unintended child borders, logical layout constraints restore prototype
-proportions, and explicit native-font point sizes remove platform-default
-type-size variation. The import card is capped at 800 logical pixels;
-compact layouts reflow search and wrapped rows rather than shrinking type.
-The multiline editor remains resizable with scrollable form content and
-reachable actions. Local macOS-host checks: full pytest **607 PASS**;
-Ruff, format, strict mypy, pip check and diff checks **PASS**. Structural
-layout tests cover 1024 × 600 and 1440 × 900; the nine focused layout tests
-also pass with `QT_SCALE_FACTOR=1.25`. Native macOS rendered inspection
-covers empty, imported, results, management and editor screens. Browser
-preview was unavailable in the agent environment; prototype comparison
-used the committed HTML/CSS/JavaScript and Qt captures. Windows rendered
-inspection, Windows 100%/125% DPI and Chinese IME operation remain **NOT RUN**.
-Branch CI is a separate required gate; local checks do not establish it.
-
-**Windows pytest regression follow-up (2026-11-03; merged in PR #16).**
-Pre-fix Windows/Python 3.13 probes independently reproduced the first-launch
-assertion with a populated synthetic baseline, a standalone workflow exit
-`0xC0000409`, and an access violation during import-thread retirement before
-verification or window close ([diagnostics](https://github.com/BenSun08/design-requirement-checker/actions/runs/41640458057)).
-A controlled retirement barrier reproduced premature worker destruction for
-both import and verification: clearing the current-operation pointer could
-drop the worker while its thread remained owned and running. Each worker is
-now retained by thread identity until the existing termination join completes.
-Generation checks, cancellation and deferred close semantics are preserved.
-First-launch tests explicitly use an absent temporary baseline and inspect
-named actions on the visible page. Stale-import tests synchronize both
-completion orders with Events and await finished signals and ownership
-cleanup; failure paths release blocked fakes before teardown.
-
-Local macOS checks: startup **5 PASS**, UI **136 PASS**, full pytest **609
-PASS**; Ruff, formatting, mypy, pip check and diff checks **PASS**. At the
-production-fix revision `667c614`, both platform CI jobs
-[passed](https://github.com/BenSun08/design-requirement-checker/actions/runs/41641231285),
-and a separate Windows diagnostic run passed **20 workflow repetitions** and
-**five full-suite repetitions of 609 tests**
-([evidence](https://github.com/BenSun08/design-requirement-checker/actions/runs/41641231296)).
-These repetitions precede the final teardown-test refinements; final branch
-CI is reported separately in the PR. The temporary diagnostic workflow was
-removed after collecting evidence. Windows rendered GUI and formal deployment
-validation remain **NOT RUN**.
-
-**Repository study pack (2026-11-04; merged in PR #18).**
-Local Python 3.13 build and ZIP CRC checks **PASS**; relative-link/anchor and
-external-resource checks **PASS**. Extracted files passed headless Chrome
-checks at 1440 px and 390 px with networking and page JavaScript disabled,
-including image loading, relative navigation and native answer disclosures.
-Desktop landing/architecture rendering was visually inspected. Focused tooling
-tests **22 PASS**, full pytest **631 PASS**; Ruff, format, mypy, pip check and
-diff checks **PASS**. Independent review found no blocking issue; the
-persistence guide incorporates its damaged-primary confirmation suggestion.
-Branch macOS/Windows CI, the new Ubuntu workflow/artifact upload, real phone
-transfer and company Windows-browser validation remain **NOT RUN**. These
-results describe static study material, not application deployment validation.
+Historical accuracy is **NOT MEASURED**. Formal deployment is **DEFERRED**.
+The [measurement guide](validation/historical-validation.md) and
+[readiness proposal](validation/release-readiness-proposal.md) describe the evidence
+still needed. Proposed thresholds require owner approval.
 
 ## 7. Deferred release validation
 
@@ -301,71 +159,19 @@ Python, pip, Qt or Office automation.
 
 ## 8. Future roadmap
 
-Feature definitions live in [spec.md §14](spec.md); the actionable backlog in
-[tasks.md](tasks.md). The F11 implementation plan follows the roadmap.
+See the [product roadmap](spec.md#14-market-workflows-and-future-features)
+and [work queue](tasks.md). F11 and F12 are implemented. The technical
+decisions below govern maintenance and compatibility. V0.2 candidates
+remain unscheduled and exploratory work remains uncommitted.
 
-Rule revision `gn-description-cell-v6` compares each linked GN description
-cell as one unit while retaining the original blocks. The review pane uses
-those source blocks for paragraph locations and formatting.
+### Desktop polish and performance
 
-Rule revision `multiple-occurrences-v7` evaluates comparison and aligned
-parameter conflicts in the matching engine and exposes each source
-location to the Qt review pane. Synthetic DOCX and matching tests cover
-status aggregation and uncertain source associations. Qt tests cover
-location selection and the exception filter.
-
-Rule revision `source-evidence-v8` corrects exclusions, inline source
-boundaries, inherited strike and GN heading confidence. Revision
-`leading-prohibition-v9` adds the owner-approved narrow rule documented in
-[spec.md §6](spec.md#6-matching-semantics). Both retain their original
-source spans and independent status and comparison outputs. Revision
-`omission-boundary-v10` uses the visible text before each omission to
-distinguish a complete sentence from a requirement truncated after layout whitespace.
-Revision `omission-search-v11` maps omission boundaries to normalized
-offsets and bounds each search before consuming a match. A prefix before
-an omission cannot hide an intact occurrence after it.
-Revision `shared-heading-v12` exposes joint GN heading ownership on
-individual evidence records independently of literal overlap. This
-diagnostic retains the existing uncertain-section classification.
-Revision `body-omission-v13` records excluded body positions as counts of
-preceding extracted blocks. The owner approved withholding a GN table
-association across an intervening excluded body block. This preserves
-source indices without inserting artificial evidence or guessing a heading.
-Revision `gn-prefix-omission-v14` extends that decision to retained body
-paragraphs before the table. The first gap must interrupt a possible
-[GN heading prefix](spec.md#6-matching-semantics). The search still reports
-independent identity and description hits in their original blocks.
-
-Rule revision `active-description-v5` merged in PR #23. It covers
-exact inline replacements and complete, consistent live descriptions
-alongside fully struck rows in one function table. Synthetic DOCX and Qt
-tests exercise both cases and the selection of live evidence.
-
-The partial-strike follow-up merged in PR #21 as rule revision
-`partial-strike-v4`. It uses complete surviving clauses and their source
-spans for description comparison and shows a review reminder in Qt.
-Synthetic DOCX regressions cover separable deletions, incomplete edits, and
-conflicting surviving parameters.
-
-The function-name and description follow-up merged in PR #20. Rule revision
-`structured-match-v3` searches each field independently and uses existing
-block coordinates for GN-scoped description association. Synthetic DOCX tests
-exercise section boundaries, strike conflicts, and whole-description
-comparison.
-
-```text
-Milestone A — v0.1 Internal Demo        DONE (2026-09-23)
-Milestone B — production validation      DEFERRED by owner
-              (Task 6 measurement, Task 7 deployment, thresholds)
-Next desktop change — F11 and F12        IMPLEMENTED AND ACCEPTED LOCALLY
-              market-specific checklists, catalog adoption and market administration
-V0.2 — usability & review enhancements   PROPOSED (not scheduled)
-              export, enhanced diff, fuzzy candidates, manual confirmation,
-              improved preview, drag-and-drop, customer/order templates, versions
-Future — AI / collaboration capabilities UNCOMMITTED
-              semantic/LLM fallback, RAG, generated corrections, DOCX
-              editing, Word integration, team sync, cloud baselines
-```
+Start with a repeatable synthetic benchmark on production paths. Prioritize
+result-list updates and review continuity, then checklist rendering, import,
+evidence selection and measured matching costs. The [implementation plan](plans/ux-performance.md)
+defines scenarios, independent parity checks and proposed budgets per ID.
+Use the [queue](tasks.md#active-work) for sequencing and authorization.
+Linux probes guide prioritization. Windows claims need matched Windows runs.
 
 ### F11 implementation plan
 
@@ -383,7 +189,7 @@ store, python-docx and pytest. Read the [F11 specification](spec.md#market-speci
 [approved prototype](../prototype/multi-market/index.html).
 [Issue #26](https://github.com/BenSun08/design-requirement-checker/issues/26)
 tracks the feature. F11 passed local desktop acceptance on
-`feat/v2-multi-market`. See [F11.4](tasks.md#f114--accept-the-complete-desktop-workflow)
+`feat/v2-multi-market`. See [F11.4](history/market-workflows.md#f114--accept-the-complete-desktop-workflow)
 for the checks and validation scope.
 
 **Global constraints.** Keep the source DOCX immutable, all data local, and
@@ -393,13 +199,8 @@ Use the same import action for both controller families. Market owners supply
 engineering content. Prototype seed rows, browser storage and demo matching
 are confined to the prototype.
 
-**Delivery order.** The owner settled the legacy-data decision (F11.0). Next deliver
-market storage (F11.1), draft and run invalidation (F11.2), the shared selector
-and guarded switch (F11.3), and integrated DOCX acceptance (F11.4).
-The [execution checklist](tasks.md#f11-market-specific-checklists) owns the
-test cases, commands and commit boundaries. For implementation, use
-`superpowers:subagent-driven-development` or `superpowers:executing-plans`
-according to the owner's choice. Approval of this plan and execution are separate.
+The [execution record](history/market-workflows.md#f11-market-specific-checklists)
+tracks legacy assignment, storage, invalidation, the selector and acceptance.
 
 #### F11.0 review of the existing store
 
@@ -516,7 +317,7 @@ catalog, application calls and UI switches. The current
 
 **Status.** F12 adopted the F11 workspace and passed desktop acceptance
 locally on `feat/v2-multi-market`. See
-[F12.4](tasks.md#f124--accept-the-desktop-market-administration-workflow)
+[F12.4](history/market-workflows.md#f124--accept-the-desktop-market-administration-workflow)
 for execution evidence and remaining platform checks.
 
 #### Market catalog
@@ -684,7 +485,7 @@ paths, the cleanup state and the legacy bytes and receipt. Also exercise
 a concurrent save against a stale confirmation, attempts to write a retired
 ID, a corrupt or missing catalog, and recreation of the deleted name.
 Verify that deleting a completed assignment target never reoffers
-assignment. The [F12 task record](tasks.md#f12-market-administration)
+assignment. The [F12 task record](history/market-workflows.md#f12-market-administration)
 reports simulated interruption and abrupt process-exit evidence separately.
 Power-loss verification is **NOT RUN**.
 
@@ -693,8 +494,7 @@ Power-loss verification is **NOT RUN**.
 The internal demo used `0.1.0` metadata and had no tag. The existing
 v1.0.0 GitHub Release and source tag are historical records. PR #29
 merged the first v2 candidate with distribution version `2.0.0rc1`.
-This review branch sets the Python distribution in `pyproject.toml`
-to `2.0.0`. A release tag identifies approved source independently.
+PR #31 set the Python distribution in `pyproject.toml` to `2.0.0`. A release tag identifies approved source independently.
 The PyInstaller spec does not set a Windows executable version resource.
 
 Market-scoped storage, explicit legacy assignment and single-baseline
@@ -712,6 +512,9 @@ Label pre-merge artifacts as candidates. Build and verify the release
 artifact from the approved post-merge source. Track source CI, packaging,
 artifact inspection, native GUI acceptance and deployment separately.
 Historical corpus measurement, approved thresholds, pilot scope and formal
-deployment evidence remain separate owner decisions. A push, PR, merge,
-tag, GitHub Release, build dispatch, distribution and deployment each
-require their own authorization.
+deployment evidence remain separate owner decisions. Follow
+[ordinary source delivery](engineering/delivery.md) through post-merge CI
+under [change governance](constitution.md#12-change-governance-rules).
+Tags, release build dispatch, GitHub Releases and distribution require
+specific authorization. Check deployment triggers before push and merge.
+Production requires explicit or standing authorization for the target.

@@ -19,7 +19,7 @@ Ground-truth separation rule (must not be violated):
     -> run current checker -> prediction -> compare
 
 Copying checker output into an expected label is circular validation and is
-forbidden (see validation/README.md).
+forbidden (see docs/validation/historical-validation.md).
 """
 
 from __future__ import annotations
