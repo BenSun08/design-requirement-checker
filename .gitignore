@@ -199,6 +199,7 @@ $RECYCLE.BIN/
 
 test-output/
 test-results/
+/benchmark-results/
 screenshots/
 
 

@@ -37,8 +37,8 @@ engine. Tail latency and memory were unmeasured.
 
 ### PERF-00
 
-**Make the comparison reproducible.** Add an opt-in synthetic runner under
-`scripts/` with separate parse, verify, filter, toggle and occurrence cases.
+**Make the comparison reproducible.** Use the [opt-in runner](../engineering/testing.md#synthetic-benchmarks)
+for separate parse, verify, filter, search, toggle and occurrence cases.
 Use [generate_scale_document](../../tests/s6_probe.py) for inputs only.
 Convert to production domain values with two hits per item (300 for the
 occurrence case). Preserve the generated phrases and expected 2s against

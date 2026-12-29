@@ -124,3 +124,16 @@ def test_ui_smoke_checks_real_state_without_a_time_limit(qapp, operation):
         qapp.setStyleSheet(stylesheet)
         qapp.setPalette(palette)
         qapp.setFont(font)
+
+
+def test_windows_comparison_is_manual_read_only_and_uses_same_runner():
+    workflow = benchmark.ROOT / ".github/workflows/benchmark-windows.yml"
+    text = workflow.read_text(encoding="utf-8")
+    assert "workflow_dispatch:" in text
+    assert "push:" not in text and "pull_request:" not in text
+    assert "contents: read" in text
+    assert "persist-credentials: false" in text
+    assert 'git merge-base --is-ancestor "$BASE_SHA" HEAD' in text
+    assert 'python scripts/benchmark.py --base "$env:BASE_SHA"' in text
+    for name in benchmark.GROUPS:
+        assert f"- {name}\n" in text

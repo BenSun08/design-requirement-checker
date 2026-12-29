@@ -15,7 +15,7 @@ the next slice. Task 6, Task 7 and the V0.2 backlog remain separate.
 
 | Priority | Work and acceptance | Depends on | State |
 | --- | --- | --- | --- |
-| P0 | [PERF-00](plans/ux-performance.md#perf-00) Reproducible production-path benchmark | — | In progress on `perf/benchmark-production-paths`. Validate synthetic counts and collect a baseline. |
+| P0 | [PERF-00](plans/ux-performance.md#perf-00) Reproducible production-path benchmark | — | Candidate on `perf/benchmark-production-paths`. Review the 13 measured cases and dual-platform checks. |
 | P0 | [PERF-01](plans/ux-performance.md#perf-01) Filter and search without rebuilding rows | PERF-00 | Queued |
 | P1 | [UX-01](plans/ux-performance.md#ux-01) Preserve selected evidence and scroll | PERF-01 | Queued |
 | P1 | [UX-02](plans/ux-performance.md#ux-02) Scope search, filters and focus to the active workspace | UX-01 | Queued |
