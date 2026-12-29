@@ -21,8 +21,10 @@ publishes a new baseline and invalidates results.
 
 Inputs include user actions, immutable snapshots and worker terminal signals.
 Outputs are visible state, selected evidence, source context and use-case calls.
-`_filtered_results` searches cached results; summary totals continue to represent
-the entire run. `_source_context_html` reconstructs neighbouring blocks, while
+[[src/design_requirement_checker/ui/result_list.py::ResultList.apply_filter]]
+filters the completed run through a Qt proxy and restores selection by source
+index. The delegate paints visible rows. Summary totals cover the entire run.
+`_source_context_html` reconstructs neighbouring blocks, while
 HTML escaping protects display of literal engineering text.
 
 ## Important invariants and design reasons

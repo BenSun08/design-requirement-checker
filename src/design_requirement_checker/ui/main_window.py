@@ -1,16 +1,4 @@
-"""Minimal desktop workspace: import and inspect a real DOCX document.
-
-This slice (Task 2) shows filename, coverage warnings and document blocks
-with effective-strike formatting. Parsing stays outside widgets: the window
-only calls the application-layer import use case and renders the returned
-domain values. Verification, checklist management and background execution
-remain unimplemented and stay disabled.
-
-Task 4 adds an explicit UI lifecycle (UiState), an operation-generation token
-that prevents stale background outcomes from becoming current, and injected
-in-memory CheckItems. Background import/verification workers arrive in later
-Task 4 subtasks; the state transitions here are the foundation they build on.
-"""
+"""Desktop workspace coordinating document, verification and checklist operations."""
 
 from __future__ import annotations
 
@@ -23,14 +11,13 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QObject, QSignalBlocker, QSize, Qt, QThread, QTimer, QUrl
+from PySide6.QtCore import QSignalBlocker, Qt, QThread, QTimer, QUrl
 from PySide6.QtGui import (
     QCloseEvent,
     QColor,
     QKeySequence,
     QPainter,
     QPaintEvent,
-    QPalette,
     QPen,
     QResizeEvent,
     QShortcut,
@@ -45,8 +32,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QProgressBar,
@@ -92,6 +77,7 @@ from design_requirement_checker.domain import (
 from design_requirement_checker.ui import style
 from design_requirement_checker.ui.checklist_page import ChecklistPage
 from design_requirement_checker.ui.market_dialog import MarketDialog
+from design_requirement_checker.ui.result_list import COMPARISON_LABELS, ResultList, result_status
 from design_requirement_checker.ui.workers import ImportWorker, VerificationWorker
 
 if TYPE_CHECKING:
@@ -110,12 +96,6 @@ class _VerificationScope:
     saved_baseline: BaselineLoadResult | None
     rule_revision: str
 
-
-_COMPARISON_LABELS = {
-    ComparisonState.SAME: "描述一致",
-    ComparisonState.DIFFERENT: "描述有差异",
-    ComparisonState.NOT_COMPARED: "未比较描述",
-}
 
 _MATCH_TYPE_LABELS = {
     MatchType.EXACT: "精确匹配",
@@ -165,26 +145,6 @@ class ResultSummary:
     struck_out: int
     unresolved: int
     different: int
-
-
-def _result_group(result: CheckResult) -> int:
-    """Stable sort key for result ordering (lower sorts first).
-
-    1. UNRESOLVED → 2. MISSING → 3. STRUCK_OUT → 4. CONFIGURED+DIFFERENT
-    → 5. remaining CONFIGURED.
-    """
-    if result.resolution is Resolution.UNRESOLVED:
-        return 0
-    if result.status is CheckStatus.MISSING:
-        return 1
-    if result.status is CheckStatus.STRUCK_OUT:
-        return 2
-    if (
-        result.status is CheckStatus.CONFIGURED
-        and result.comparison_state is ComparisonState.DIFFERENT
-    ):
-        return 3
-    return 4
 
 
 class UiState(Enum):
@@ -983,11 +943,14 @@ class MainWindow(QMainWindow):
         heading_row.addStretch()
         heading_row.addWidget(self._visible_count_label)
         list_layout.addWidget(pane_heading)
-        self._result_list = QListWidget()
-        self._result_list.setMinimumWidth(300)
-        self._result_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._result_list.viewport().installEventFilter(self)
+        self._result_list = ResultList()
+        self._result_list.resultSelected.connect(self._on_result_selected)
         list_layout.addWidget(self._result_list, 1)
+        self._no_matches = QLabel("无匹配结果")
+        self._no_matches.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._no_matches.setStyleSheet(f"color: {style.MUTED};")
+        self._no_matches.hide()
+        list_layout.addWidget(self._no_matches, 1)
 
         detail_pane = QWidget()
         detail_layout = QVBoxLayout(detail_pane)
@@ -1012,7 +975,6 @@ class MainWindow(QMainWindow):
         self._splitter.setStretchFactor(1, 3)
         self._splitter.setSizes((500, 750))
         layout.addWidget(self._splitter, 1)
-        self._result_list.currentItemChanged.connect(self._on_result_selected)
         return area
 
     def resizeEvent(self, event: QResizeEvent) -> None:
@@ -1031,26 +993,6 @@ class MainWindow(QMainWindow):
         short = self.height() < 720
         self._empty_page_layout.setContentsMargins(0, 12 if short else 32, 0, 12 if short else 32)
         self._empty_card_layout.setContentsMargins(24, 20 if short else 54, 24, 20 if short else 54)
-
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if watched is self._result_list.viewport() and event.type() == QEvent.Type.Resize:
-            self._resize_result_rows()
-        return super().eventFilter(watched, event)
-
-    def _resize_result_rows(self) -> None:
-        """Reflow wrapped names when the user resizes either splitter pane."""
-        width = self._result_list.viewport().width()
-        for index in range(self._result_list.count()):
-            item = self._result_list.item(index)
-            row = self._result_list.itemWidget(item)
-            if row is not None:
-                layout = row.layout()
-                if layout is None:
-                    continue
-                height = layout.totalHeightForWidth(width)
-                # The item's bottom border consumes one logical pixel of
-                # its size hint outside the embedded row widget.
-                item.setSizeHint(QSize(width, max(69, height + 1)))
 
     # --- navigation (prototype: tabs, not a modal utility) -----------------
 
@@ -1522,6 +1464,7 @@ class MainWindow(QMainWindow):
             return False
         self._results = tuple(results)
         self._state = UiState.COMPLETED
+        self._result_list.set_results(self._results)
         self._populate_results()
         self._update_summary()
         self._set_doc_state("核查完成")
@@ -1604,146 +1547,21 @@ class MainWindow(QMainWindow):
             different=different,
         )
 
-    @staticmethod
-    def _order_results(results: Sequence[CheckResult]) -> tuple[CheckResult, ...]:
-        """Order by review priority; original order is stable within a group."""
-        return tuple(sorted(results, key=_result_group))
-
     def _populate_results(self) -> None:
-        """Rebuild the visible result rows; never recomputes verification.
-
-        Prototype .result-list behavior: the still-visible selection is kept
-        when it survives a filter/search change, otherwise the first visible
-        row is selected so the detail pane always shows a current result.
-        """
-        if not self._results and self._state is not UiState.COMPLETED:
+        if self._state is not UiState.COMPLETED:
             return
-        previous = self._result_list.currentItem()
-        previous_result = previous.data(Qt.ItemDataRole.UserRole) if previous is not None else None
-        self._result_list.clear()
-        visible = self._filtered_results()
-        self._visible_count_label.setText(f"显示 {len(visible)} / {len(self._results)}")
-        if not visible:
-            self._result_list.addItem("无匹配结果")
+        count = self._result_list.apply_filter(self._current_filter, self._search_input.text())
+        self._visible_count_label.setText(f"显示 {count} / {len(self._results)}")
+        self._no_matches.setVisible(count == 0)
+        self._result_list.setVisible(count > 0)
+        if not count:
+            self._detail_result = None
+            self._evidence_index = 0
+            self._show_evidence_hits = False
             self._detail_view.setHtml(
                 f'<p style="color: {style.MUTED}">没有符合条件的检查项。</p>'
                 f'<p style="color: {style.MUTED}">调整筛选或搜索词可重新显示结果。</p>'
             )
-            return
-        keep_row: int | None = None
-        if isinstance(previous_result, CheckResult):
-            keep_row = next((i for i, r in enumerate(visible) if r is previous_result), None)
-        for result in visible:
-            item = result.check_item
-            parts = [item.code, item.name, self._status_text(result)]
-            if result.comparison_state is ComparisonState.DIFFERENT:
-                parts.append(_COMPARISON_LABELS[ComparisonState.DIFFERENT])
-            label = " · ".join(parts)
-            list_item = QListWidgetItem(label)
-            list_item.setData(Qt.ItemDataRole.UserRole, result)
-            self._result_list.addItem(list_item)
-            row = self._build_result_row(result)
-            list_item.setSizeHint(row.sizeHint())
-            self._result_list.setItemWidget(list_item, row)
-            # QListWidget changes the embedded widget's role to Base;
-            # retain Window so the explicit selection surface is painted.
-            row.setBackgroundRole(QPalette.ColorRole.Window)
-        self._resize_result_rows()
-        # Auto-select: keep the still-visible selection, else the first row.
-        self._result_list.setCurrentRow(keep_row if keep_row is not None else 0)
-
-    def _build_result_row(self, result: CheckResult) -> QWidget:
-        """Prototype .result-row: code·category / bold name / difference hint
-        on the left, colored status on the right.
-
-        The QListWidgetItem keeps carrying the same plain text (code · name ·
-        status · 描述有差异) for accessibility and keyboard navigation; this
-        widget only changes how the row is presented.
-        """
-        item = result.check_item
-        row = QWidget()
-        # Opaque item widgets cover the default item text while the plain
-        # text remains available to accessibility and keyboard navigation.
-        row.setAutoFillBackground(True)
-        palette = row.palette()
-        palette.setColor(QPalette.ColorRole.Window, QColor(style.CARD))
-        row.setPalette(palette)
-        layout = QHBoxLayout(row)
-        layout.setContentsMargins(0, 0, 16, 0)
-        layout.setSpacing(10)
-        # 3px selection bar (prototype .result-row.selected inset); styled
-        # on selection changes via _style_row_selection.
-        bar = QWidget()
-        bar.setObjectName("selectionBar")
-        bar.setFixedWidth(3)
-        bar.setStyleSheet("background: transparent;")
-        layout.addWidget(bar)
-        left = QVBoxLayout()
-        left.setContentsMargins(3, 12, 0, 12)
-        left.setSpacing(2)
-        code_text = item.code if not item.category else f"{item.code} · {item.category}"
-        code_label = QLabel(code_text)
-        code_label.setStyleSheet(f"color: {style.MUTED}; font-size: 11px;")
-        name_label = QLabel(item.name)
-        name_label.setWordWrap(True)
-        name_label.setMinimumWidth(0)
-        name_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        name_font = name_label.font()
-        name_font.setBold(True)
-        name_label.setFont(name_font)
-        left.addWidget(code_label)
-        left.addWidget(name_label)
-        if result.comparison_state is ComparisonState.DIFFERENT:
-            diff_label = QLabel(_COMPARISON_LABELS[ComparisonState.DIFFERENT])
-            diff_label.setStyleSheet(
-                f"color: {style.DIFFERENCE}; font-size: 12px; font-weight: 600;"
-            )
-            left.addWidget(diff_label)
-        if result.status is CheckStatus.CONFIGURED:
-            reminders = [
-                label
-                for reason, label in (
-                    ("partial-strike-active-description", "部分划线"),
-                    ("struck-rows-with-active-description", "含已划除条款"),
-                    ("struck-with-active-description", "含已划除条款"),
-                    ("conflicting-key-parameters", "多处有效要求不一致"),
-                )
-                if reason in result.review_reasons
-            ]
-        else:
-            reminders = []
-        if reminders:
-            reminder_label = QLabel(" · ".join(reminders))
-            reminder_label.setStyleSheet(f"color: {style.MUTED}; font-size: 12px;")
-            left.addWidget(reminder_label)
-        layout.addLayout(left, 1)
-        status_text = self._status_text(result)
-        status_label = QLabel(status_text)
-        status_label.setStyleSheet(style.status_badge_style(status_text))
-        layout.addWidget(status_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        return row
-
-    def _style_row_selection(
-        self, current: QListWidgetItem | None, previous: QListWidgetItem | None
-    ) -> None:
-        """Move the prototype's blue selection bar between rows (visual only)."""
-        for item, selected in ((previous, False), (current, True)):
-            if item is None:
-                continue
-            row = self._result_list.itemWidget(item)
-            if row is None:
-                continue
-            palette = row.palette()
-            palette.setColor(
-                QPalette.ColorRole.Window,
-                QColor(style.SELECTED_ROW if selected else style.CARD),
-            )
-            row.setPalette(palette)
-            bar = row.findChild(QWidget, "selectionBar")
-            if bar is not None:
-                bar.setStyleSheet(
-                    f"background: {style.PRIMARY};" if selected else "background: transparent;"
-                )
 
     def _set_filter(self, name: str) -> None:
         self._current_filter = name
@@ -1751,70 +1569,11 @@ class MainWindow(QMainWindow):
             btn.setChecked(btn_name == name)
         self._populate_results()
 
-    def _filtered_results(self) -> tuple[CheckResult, ...]:
-        """Apply active filter and search; never recomputes verification."""
-        results = list(self._order_results(self._results))
-        f = self._current_filter
-        if f == "已配置":
-            results = [r for r in results if r.status is CheckStatus.CONFIGURED]
-        elif f == "未配置":
-            results = [r for r in results if r.status is CheckStatus.MISSING]
-        elif f == "已划除":
-            results = [r for r in results if r.status is CheckStatus.STRUCK_OUT]
-        elif f == "待人工核查":
-            results = [r for r in results if r.resolution is Resolution.UNRESOLVED]
-        elif f == "仅异常":
-            results = [r for r in results if self._is_exception(r)]
-        query = self._search_input.text().strip().lower()
-        if query:
-            results = [r for r in results if self._matches_search(r, query)]
-        return tuple(results)
-
-    @staticmethod
-    def _is_exception(result: CheckResult) -> bool:
-        return (
-            result.status in (CheckStatus.MISSING, CheckStatus.STRUCK_OUT)
-            or result.resolution is Resolution.UNRESOLVED
-            or (
-                result.status is CheckStatus.CONFIGURED
-                and (
-                    result.comparison_state is ComparisonState.DIFFERENT
-                    or bool(result.review_reasons)
-                )
-            )
-        )
-
-    @staticmethod
-    def _matches_search(result: CheckResult, query: str) -> bool:
-        item = result.check_item
-        haystack = " ".join(
-            (item.code, item.name, item.category, item.expected_description)
-        ).lower()
-        return query in haystack
-
     # --- result detail ------------------------------------------------------
 
-    def _on_result_selected(
-        self, current: QListWidgetItem | None, previous: QListWidgetItem | None
-    ) -> None:
-        if self._close_requested or current is None:
-            return
-        self._style_row_selection(current, previous)
-        result = current.data(Qt.ItemDataRole.UserRole)
-        if isinstance(result, CheckResult):
+    def _on_result_selected(self, result: CheckResult) -> None:
+        if not self._close_requested:
             self._show_detail(result)
-
-    @staticmethod
-    def _status_text(result: CheckResult) -> str:
-        if result.resolution is Resolution.UNRESOLVED:
-            return "待人工核查"
-        if result.status is CheckStatus.CONFIGURED:
-            return "已配置"
-        if result.status is CheckStatus.MISSING:
-            return "未配置"
-        if result.status is CheckStatus.STRUCK_OUT:
-            return "已划除"
-        return "未知"
 
     def _show_detail(self, result: CheckResult) -> None:
         self._detail_result = result
@@ -1960,9 +1719,9 @@ class MainWindow(QMainWindow):
         match_method = (
             _MATCH_TYPE_LABELS.get(selected.match_type, "") if selected is not None else ""
         )
-        comparison_text = _COMPARISON_LABELS.get(result.comparison_state, "未比较描述")
-        status_text = self._status_text(result)
-        status_color = style.STATUS_COLORS.get(status_text, style.MUTED)
+        comparison_text = COMPARISON_LABELS.get(result.comparison_state, "未比较描述")
+        status_text = result_status(result)
+        status_color = style.status_color(status_text)
 
         # .detail-title — name and code/category on the left, status right.
         code_line = html.escape(item.code)
@@ -2177,16 +1936,14 @@ class MainWindow(QMainWindow):
     def cancel_verification(self) -> None:
         """Mark the run cancelled; results stay empty, never completed."""
         self._state = UiState.CANCELLED
-        self._results = ()
-        self._update_summary()
+        self._clear_verification_results()
         self._set_doc_state("已取消核查 — 可重新核查")
         self._update_actions()
 
     def fail_verification(self, message: str) -> None:
         """Mark the run failed; results stay empty, never completed."""
         self._state = UiState.FAILED
-        self._results = ()
-        self._update_summary()
+        self._clear_verification_results()
         self._set_doc_state("核查失败")
         self.statusBar().showMessage(f"核查失败：{message}")
         self._update_actions()
@@ -2615,7 +2372,9 @@ class MainWindow(QMainWindow):
         self._verification_scope = None
         self._results = ()
         self._update_summary()
-        self._result_list.clear()
+        self._result_list.set_results(())
+        self._result_list.show()
+        self._no_matches.hide()
         self._visible_count_label.setText("")
         self._detail_result = None
         self._evidence_index = 0

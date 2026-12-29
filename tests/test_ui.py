@@ -12,7 +12,7 @@ import weakref
 
 import fixture_factory as fixtures
 import pytest
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QTextCursor, QTextDocument
 from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QPushButton
@@ -1177,12 +1177,12 @@ class TestDeferredClose:
 
 class TestReviewWorkspaceShell:
     def test_workspace_has_splitter_with_result_and_detail_panels(self, qapp) -> None:
-        from PySide6.QtWidgets import QListWidget, QSplitter, QTextBrowser
+        from PySide6.QtWidgets import QListView, QSplitter, QTextBrowser
 
         window = MainWindow(check_items=(_item(),))
         splitter = window.findChild(QSplitter)
         assert splitter is not None
-        assert window.findChild(QListWidget) is not None
+        assert window.findChild(QListView, "resultList") is not None
         assert window.findChild(QTextBrowser) is not None
         window.close()
 
@@ -1265,19 +1265,17 @@ class TestSummaryAndOrdering:
         struck = _result("s", status=CheckStatus.STRUCK_OUT)
         unresolved = _result("u", status=None, resolution=Resolution.UNRESOLVED)
         results = (configured_same, configured_diff, missing, struck, unresolved)
-        window = MainWindow(check_items=(_item(),))
-        ordered = window._order_results(results)
-        codes = [r.check_item.code for r in ordered]
-        assert codes == ["U", "M", "S", "CD", "CS"]
+        window = _window_with_results(qapp, results)
+        assert _visible_codes(window) == ["U", "M", "S", "CD", "CS"]
+        window.close()
 
     def test_original_order_preserved_within_group(self, qapp) -> None:
         a = _result("a", status=CheckStatus.CONFIGURED, comparison_state=ComparisonState.SAME)
         b = _result("b", status=CheckStatus.CONFIGURED, comparison_state=ComparisonState.SAME)
         c = _result("c", status=CheckStatus.CONFIGURED, comparison_state=ComparisonState.SAME)
-        window = MainWindow(check_items=(_item(),))
-        ordered = window._order_results((c, a, b))
-        codes = [r.check_item.code for r in ordered]
-        assert codes == ["C", "A", "B"]
+        window = _window_with_results(qapp, (c, a, b))
+        assert _visible_codes(window) == ["C", "A", "B"]
+        window.close()
 
     def test_summary_displayed_after_completion(self, qapp) -> None:
         from design_requirement_checker.matching import verify
@@ -1296,11 +1294,28 @@ class TestSummaryAndOrdering:
 def _window_with_results(qapp, results):
     window = MainWindow(check_items=(_item(),))
     window.set_document(_document(_block("body:p0", "x")))
-    window._results = results
-    window._state = UiState.COMPLETED
-    window._populate_results()
-    window._update_summary()
+    assert window.complete_verification(window.start_verification(), results)
     return window
+
+
+def _visible_codes(window):
+    model = window._result_list.model()
+    return [
+        model.index(i, 0).data(Qt.ItemDataRole.UserRole).check_item.code
+        for i in range(model.rowCount())
+    ]
+
+
+def _select_row(window, row):
+    view = window._result_list
+    view.setCurrentIndex(view.model().index(row, 0))
+
+
+def _row_color(view, row, x):
+    image = view.viewport().grab().toImage()
+    scale = image.devicePixelRatio()
+    y = view.visualRect(view.model().index(row, 0)).center().y()
+    return image.pixelColor(round(x * scale), round(y * scale)).name()
 
 
 class TestFiltersAndSearch:
@@ -1320,43 +1335,44 @@ class TestFiltersAndSearch:
     def test_all_filter_shows_everything(self, qapp) -> None:
         window = _window_with_results(qapp, self._results())
         window._set_filter("全部")
-        assert window._result_list.count() == 5
+        assert window._result_list.model().rowCount() == 5
         window.close()
 
     def test_configured_filter(self, qapp) -> None:
         window = _window_with_results(qapp, self._results())
         window._set_filter("已配置")
-        assert window._result_list.count() == 2
+        assert window._result_list.model().rowCount() == 2
         window.close()
 
     def test_missing_filter(self, qapp) -> None:
         window = _window_with_results(qapp, self._results())
         window._set_filter("未配置")
-        assert window._result_list.count() == 1
+        assert window._result_list.model().rowCount() == 1
         window.close()
 
     def test_struck_out_filter(self, qapp) -> None:
         window = _window_with_results(qapp, self._results())
         window._set_filter("已划除")
-        assert window._result_list.count() == 1
+        assert window._result_list.model().rowCount() == 1
         window.close()
 
     def test_unresolved_filter(self, qapp) -> None:
         window = _window_with_results(qapp, self._results())
         window._set_filter("待人工核查")
-        assert window._result_list.count() == 1
+        assert window._result_list.model().rowCount() == 1
         window.close()
 
     def test_exception_filter_includes_abnormal_only(self, qapp) -> None:
         window = _window_with_results(qapp, self._results())
         window._set_filter("仅异常")
         # MISSING, STRUCK_OUT, UNRESOLVED, CONFIGURED+DIFFERENT → 4
-        assert window._result_list.count() == 4
+        assert window._result_list.model().rowCount() == 4
         window.close()
 
     def test_result_rows_expose_status_and_difference(self, qapp) -> None:
         window = _window_with_results(qapp, self._results())
-        texts = [window._result_list.item(i).text() for i in range(window._result_list.count())]
+        model = window._result_list.model()
+        texts = [model.index(i, 0).data() for i in range(model.rowCount())]
         # Each row contains code, name, and a readable status.
         joined = " | ".join(texts)
         assert "CFG" in joined and "已配置" in joined
@@ -1409,26 +1425,38 @@ class TestFiltersAndSearch:
         )
         window = _window_with_results(qapp, results)
         window._search_input.setText("cat-alpha")
-        assert window._result_list.count() == 1
+        assert window._result_list.model().rowCount() == 1
         window._search_input.setText("door-delay")
-        assert window._result_list.count() == 1
+        assert window._result_list.model().rowCount() == 1
         window._search_input.setText("beta")
-        assert window._result_list.count() == 1
+        assert window._result_list.model().rowCount() == 1
         window.close()
 
     def test_no_visible_results_shows_empty_state(self, qapp) -> None:
         window = _window_with_results(qapp, self._results())
         window._search_input.setText("zzz-no-match")
-        assert window._result_list.count() == 1
-        assert "无匹配" in window._result_list.item(0).text()
+        assert window._result_list.model().rowCount() == 0
+        assert not window._result_list.currentIndex().isValid()
+        assert window._visible_count_label.text() == "显示 0 / 5"
+        assert not window._no_matches.isHidden() and window._result_list.isHidden()
+        assert window._detail_result is None
+        assert "没有符合条件" in window._detail_view.toPlainText()
         window.close()
 
     def test_clear_search_resets(self, qapp) -> None:
         window = _window_with_results(qapp, self._results())
+        view = window._result_list
+        source = view.model().sourceModel()
+        resets = QSignalSpy(source.modelReset)
+        generation = window._op_generation
         window._search_input.setText("zzz")
-        assert window._result_list.count() == 1
+        assert view.model().rowCount() == 0
         window._search_input.clear()
-        assert window._result_list.count() == 5
+        assert _visible_codes(window) == ["UNRES", "MISS", "STRUCK", "CFG-DIFF", "CFG"]
+        assert window._detail_result is window.results[-1]
+        assert window._no_matches.isHidden() and not view.isHidden()
+        assert source is view.model().sourceModel()
+        assert resets.count() == 0 and generation == window._op_generation
         window.close()
 
 
@@ -1769,7 +1797,7 @@ class TestMultiEvidence:
         try:
             assert window.complete_verification(window._op_generation, (result,))
             window._set_filter("仅异常")
-            assert window._result_list.count() == 1
+            assert window._result_list.model().rowCount() == 1
             detail = window._detail_view.toPlainText()
             assert "已配置" in detail
             assert "相关位置 3 处" in detail
@@ -1856,7 +1884,7 @@ class TestMultiEvidence:
         try:
             assert window.complete_verification(window._op_generation, (result,))
             window._set_filter("仅异常")
-            assert window._result_list.count() == 1
+            assert window._result_list.model().rowCount() == 1
             detail = window._detail_view.toPlainText()
             assert "已配置" in detail and "描述一致" in detail
             assert "同一功能表含已划除条款" in detail
@@ -1896,7 +1924,7 @@ class TestMultiEvidence:
         try:
             assert window.complete_verification(window._op_generation, (result,))
             window._set_filter("仅异常")
-            assert window._result_list.count() == 1
+            assert window._result_list.model().rowCount() == 1
             detail = window._detail_view.toPlainText()
             assert "已配置" in detail
             assert comparison in detail
@@ -2299,9 +2327,9 @@ class TestKeyboardNavigation:
         window = MainWindow(check_items=(_item(),))
         window.set_document(document)
         window.complete_verification(window._op_generation, results)
-        window._result_list.setCurrentRow(0)
+        _select_row(window, 0)
         QTest.keyClick(window._result_list, Qt.Key_Down)
-        assert window._result_list.currentRow() == 1
+        assert window._result_list.currentIndex().row() == 1
         window.close()
 
     def test_up_arrow_moves_selection(self, qapp) -> None:
@@ -2316,13 +2344,19 @@ class TestKeyboardNavigation:
         window = MainWindow(check_items=(_item(),))
         window.set_document(document)
         window.complete_verification(window._op_generation, results)
-        window._result_list.setCurrentRow(1)
+        _select_row(window, 1)
         QTest.keyClick(window._result_list, Qt.Key_Up)
-        assert window._result_list.currentRow() == 0
+        assert window._result_list.currentIndex().row() == 0
         window.close()
 
-    def test_enter_activates_result(self, qapp) -> None:
-        from PySide6.QtCore import Qt
+    @pytest.mark.parametrize(
+        "key, modifiers",
+        [
+            (Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier),
+            (Qt.Key.Key_Enter, Qt.KeyboardModifier.KeypadModifier),
+        ],
+    )
+    def test_enter_activates_result(self, qapp, key, modifiers) -> None:
         from PySide6.QtTest import QTest
 
         document = _document(_block("body:p0", "x"))
@@ -2334,9 +2368,15 @@ class TestKeyboardNavigation:
         window.set_document(document)
         window.complete_verification(window._op_generation, results)
         # Ordering: MISSING (b) is row 0, CONFIGURED (a) is row 1.
-        window._result_list.setCurrentRow(1)
-        QTest.keyClick(window._result_list, Qt.Key_Return)
+        _select_row(window, 1)
+        activated = QSignalSpy(window._result_list.activated)
+        QTest.keyClick(window._result_list, key, modifiers)
+        assert activated.count() == 1
+        assert activated.at(0)[0] == window._result_list.currentIndex()
         assert "已配置" in window._detail_view.toPlainText()
+        window._search_input.setText("no match")
+        QTest.keyClick(window._result_list, key, modifiers)
+        assert activated.count() == 1
         window.close()
 
     def test_ctrl_f_focuses_search(self, qapp) -> None:
@@ -2544,9 +2584,9 @@ class TestVisualFoundation:
         from design_requirement_checker.ui import style
 
         for label in ("已配置", "未配置", "已划除", "待人工核查", "描述有差异"):
-            assert f"color: {style.STATUS_COLORS[label]}" in style.status_badge_style(label)
+            assert style.status_color(label) == style.STATUS_COLORS[label]
         # Unknown statuses fall back to muted — unknown ≠ error.
-        assert f"color: {style.MUTED}" in style.status_badge_style("未知状态")
+        assert style.status_color("未知状态") == style.MUTED
 
     def test_mark_primary_is_presentation_only(self, qapp) -> None:
         from design_requirement_checker.ui import style
@@ -2635,6 +2675,8 @@ class TestSummaryCards:
         assert window._summary_cards_row.isHidden() is False
         window.cancel_verification()
         assert window._summary_cards_row.isHidden() is True
+        assert window._result_list.model().rowCount() == 0
+        assert window._detail_result is None
         window.close()
 
 
@@ -2650,34 +2692,45 @@ class TestResultReviewWorkspace:
         assert window._visible_count_label.text() == "显示 3 / 3"
         window.close()
 
-    def test_rows_are_custom_widgets_with_code_name_and_status(self, qapp) -> None:
-        from PySide6.QtCore import Qt
-        from PySide6.QtWidgets import QLabel
+    def test_native_row_exposes_packaged_automation_name(self, qapp) -> None:
+        from dataclasses import replace
 
-        window = _window_with_results(qapp, self._three_results())
-        for i in range(window._result_list.count()):
-            item = window._result_list.item(i)
-            row = window._result_list.itemWidget(item)
-            assert row is not None, "every result row must render a custom widget"
-            labels = [lbl.text() for lbl in row.findChildren(QLabel)]
-            result = item.data(Qt.ItemDataRole.UserRole)
-            assert any(result.check_item.code in text for text in labels)
-            assert result.check_item.name in labels
-            assert any(text in labels for text in ("已配置", "未配置", "已划除", "待人工核查"))
+        from PySide6.QtGui import QAccessible
+
+        result = _result("pkg01", status=CheckStatus.CONFIGURED)
+        result = replace(result, check_item=replace(result.check_item, name="Alarm"))
+        window = _window_with_results(qapp, (result,))
+        window.show()
+        qapp.processEvents()
+        view = window._result_list
+        row = view.currentIndex()
+        assert view.indexWidget(row) is None
+        assert row.data(Qt.ItemDataRole.UserRole) is result
+        expected = "PKG01 · Alarm · 已配置"
+        assert row.data() == row.data(Qt.ItemDataRole.AccessibleTextRole) == expected
+        accessible = QAccessible.queryAccessibleInterface(view)
+        assert accessible.child(0).text(QAccessible.Text.Name) == expected
         window.close()
 
-    def test_difference_rows_carry_hint_label(self, qapp) -> None:
-        from PySide6.QtWidgets import QLabel
+    @pytest.mark.parametrize(
+        "reason, reminder",
+        [
+            ("partial-strike-active-description", "部分划线"),
+            ("struck-rows-with-active-description", "含已划除条款"),
+            ("struck-with-active-description", "含已划除条款"),
+            ("conflicting-key-parameters", "多处有效要求不一致"),
+            ("leading-prohibition", ""),
+        ],
+    )
+    def test_exception_includes_configured_reminders(self, qapp, reason, reminder) -> None:
+        from dataclasses import replace
 
-        diff = _result_with_evidence(
-            "d",
-            status=CheckStatus.CONFIGURED,
-            comparison_state=ComparisonState.DIFFERENT,
-            evidence=(_evidence(),),
-        )
-        window = _window_with_results(qapp, (diff,))
-        row = window._result_list.itemWidget(window._result_list.item(0))
-        assert "描述有差异" in [lbl.text() for lbl in row.findChildren(QLabel)]
+        result = replace(_result("a", status=CheckStatus.CONFIGURED), review_reasons=(reason,))
+        window = _window_with_results(qapp, (result, _result("b", status=CheckStatus.CONFIGURED)))
+        window._set_filter("仅异常")
+        assert _visible_codes(window) == ["A"]
+        row = window._result_list.currentIndex()
+        assert row.data(Qt.ItemDataRole.AccessibleDescriptionRole) == reminder
         window.close()
 
     def test_first_visible_row_auto_selected(self, qapp) -> None:
@@ -2687,8 +2740,8 @@ class TestResultReviewWorkspace:
         window = _window_with_results(qapp, results)
         # Ordering puts 未配置 first; the detail pane must show a current
         # result immediately (prototype renderResults selection rule).
-        assert window._result_list.currentRow() == 0
-        selected = window._result_list.currentItem().data(Qt.ItemDataRole.UserRole)
+        assert window._result_list.currentIndex().row() == 0
+        selected = window._result_list.currentIndex().data(Qt.ItemDataRole.UserRole)
         assert selected.status is CheckStatus.MISSING
         assert "未配置" in window._detail_view.toPlainText()
         window.close()
@@ -2698,27 +2751,50 @@ class TestResultReviewWorkspace:
 
         results = self._three_results()
         window = _window_with_results(qapp, results)
-        # Select the struck-out result (last row), then narrow the filter so
-        # it is still visible: the selection must survive repopulation.
-        window._result_list.setCurrentRow(window._result_list.count() - 1)
+        from PySide6.QtCore import QPersistentModelIndex
+
+        _select_row(window, 1)
+        current = QPersistentModelIndex(window._result_list.currentIndex())
+        assert current.data(Qt.ItemDataRole.UserRole) is results[2]
         window._set_filter("已划除")
-        assert window._result_list.count() == 1
-        selected = window._result_list.currentItem().data(Qt.ItemDataRole.UserRole)
-        assert selected.status is CheckStatus.STRUCK_OUT
+        assert window._result_list.model().rowCount() == 1
+        selected = window._result_list.currentIndex().data(Qt.ItemDataRole.UserRole)
+        assert selected is results[2]
+        assert current.isValid() and current.row() == 0
+        window.close()
+
+    def test_replacing_run_releases_old_row_and_layout(self, qapp) -> None:
+        window = _window_with_results(qapp, self._three_results())
+        window.show()
+        qapp.processEvents()
+        view = window._result_list
+        previous = weakref.ref(window.results[1])
+        assert view.visualRect(view.currentIndex()).height() > 0
+        window._search_input.setText("  NaMe-C ")
+        assert _visible_codes(window) == ["C"]
+        assert previous() is not None
+        generation = window.start_verification()
+        assert previous() is None
+        replacement = _result("c", status=CheckStatus.MISSING)
+        assert window.complete_verification(generation, (replacement,))
+        assert view.currentIndex().data(Qt.ItemDataRole.UserRole) is replacement
+        assert window._detail_result is replacement
         window.close()
 
     def test_selection_bar_marks_current_row(self, qapp) -> None:
-        from PySide6.QtWidgets import QWidget
+        from PySide6.QtTest import QTest
 
         window = _window_with_results(qapp, self._three_results())
-        window._result_list.setCurrentRow(0)
-        current_item = window._result_list.currentItem()
-        row = window._result_list.itemWidget(current_item)
-        bar = row.findChild(QWidget, "selectionBar")
-        assert bar is not None
-        assert "transparent" not in bar.styleSheet()
-        window._result_list.setCurrentRow(1)
-        assert "transparent" in bar.styleSheet()
+        window.show()
+        qapp.processEvents()
+        view = window._result_list
+        assert _row_color(view, 0, 1) == "#245ba5"
+        assert _row_color(view, 0, 8) == "#eaf1fb"
+        target = view.visualRect(view.model().index(1, 0)).center()
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=target)
+        assert _row_color(view, 0, 1) == _row_color(view, 0, 8) == "#ffffff"
+        assert _row_color(view, 1, 1) == "#245ba5"
+        assert window._detail_result is window.results[2]
         window.close()
 
     def test_detail_shows_comparison_block_headings(self, qapp) -> None:
@@ -2791,13 +2867,13 @@ class TestFooterAndResponsiveChecks:
 
     def test_resize_is_inert_to_selection_and_detail(self, qapp) -> None:
         window = _window_with_results(qapp, (_result("m", status=CheckStatus.MISSING),))
-        assert window._result_list.currentRow() == 0
+        assert window._result_list.currentIndex().row() == 0
         detail_before = window._detail_view.toPlainText()
         window.resize(1024, 600)
         qapp.processEvents()
         window.resize(1440, 900)
         qapp.processEvents()
-        assert window._result_list.currentRow() == 0
+        assert window._result_list.currentIndex().row() == 0
         assert window._detail_view.toPlainText() == detail_before
         window.close()
 
@@ -2837,8 +2913,8 @@ class TestFooterAndResponsiveChecks:
             rule_revision="r1",
         )
         window = _window_with_results(qapp, (result,))
-        assert window._result_list.count() == 1
-        assert long_name in window._result_list.item(0).text()
+        assert window._result_list.model().rowCount() == 1
+        assert long_name in window._result_list.model().index(0, 0).data()
         window._show_detail(result)
         assert long_name in window._detail_view.toPlainText()
         window.close()
@@ -2846,9 +2922,9 @@ class TestFooterAndResponsiveChecks:
     def test_hundred_plus_results_render_with_visible_count(self, qapp) -> None:
         results = tuple(_result(f"r{i}", status=CheckStatus.CONFIGURED) for i in range(120))
         window = _window_with_results(qapp, results)
-        assert window._result_list.count() == 120
+        assert window._result_list.model().rowCount() == 120
         assert window._visible_count_label.text() == "显示 120 / 120"
-        assert window._result_list.currentRow() == 0  # selection still sound
+        assert window._result_list.currentIndex().row() == 0  # selection still sound
         window.close()
 
     def test_hundred_plus_checklist_items_render_with_row_actions(self, qapp) -> None:
@@ -2936,7 +3012,6 @@ class TestPrototypeProportions:
 
     def test_review_hierarchy_search_and_splitter_at_reference_sizes(self, qapp) -> None:
         from PySide6.QtCore import Qt
-        from PySide6.QtGui import QPalette
         from PySide6.QtWidgets import QLabel
 
         window = _window_with_results(
@@ -2950,25 +3025,20 @@ class TestPrototypeProportions:
             label.frameWidth() == 0 for label in window._summary_cards_row.findChildren(QLabel)
         )
         assert window._search_input.maximumWidth() <= 300
-        row = window._result_list.itemWidget(window._result_list.currentItem())
-        assert row.autoFillBackground()
-        assert row.backgroundRole() is QPalette.ColorRole.Window
-        assert row.palette().color(QPalette.ColorRole.Window).name() == "#eaf1fb"
-        window._result_list.setCurrentRow(1)
-        assert row.palette().color(QPalette.ColorRole.Window).name() == "#ffffff"
+        _select_row(window, 1)
         for size in ((1440, 900), (1024, 600)):
             window.resize(*size)
             qapp.processEvents()
             left, right = window._splitter.sizes()
             assert 0.36 <= left / (left + right) <= 0.44
             assert (
-                window._result_list.currentItem().data(Qt.ItemDataRole.UserRole).status
+                window._result_list.currentIndex().data(Qt.ItemDataRole.UserRole).status
                 is CheckStatus.CONFIGURED
             )
         window.close()
 
     def test_compact_results_keep_controls_and_long_names_readable(self, qapp) -> None:
-        from PySide6.QtWidgets import QLabel
+        from PySide6.QtGui import QFont, QFontMetrics
 
         from design_requirement_checker.ui import style
 
@@ -2988,6 +3058,7 @@ class TestPrototypeProportions:
         )
         window = _window_with_results(qapp, (result,))
         window.show()
+        row_heights = []
         for width, height in ((1024, 600), (1440, 900)):
             window.resize(width, height)
             qapp.processEvents()
@@ -3003,11 +3074,16 @@ class TestPrototypeProportions:
                 assert window.rect().contains(
                     control.rect().translated(control.mapTo(window, control.rect().topLeft()))
                 )
-            row = window._result_list.itemWidget(window._result_list.item(0))
-            name = next(label for label in row.findChildren(QLabel) if label.text() == long_name)
-            assert name.wordWrap()
-            assert name.height() >= name.heightForWidth(name.width())
-            assert name.width() >= 100
+            view = window._result_list
+            row = view.visualRect(view.currentIndex())
+            row_heights.append(row.height())
+            font = QFont(view.font())
+            font.setBold(True)
+            # Even using the entire viewport for the name requires several lines.
+            metrics = QFontMetrics(font)
+            lines = metrics.horizontalAdvance(long_name) // view.viewport().width() + 1
+            assert row.height() >= lines * metrics.height()
+            assert long_name in view.currentIndex().data(Qt.ItemDataRole.AccessibleTextRole)
             assert window._result_list.horizontalScrollBar().maximum() == 0
             if width == 1024:
                 search_top = window._search_input.mapTo(
@@ -3018,6 +3094,7 @@ class TestPrototypeProportions:
                     for button in window._filter_buttons.values()
                 )
                 assert search_top > filters_bottom
+        assert row_heights[0] > row_heights[1]
         window.close()
 
 
@@ -3353,7 +3430,7 @@ def test_f11_two_market_document(qapp, tmp_path, monkeypatch, worker_window):
             assert window.results == ()
             assert window._summary_cards_row.isHidden()
             assert not window._detail_view.toPlainText()
-            assert window._result_list.count() == 0
+            assert window._result_list.model().rowCount() == 0
 
 
 @pytest.mark.parametrize("late_failure", [False, True])
@@ -4311,24 +4388,24 @@ def test_review_failed_reimport_clears_old_results_and_query(
     assert _process_until(qapp, lambda: window.state is UiState.COMPLETED)
     window._filter_buttons["已配置"].click()
     window._search_input.setText(window.results[0].check_item.code)
-    assert window._result_list.currentItem() is not None
+    assert window._result_list.currentIndex().isValid()
     assert window._detail_result is not None
 
     window._import_button.click()
     assert window.state is UiState.IMPORTING
     assert window.results == ()
-    assert window._result_list.count() == 0
+    assert window._result_list.model().rowCount() == 0
     assert window._detail_result is None
     assert window._search_input.text() == ""
     assert window._filter_buttons["全部"].isChecked()
     assert _process_until(qapp, lambda: window.state is UiState.FAILED)
     assert window._document is None
-    assert window._result_list.count() == 0
+    assert window._result_list.model().rowCount() == 0
     assert not window._on_import_finished(old_document, old_generation)
     assert "无法读取所选文件" in window._detail_view.toPlainText()
     window._search_input.setText("more")
     window._filter_buttons["仅异常"].click()
-    assert window._result_list.count() == 0
+    assert window._result_list.model().rowCount() == 0
     assert "无法读取所选文件" in window._detail_view.toPlainText()
 
 
@@ -4702,7 +4779,7 @@ def test_only_market_reload_keeps_document_draft_decision_and_rejects_late_run(
         finally:
             release.set()
         assert _process_until(qapp, lambda: not window._active_threads)
-    assert window.results == () and window._result_list.count() == 0
+    assert window.results == () and window._result_list.model().rowCount() == 0
     window._nav_tabs.setCurrentIndex(0)
     window._run_button.click()
     assert _process_until(qapp, lambda: window.state is UiState.COMPLETED)
@@ -4827,7 +4904,7 @@ def test_only_market_failed_reload_invalidates_completed_run(
     window.set_document(document)
     window._run_button.click()
     assert _process_until(qapp, lambda: window.state is UiState.COMPLETED)
-    assert window.results and window._result_list.count() == 1
+    assert window.results and window._result_list.model().rowCount() == 1
     primary = tmp_path / "markets/UK/baseline.json"
     original = primary.read_bytes()
     primary.write_bytes(b'{"schemaVersion":99}')
@@ -4838,7 +4915,7 @@ def test_only_market_failed_reload_invalidates_completed_run(
     reload.click()
     assert errors and "99" in errors[-1]
     assert window._document is document and window.state is UiState.READY
-    assert window.results == () and window._result_list.count() == 0
+    assert window.results == () and window._result_list.model().rowCount() == 0
     assert not window._detail_view.toPlainText() and window._summary_cards_row.isHidden()
     assert not window._run_button.isEnabled() and reload.isEnabled()
     primary.write_bytes(original)
@@ -4871,7 +4948,7 @@ def _busy_reload(window, qapp):
     qapp.processEvents()
     assert messages and "重试" in messages[-1]
     assert window.state is UiState.READY
-    assert not window.results and window._result_list.count() == 0
+    assert not window.results and window._result_list.model().rowCount() == 0
     assert not window._detail_view.toPlainText() and window._summary_cards_row.isHidden()
     assert not window._run_button.isEnabled() and not window._cancel_button.isEnabled()
     assert reload.isVisible() and reload.isEnabled()
@@ -4906,7 +4983,7 @@ def test_only_market_busy_reload_invalidates_results_and_keeps_draft(
     assert _process_until(
         qapp, lambda: window.state is UiState.COMPLETED and not window._active_threads
     )
-    assert window._result_list.count() == 1 and window._summary_cards_row.isVisible()
+    assert window._result_list.model().rowCount() == 1 and window._summary_cards_row.isVisible()
     assert window._detail_view.toPlainText() and window.results[0].status is CheckStatus.MISSING
     if dirty:
         window._nav_tabs.setCurrentIndex(1)
@@ -4986,7 +5063,7 @@ def test_only_market_busy_reload_retires_late_worker_after_fresh_run(
     assert not window._worker_for_thread and not window._thread_for_generation
     assert window.state is UiState.COMPLETED and window.results == fresh
     assert window._document is document and window._detail_view.toPlainText() == detail
-    assert window._result_list.count() == 1 and window._summary_cards_row.isVisible()
+    assert window._result_list.model().rowCount() == 1 and window._summary_cards_row.isVisible()
     assert window._run_button.isEnabled() and not window._cancel_button.isEnabled()
 
 
@@ -5093,7 +5170,7 @@ def test_market_save_detects_stale_review_even_without_edits(
     assert window._market_reload_required and window.state is UiState.READY
     assert window._document is document and window._has_pending_draft() is dirty
     assert page.current_items() == draft and not window.results
-    assert window._result_list.count() == 0 and not window._detail_view.toPlainText()
+    assert window._result_list.model().rowCount() == 0 and not window._detail_view.toPlainText()
     assert window._summary_cards_row.isHidden() and not window._run_button.isEnabled()
     assert "重新加载" in window._scope_label.text()
     assert ("草稿" in window.statusBar().currentMessage()) is dirty
@@ -5157,7 +5234,7 @@ def test_save_cannot_confirm_market_scope(f12_window, qapp, monkeypatch, obstacl
     assert window._document is document and window._current_market_id() == "UK"
     assert not window._run_button.isEnabled() and not window._cancel_button.isEnabled()
     assert not window._detail_view.toPlainText() and window._summary_cards_row.isHidden()
-    assert window._result_list.count() == 0 and "重新加载" in window._scope_label.text()
+    assert window._result_list.model().rowCount() == 0 and "重新加载" in window._scope_label.text()
     assert page.current_items() == draft and window._has_pending_draft() is dirty
     assert app.load_market_baseline("UK") == original
     if obstacle == "retired":

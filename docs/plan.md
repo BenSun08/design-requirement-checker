@@ -110,6 +110,7 @@ transcripts are preserved in Git history (see the pre-consolidation
 | Status model | 3 `CheckStatus` values + separate `Resolution` (UNRESOLVED ⇒ status unset) | Owner-confirmed product rule; enforced as a domain invariant | — |
 | Persistence | UTF-8 JSON, `schemaVersion = 1`, two-temp-file atomic save, `.bak` recovery, strict validation | Persistence spike (2026-09-20, corrected 2026-09-22; 56 spike tests): SQLite and single-temp alternatives rejected for failure-phase risk | Backup/replacement behavior untested against the real distribution format |
 | Packaging | PyInstaller onedir, built on a Windows runner via a manually triggered workflow | `build-windows.yml` requires a packaged synthetic check before upload | Hosted execution leaves clean-machine deployment unverified |
+| Result list | GUI-owned Qt list model, filter proxy and painting delegate | Stable priority and search keys per completed run, native item selection and accessibility | Wrapped layout varies with viewport width and font. Cache geometry only for the current run and dimensions. |
 | Concurrency | QThread workers + signals, `threading.Event` cancel, generation token for stale suppression | Task 4 (13 subtasks) + teardown-segfault fix: never destroy a running QThread | Windows DPI/IME behavior unvalidated |
 
 ## 5. Completed milestones
