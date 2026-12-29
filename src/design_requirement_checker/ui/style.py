@@ -206,13 +206,11 @@ QSplitter::handle {{ background: {BORDER}; }}
     background: {PANEL_HEADING};
     border-bottom: 1px solid {BORDER};
 }}
-QListWidget {{
+QListView#resultList {{
     background: transparent;
     border: 0;
     outline: 0;
 }}
-QListWidget::item {{ border-bottom: 1px solid {ROW_BORDER}; }}
-QListWidget::item:selected {{ background: {SELECTED_ROW}; }}
 QTableWidget {{
     background: {CARD};
     border: 1px solid {BORDER};
@@ -318,10 +316,6 @@ def mark_primary(button: QPushButton) -> None:
     button.setProperty("primary", True)
 
 
-def status_badge_style(label_text: str) -> str:
-    """Stylesheet for a status badge ``QLabel`` (result rows, detail header).
-
-    Unknown statuses fall back to the muted color — unknown ≠ error.
-    """
-    color = STATUS_COLORS.get(label_text, MUTED)
-    return f"color: {color}; font-weight: 600; background: transparent; padding: 1px 4px;"
+def status_color(label_text: str) -> str:
+    """Use the same status colors for painted rows and rich-text details."""
+    return STATUS_COLORS.get(label_text, MUTED)

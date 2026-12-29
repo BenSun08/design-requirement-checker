@@ -388,6 +388,13 @@ default window is 1440 × 900 with a 1024 × 600 minimum.
   prompt without replacing a later status.
 - Before verification, the market and enabled count remain in view while
   the reviewer scrolls the codes and names under `本次核查范围`.
+- Results are grouped by review priority, preserving checklist order within
+  each group. Search covers code, name, category and expected description.
+  Filtering updates the visible count while summary totals describe the run.
+  A surviving selection stays current. Otherwise select the first visible
+  item. With no matches, clear selection and show how to restore results.
+  A row wraps long names and exposes code, name, status and any difference
+  hint to accessibility tools, with category and reminders in its description.
 - Detail shows canonical name/category/code, status, match method, expected
   vs actual text, difference (`2s → 3s` style rendering), review reasons,
   and reconstructed prev/current/next source context with requirement-span
