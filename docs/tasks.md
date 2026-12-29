@@ -9,22 +9,22 @@ semantics ([spec.md](spec.md)), engineering invariants
 
 The [desktop polish and performance plan](plans/ux-performance.md) contains
 the rationale, affected code, measurements, tests and acceptance criteria.
-This is the ordered queue. Each item is planned and **awaiting approval**.
-Start only the requested slice once its prerequisites are met. The first
-action for PERF-00 is to reproduce the synthetic cases on a fixed baseline.
+The owner authorized the ten slices below in order. Deliver one reviewed
+PR at a time and verify both CI jobs on the merged revision before starting
+the next slice. Task 6, Task 7 and the V0.2 backlog remain separate.
 
 | Priority | Work and acceptance | Depends on | State |
 | --- | --- | --- | --- |
-| P0 | [PERF-00](plans/ux-performance.md#perf-00) Reproducible production-path benchmark | — | Planned |
-| P0 | [PERF-01](plans/ux-performance.md#perf-01) Filter and search without rebuilding rows | PERF-00 | Planned |
-| P1 | [UX-01](plans/ux-performance.md#ux-01) Preserve selected evidence and scroll | PERF-01 | Planned |
-| P1 | [UX-02](plans/ux-performance.md#ux-02) Scope search, filters and focus to the active workspace | UX-01 | Planned |
-| P1 | [UX-03](plans/ux-performance.md#ux-03) Compact warnings and align the market header | — | Planned |
-| P1 | [UX-04](plans/ux-performance.md#ux-04) Explain recovery and unsaved changes | UX-03 | Planned |
-| P2 | [PERF-02](plans/ux-performance.md#perf-02) Refresh only changed checklist rows | PERF-00 | Planned |
-| P2 | [PERF-03](plans/ux-performance.md#perf-03) Reuse style resolution within one DOCX | PERF-00 | Planned |
-| P2 | [PERF-04](plans/ux-performance.md#perf-04) Bound rendering for many occurrences | PERF-00, UX-01 | Planned |
-| P3 | [PERF-05](plans/ux-performance.md#perf-05) Profile matching and optimize only confirmed costs | PERF-00 | Planned |
+| P0 | [PERF-00](plans/ux-performance.md#perf-00) Reproducible production-path benchmark | — | Candidate on `perf/benchmark-production-paths`. Review the 13 measured cases and dual-platform checks. |
+| P0 | [PERF-01](plans/ux-performance.md#perf-01) Filter and search without rebuilding rows | PERF-00 | Queued |
+| P1 | [UX-01](plans/ux-performance.md#ux-01) Preserve selected evidence and scroll | PERF-01 | Queued |
+| P1 | [UX-02](plans/ux-performance.md#ux-02) Scope search, filters and focus to the active workspace | UX-01 | Queued |
+| P1 | [UX-03](plans/ux-performance.md#ux-03) Compact warnings and align the market header | — | Queued |
+| P1 | [UX-04](plans/ux-performance.md#ux-04) Explain recovery and unsaved changes | UX-03 | Queued |
+| P2 | [PERF-02](plans/ux-performance.md#perf-02) Refresh only changed checklist rows | PERF-00 | Queued |
+| P2 | [PERF-03](plans/ux-performance.md#perf-03) Reuse style resolution within one DOCX | PERF-00 | Queued |
+| P2 | [PERF-04](plans/ux-performance.md#perf-04) Bound rendering for many occurrences | PERF-00, UX-01 | Queued |
+| P3 | [PERF-05](plans/ux-performance.md#perf-05) Profile matching and optimize only confirmed costs | PERF-00 | Queued |
 
 When starting a slice record its branch or PR, active status and next
 action here. On completion link the merged revision, measured evidence

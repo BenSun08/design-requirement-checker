@@ -1,0 +1,56 @@
+name: Compare synthetic benchmarks on Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Full SHA of a trusted ancestor to measure against this ref
+        required: true
+        type: string
+      group:
+        description: Benchmark cases
+        required: true
+        type: choice
+        options:
+          - results
+          - toggle
+          - occurrence
+          - parse
+          - verify
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      BASE_SHA: ${{ inputs.base_sha }}
+      BENCHMARK_GROUP: ${{ inputs.group }}
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require an ancestor of the selected revision
+        shell: bash
+        run: |
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install pinned dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Measure both revisions on this runner
+        run: |
+          python scripts/benchmark.py --base "$env:BASE_SHA" --group "$env:BENCHMARK_GROUP" --output benchmark-results
+      - uses: actions/upload-artifact@v6
+        with:
+          name: synthetic-${{ inputs.group }}-${{ github.sha }}
+          path: benchmark-results/*.json
+          if-no-files-found: error
+          retention-days: 30

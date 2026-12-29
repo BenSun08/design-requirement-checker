@@ -32,9 +32,10 @@ are met. Respect explicit limits such as local-only work or stopping at a PR.
    Investigate failures and separate reproducible host issues from changes.
 2. Before pushing and again before merging inspect [workflows](../../.github/workflows/)
    and connected deployment triggers. Source CI runs on pushes and PRs.
-   Windows packaging, the offline dev bundle and study pack are manual.
-   Keep them manual. A production trigger requires explicit or standing
-   authorization for that project and target before the triggering action.
+   Windows packaging, benchmark comparisons, the offline dev bundle and
+   study pack are manual. Keep them manual. A production trigger requires
+   explicit or standing authorization for that project and target before
+   the triggering action.
 3. Push the named branch with `git push -u origin HEAD`. Find an existing
    PR for this branch or open one targeting `main` using the
    [PR template](../../.github/pull_request_template.md). Include scope,

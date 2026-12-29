@@ -44,8 +44,8 @@ git diff --check origin/main...HEAD
   instead of sleeping. For layout or interaction changes record platform,
   DPI, window size, inputs and observed behavior separately from offscreen tests.
 - For performance use [matched measurements](../plans/ux-performance.md#evidence-and-measurement).
-  Record both revisions, exclusions and failures. S6 is historical probe
-  code. Keep timing thresholds out of ordinary CI.
+  Use the [synthetic runner](#synthetic-benchmarks) for production paths.
+  Keep timing thresholds out of ordinary CI.
 - For evaluator changes run `python scripts/verify.py test tests/test_validation_*.py`
   in a shell with glob expansion, or use `python scripts/verify.py test -k validation`.
   Only synthetic inputs belong in tests. Read the
@@ -60,3 +60,51 @@ CI exercises Python 3.13 on macOS and Windows. Report local results and
 both platform jobs separately. Record failures with exact selectors and
 reproduce suspected pre-existing issues on the unchanged base. Preserve
 assertions and disclose remaining gaps in [review](review.md).
+
+## Synthetic benchmarks
+
+Use the [benchmark runner](../../scripts/benchmark.py) in the development
+environment with trusted, committed code. Keep the host idle. Use a new output
+directory for each run. A first run on one revision and a paired comparison
+of the result list use these commands.
+
+```sh
+python scripts/benchmark.py --output benchmark-results/baseline
+python scripts/benchmark.py --base origin/main --group results --output benchmark-results/paired
+```
+
+Choose a base that predates the change. The runner reads production sources
+from Git for both revisions. The runner and the input generator come from
+the current checkout. Keep them fixed. A dirty `src/` tree is rejected.
+Only use a trusted base because its application code runs locally.
+Use `--group parse|verify|results|toggle|occurrence` or `--cases` followed
+by names from `--help`. For a smoke check use `--iterations 1`. Fewer than
+20 samples cannot support a performance claim.
+
+- Each case and revision has its own process. Input generation, ZIP
+  timestamp normalization, UI setup and verification of outputs are outside
+  the timed operation. Parsing uses in-memory bytes. Verification uses
+  prebuilt domain blocks and a fresh cancellation event. Only synthetic
+  inputs from S6 are reused. All measured code runs on production paths.
+- Qt defaults to offscreen at 1440 × 900. Apply the app style, use the UK
+  market and drain Qt events and deferred deletions three times per action.
+  Search alternates full and ten-row results, starting with full after warmup.
+  Review both directions in the raw samples. These times exclude physical
+  display latency.
+- `environment.json` records the command, host, pins, commits, runner hashes
+  and exclusions. Each case records raw milliseconds, median, nearest-rank
+  p95 and a fresh process peak in bytes. The peak includes setup, one warmup,
+  two actions and native allocations. Compare peak process memory on the
+  same OS.
+- A mismatch in input bytes or domain values, verification output, parsed
+  document or Qt environment fails the comparison. UI checks additionally
+  assert row counts, toggle state or selected evidence. Review functional
+  tests and visual checks independently. Negative percentage changes mean a
+  reduction. Investigate p95 and memory increases before drawing conclusions.
+
+For a paired Windows run select [Compare synthetic benchmarks on Windows](../../.github/workflows/benchmark-windows.yml)
+on the candidate ref. Supply the full trusted ancestor SHA and one group.
+Inspect both the job log and the JSON artifact. Offscreen Windows measurements
+do not establish native display latency, deployment or historical accuracy.
+Record both revisions, samples, failures, exclusions and unresolved gaps in
+the PR. Keep local reports out of Git.
