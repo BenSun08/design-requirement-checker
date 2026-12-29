@@ -165,6 +165,10 @@ class ChecklistPage(QWidget):
         self._enabled_label.hide()
         self._market_name: str | None = None
         footer.addWidget(self._enabled_label)
+        self._unsaved_label = QLabel("未保存")
+        self._unsaved_label.setStyleSheet(f"color: {style.WARNING_TEXT}; font-weight: 600;")
+        self._unsaved_label.hide()
+        footer.addWidget(self._unsaved_label)
         footer.addStretch()
         self._legacy_resume = QPushButton("归属旧版基准")
         self._legacy_resume.hide()
@@ -212,7 +216,7 @@ class ChecklistPage(QWidget):
             self.saved.emit()
             return
         if self._save_handler(self.current_items()):
-            self._show_feedback("基准已保存到本地。")
+            self.show_saved()
             self.saved.emit()
         else:
             self._show_feedback("基准未保存。当前修改已保留。")
@@ -238,7 +242,7 @@ class ChecklistPage(QWidget):
                 item.name,
                 item.category or "未分类",
                 item.detection_phrase,
-                item.expected_description or "未设置 · 仅核查名称",
+                item.expected_description or "未设置 · 仅核查功能是否出现",
                 "启用" if item.enabled else "禁用",
             )
             for column, text in enumerate(cells):
@@ -309,6 +313,12 @@ class ChecklistPage(QWidget):
     def _show_feedback(self, message: str) -> None:
         self._feedback_label.setText(message)
         self._feedback_label.show()
+
+    def set_pending_changes(self, pending: bool) -> None:
+        self._unsaved_label.setVisible(pending)
+
+    def show_saved(self) -> None:
+        self._show_feedback("基准已保存到本地。")
 
     def show_restored_draft(self) -> None:
         self._show_feedback("已恢复为当前基准，无待保存更改。")

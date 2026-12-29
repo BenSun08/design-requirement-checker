@@ -9,7 +9,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QSignalBlocker, QSize, Qt, QThread, QTimer, QUrl
 from PySide6.QtGui import (
@@ -50,6 +49,7 @@ from PySide6.QtWidgets import (
 from design_requirement_checker import application
 from design_requirement_checker.application import (
     BaselineLoadResult,
+    ImportFailure,
     LegacyAssignmentResult,
     LegacyAssignmentStatus,
     LegacyInspection,
@@ -76,13 +76,11 @@ from design_requirement_checker.domain import (
 )
 from design_requirement_checker.ui import style
 from design_requirement_checker.ui.checklist_page import ChecklistPage
-from design_requirement_checker.ui.coverage_notice import CoverageNotice
 from design_requirement_checker.ui.market_dialog import MarketDialog
+from design_requirement_checker.ui.messages import import_failure_text, verification_failure_text
+from design_requirement_checker.ui.notices import CoverageNotice, open_details
 from design_requirement_checker.ui.result_list import COMPARISON_LABELS, ResultList, result_status
 from design_requirement_checker.ui.workers import ImportWorker, VerificationWorker
-
-if TYPE_CHECKING:
-    from design_requirement_checker.application import ImportFailure
 
 _LEGEND = "图例：<s>删除线</s>＝已划线文本；〔…〕＝删除线状态未知；其余为未划线原文。"
 _MARKET_LABELS: dict[str, str] = {Market.UK: "英国", Market.IT: "意大利"}
@@ -622,9 +620,10 @@ class MainWindow(QMainWindow):
         row.addWidget(note)
         return nav
 
-    def _management_tab_text(self) -> str:
-        """Nav label with the current baseline size (all items counted)."""
-        return f"检查项管理 ({len(self._check_items)})"
+    def _management_tab_text(self, pending: bool = False) -> str:
+        """Show the current total even when the checklist page is hidden."""
+        items = self._management_page.current_items() if pending else self._check_items
+        return f"检查项管理 ({len(items)})" + (" · 未保存" if pending else "")
 
     def _build_legacy_banner(self) -> QWidget:
         self._legacy_banner = QWidget()
@@ -659,10 +658,17 @@ class MainWindow(QMainWindow):
         layout.setSpacing(12)
 
         # Persistent startup/recovery banner (backup / load error / schema).
+        baseline_row = QHBoxLayout()
         self._baseline_banner = QLabel("")
+        self._baseline_banner.setTextFormat(Qt.TextFormat.PlainText)
         self._baseline_banner.setWordWrap(True)
-        self._baseline_banner.setVisible(False)
-        layout.addWidget(self._baseline_banner)
+        self._baseline_details = QPushButton("技术详情")
+        self._baseline_details.setAccessibleName("查看检查基准的技术详情")
+        self._baseline_details.clicked.connect(self._open_baseline_details)
+        self.clear_baseline_banner()
+        baseline_row.addWidget(self._baseline_banner, 1)
+        baseline_row.addWidget(self._baseline_details)
+        layout.addLayout(baseline_row)
 
         # LIMITED coverage notice — compact card, never buried or hidden.
         self._coverage_notice = CoverageNotice()
@@ -1064,7 +1070,6 @@ class MainWindow(QMainWindow):
         )
 
     def _on_draft_changed(self) -> None:
-        self._nav_tabs.setTabText(1, f"检查项管理 ({len(self._management_page.current_items())})")
         if self._has_pending_draft():
             self._invalidate_verification()
             if self._document is not None:
@@ -1122,6 +1127,7 @@ class MainWindow(QMainWindow):
                     return
                 # The editor stays in the source market if selecting the destination fails.
                 self._management_source = self._check_items
+                self._management_page.show_saved()
         try:
             loaded = application.select_market(destination)
         except application.MarketLockBusy:
@@ -1160,11 +1166,14 @@ class MainWindow(QMainWindow):
             return
         if not loaded.ok or loaded.snapshot_unconfirmed:
             self._require_market_reload()
-            QMessageBox.critical(
-                self,
-                "无法重新加载基准",
-                loaded.error or "无法确认主基准文件状态。请检查主备文件权限后重试。",
+            advice = (
+                "基准版本不兼容，请使用兼容版本打开。"
+                if loaded.source == "unsupported-schema"
+                else "无法确认主基准文件状态。请检查主备文件权限后重试。"
             )
+            if loaded.error:
+                advice += f"\n\n技术详情\n{loaded.error}"
+            QMessageBox.critical(self, "无法重新加载基准", advice)
             return
         self._activate_market(market, loaded)
         if self._document is not None:
@@ -1260,12 +1269,14 @@ class MainWindow(QMainWindow):
 
     def show_market_storage_failure(self, error: str) -> None:
         self._market_unavailable = True
-        self.set_baseline_failure(f"市场目录无法读取：{error}")
+        self.set_baseline_failure(error)
         self._update_actions()
 
     def show_market_cleanup_pending(self, errors: tuple[str, ...]) -> None:
         if errors:
-            self.statusBar().showMessage("市场文件清理待重试：" + "；".join(errors))
+            self.statusBar().showMessage(
+                "市场文件清理待重试，请在「市场管理」中点击「重试清理」。" + "；".join(errors)
+            )
 
     @application.market_access_without_wait()
     def _open_market_management(self) -> None:
@@ -1310,12 +1321,17 @@ class MainWindow(QMainWindow):
             if result.destination not in self._market_names:
                 message += "该市场随后已删除，原始旧版文件仍保留。"
         elif result.status in (LegacyAssignmentStatus.CONFLICT, LegacyAssignmentStatus.ERROR):
-            message = f"旧版基准归属需要处理：{result.detail}"
             self._legacy_available = result.status is LegacyAssignmentStatus.CONFLICT
+            action = (
+                "请在「检查项管理」中重新确认归属。"
+                if self._legacy_available
+                else "请检查文件和访问权限后重启应用。"
+            )
+            message = f"旧版基准归属需要处理。{action} {result.detail or ''}"
         else:
             candidate = application.inspect_legacy_baseline()
             if candidate.error is not None:
-                message = f"无法读取旧版基准：{candidate.error}"
+                message = f"无法读取旧版基准。请检查文件和读取权限后重启应用。{candidate.error}"
             elif candidate.digest is not None:
                 source = "备份" if candidate.source == "backup" else "主文件"
                 message = (
@@ -1431,6 +1447,7 @@ class MainWindow(QMainWindow):
         if clicked is discard:
             self._management_page.load_items(self._check_items)
             self._management_source = self._check_items
+            self._update_actions()
             return True
         return False
 
@@ -1535,20 +1552,19 @@ class MainWindow(QMainWindow):
         self._baseline_load_state = state
         self.clear_baseline_banner()
         if state == "backup":
-            message = "已从备份基准恢复 · 主基准文件不可用 · 建议检查文件系统权限"
+            message = "已从备份基准恢复。主基准文件不可用，请核对备份内容和文件权限。"
             if self._market_baseline is not None and self._market_baseline.snapshot_unconfirmed:
                 message += "\n无法确认基准文件状态，重新加载并确认前无法保存。"
             self.set_baseline_recovered(message)
         elif state == "load-error":
-            self.set_baseline_failure(error or "未知错误")
+            self.set_baseline_failure(error)
         elif state == "unsupported-schema":
             self._baseline_banner.setStyleSheet(style.banner_stylesheet(error=True))
             self._baseline_banner.setText(
-                "当前基准文件由不兼容的较新版本创建。\n"
-                "本版本不会覆盖该文件。\n"
-                "请使用兼容版本打开，或先人工备份/移走该文件。"
+                "当前基准文件由不兼容的较新版本创建。本版本不会覆盖该文件。请使用兼容版本打开。"
             )
             self._baseline_banner.setVisible(True)
+            self._set_baseline_details(error)
             self.statusBar().showMessage("检查基准不兼容")
         # normal (from "primary") / no-baseline: no banner, ordinary experience.
 
@@ -1558,12 +1574,35 @@ class MainWindow(QMainWindow):
         self._baseline_banner.setText(message)
         self._baseline_banner.setVisible(True)
 
-    def set_baseline_failure(self, message: str) -> None:
-        """Show an explicit compatibility / load failure banner."""
+    def _set_baseline_details(self, detail: str | None) -> None:
+        for dialog in self.findChildren(QDialog, "baselineDetails"):
+            dialog.close()
+        self._baseline_diagnostic = detail
+        self._baseline_details.setEnabled(bool(detail))
+        self._baseline_details.setVisible(bool(detail))
+
+    def _open_baseline_details(self) -> None:
+        if self._baseline_diagnostic:
+            open_details(
+                self,
+                "baselineDetails",
+                "检查基准",
+                self._baseline_banner.text(),
+                self._baseline_diagnostic,
+            )
+
+    def set_baseline_failure(self, message: str | None) -> None:
+        """Keep technical diagnostics available separately from recovery steps."""
         self._baseline_banner.setStyleSheet(style.banner_stylesheet(error=True))
-        self._baseline_banner.setText(
-            f"检查基准加载失败：{message}\n请检查 AppData 目录权限或重新配置基准。"
-        )
+        if self._market_unavailable:
+            guidance = "市场目录无法读取。请检查本地数据目录的权限和目录文件，确认可读后重启应用。"
+        elif self._market_reload_required and self._market_baseline is None:
+            guidance = "市场存储正被使用。请稍后点击「重新加载基准」。"
+        else:
+            action = "点击「重新加载基准」" if self._market is not None else "重启应用"
+            guidance = f"检查基准加载失败。请检查主文件、备份和读取权限，确认文件可用后{action}。"
+        self._baseline_banner.setText(guidance)
+        self._set_baseline_details(message)
         self._baseline_banner.setVisible(True)
         self.statusBar().showMessage("检查基准加载失败")
 
@@ -1571,6 +1610,7 @@ class MainWindow(QMainWindow):
         """Hide the baseline banner; used after a successful recovery save."""
         self._baseline_banner.clear()
         self._baseline_banner.setVisible(False)
+        self._set_baseline_details(None)
 
     # --- result summary & ordering -----------------------------------------
 
@@ -1992,7 +2032,8 @@ class MainWindow(QMainWindow):
         self._state = UiState.FAILED
         self._clear_verification_results()
         self._set_doc_state("核查失败")
-        self.statusBar().showMessage(f"核查失败：{message}")
+        self._detail_view.setPlainText(verification_failure_text(message))
+        self.statusBar().showMessage("核查失败")
         self._update_actions()
 
     # --- action enablement --------------------------------------------------
@@ -2017,7 +2058,10 @@ class MainWindow(QMainWindow):
         self._manage_markets_button.setEnabled(
             self._catalog_enabled and s is not UiState.IMPORTING and not self._market_unavailable
         )
-        self._legacy_resume.setEnabled(self._legacy_available and not self._has_pending_draft())
+        pending = self._has_pending_draft()
+        self._legacy_resume.setEnabled(self._legacy_available and not pending)
+        self._management_page.set_pending_changes(pending)
+        self._nav_tabs.setTabText(1, self._management_tab_text(pending))
         self._update_market_scope()
         # Empty import state vs the review work area. A first import keeps
         # the empty card visible (with a busy document bar); an import
@@ -2218,8 +2262,6 @@ class MainWindow(QMainWindow):
 
     def show_import_outcome(self, outcome: Document | ImportFailure) -> None:
         """Display an import outcome; parsing happens outside this window."""
-        from design_requirement_checker.application import ImportFailure
-
         if isinstance(outcome, ImportFailure):
             self._show_failure(outcome)
         else:
@@ -2412,7 +2454,6 @@ class MainWindow(QMainWindow):
         self._check_items = items
         if baseline_id:
             self._baseline_id = baseline_id
-        self._nav_tabs.setTabText(1, self._management_tab_text())
         self._empty_caption.setText(self._empty_state_caption())
         self._invalidate_verification()
         self._update_actions()
@@ -2529,14 +2570,7 @@ class MainWindow(QMainWindow):
             self._verification_scope = None
         self._progress.setVisible(False)
         if category == "import-error":
-            self._state = UiState.FAILED
-            self._clear_import_context()
-            self._set_doc_state("导入失败")
-            self._summary_label.setText("导入失败：出现意外错误")
-            self._summary_label.setVisible(True)
-            self._detail_view.setHtml(f"<p>无法读取所选文件：{html.escape(detail)}</p>")
-            self.statusBar().showMessage("导入失败")
-            self._update_actions()
+            self._show_failure(ImportFailure(self._doc_name_label.text(), category, detail))
         else:
             self.fail_verification(detail)
         return True
@@ -2580,9 +2614,6 @@ class MainWindow(QMainWindow):
         self._set_doc_state("导入失败")
         self._summary_label.setText(f"导入失败：{failure.filename}")
         self._summary_label.setVisible(True)
-        self._detail_view.setHtml(
-            f"<p>无法读取所选文件（原因：{html.escape(failure.reason)}）。</p>"
-            f"<p>{html.escape(failure.detail)}</p>"
-        )
+        self._detail_view.setPlainText(import_failure_text(failure.reason, failure.detail))
         self.statusBar().showMessage(f"导入失败：{failure.filename}")
         self._update_actions()

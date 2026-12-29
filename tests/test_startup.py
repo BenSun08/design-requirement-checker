@@ -449,6 +449,8 @@ assert window._manage_markets_button.isEnabled()
         tmp_path,
         """
 assert "市场目录" in window._baseline_banner.text()
+assert "权限" in window._baseline_banner.text() and "重启" in window._baseline_banner.text()
+assert window._baseline_details.isVisible() and window._baseline_details.isEnabled()
 assert not window._market_selector.isEnabled()
 assert not window._manage_markets_button.isEnabled()
 assert not window._nav_tabs.isTabEnabled(1)

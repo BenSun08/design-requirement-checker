@@ -1,4 +1,4 @@
-"""Persistent LIMITED notice with a scrollable view of every warning."""
+"""Persistent LIMITED notice and plain-text recovery dialogs."""
 
 from __future__ import annotations
 
@@ -14,9 +14,11 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
+    QWidget,
 )
 
 from design_requirement_checker.ui import style
+from design_requirement_checker.ui.messages import warning_detail, warning_title
 
 
 class _WarningPreview(QLabel):
@@ -76,7 +78,7 @@ class CoverageNotice(QFrame):
             dialog.close()
         self._warnings = warnings
         self.summary.setText(f"检查范围受限 · {len(warnings)} 项警告" if warnings else "")
-        self.preview.set_message("、".join(warnings))
+        self.preview.set_message("、".join(warning_title(code) for code in warnings))
         self.details_button.setEnabled(bool(warnings))
         self.setVisible(bool(warnings))
 
@@ -86,26 +88,42 @@ class CoverageNotice(QFrame):
     def _open_details(self) -> None:
         if not self._warnings:
             return
-        dialog = QDialog(self)
-        dialog.setObjectName("coverageDetails")
-        dialog.setWindowTitle(self.summary.text())
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.resize(620, 360)
-        layout = QVBoxLayout(dialog)
-        message = QLabel("以下内容未能完整核查，请对照原文确认。")
-        message.setWordWrap(True)
-        layout.addWidget(message)
-        body = QPlainTextEdit()
-        body.setReadOnly(True)
-        body.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByKeyboard
-            | Qt.TextInteractionFlag.TextSelectableByMouse
+        details = "\n\n".join(
+            f"{i}. {warning_detail(code)}" for i, code in enumerate(self._warnings, 1)
         )
-        body.setAccessibleName("检查范围警告详情")
-        body.setPlainText("\n\n".join(f"{i}. {code}" for i, code in enumerate(self._warnings, 1)))
-        layout.addWidget(body)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-        dialog.open()
+        open_details(
+            self,
+            "coverageDetails",
+            self.summary.text(),
+            "以下内容未能完整核查，请对照原文确认。",
+            details,
+        )
+
+
+def open_details(parent: QWidget, name: str, title: str, explanation: str, text: str) -> None:
+    """Keep arbitrary codes and diagnostics selectable without interpreting markup."""
+    dialog = QDialog(parent)
+    dialog.setObjectName(name)
+    dialog.setWindowTitle(title)
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    dialog.resize(620, 360)
+    layout = QVBoxLayout(dialog)
+    message = QLabel()
+    message.setTextFormat(Qt.TextFormat.PlainText)
+    message.setText(explanation)
+    message.setWordWrap(True)
+    layout.addWidget(message)
+    body = QPlainTextEdit()
+    body.setReadOnly(True)
+    body.setTextInteractionFlags(
+        Qt.TextInteractionFlag.TextSelectableByKeyboard
+        | Qt.TextInteractionFlag.TextSelectableByMouse
+    )
+    body.setAccessibleName(title + "详情")
+    body.setPlainText(text)
+    layout.addWidget(body)
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+    buttons.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
+    buttons.rejected.connect(dialog.reject)
+    layout.addWidget(buttons)
+    dialog.open()

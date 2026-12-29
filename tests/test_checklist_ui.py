@@ -255,6 +255,64 @@ class TestStartupLoadStates:
         window.close()
 
 
+def test_recovery_baseline_details_are_literal_and_cleared(qapp):
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    from design_requirement_checker.domain import Market
+
+    window = MainWindow(market=Market.UK)
+    window.show()
+    detail = "<b>synthetic</b> & invalid JSON"
+    window.apply_baseline_load("load-error", detail)
+    assert "重新加载基准" in window._baseline_banner.text()
+    assert detail not in window._baseline_banner.text()
+    window._baseline_details.click()
+    qapp.processEvents()
+    dialog = window.findChild(QDialog, "baselineDetails")
+    assert dialog.isVisible()
+    body = dialog.findChild(QPlainTextEdit)
+    assert body.isReadOnly() and detail in body.toPlainText()
+    window.apply_baseline_load("primary")
+    assert not dialog.isVisible()
+    assert not window._baseline_details.isEnabled() and window._baseline_details.isHidden()
+    window.close()
+
+
+def test_unsaved_marker_tracks_snapshot_across_feedback_failure_and_save(
+    qapp, monkeypatch, tmp_path
+):
+    from design_requirement_checker import application, baseline_store
+
+    path = tmp_path / "baseline.json"
+    monkeypatch.setattr(baseline_store, "default_path", lambda: path)
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: None)
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: None)
+    window = MainWindow(check_items=(_item(),))
+    window.show()
+    window._on_manage_clicked()
+    page = window._management_page
+    assert page._table.item(0, 4).text() == "未设置 · 仅核查功能是否出现"
+    assert not page._unsaved_label.isVisible() and "未保存" not in window._nav_tabs.tabText(1)
+    page._toggle_row(0)
+    page._feedback_label.clear()
+    assert page._unsaved_label.isVisible() and "未保存" in page._unsaved_label.text()
+    window._nav_tabs.setCurrentIndex(0)
+    assert "未保存" in window._nav_tabs.tabText(1)
+    window._on_manage_clicked()
+    page._toggle_row(0)
+    assert not page._unsaved_label.isVisible() and "未保存" not in window._nav_tabs.tabText(1)
+    assert "无待保存更改" in page._feedback_label.text()
+    page._toggle_row(0)
+    with patch.object(application, "save_baseline_to", side_effect=PermissionError("denied")):
+        page._on_save_requested()
+    assert page._unsaved_label.isVisible() and "未保存" in window._nav_tabs.tabText(1)
+    assert not path.exists()
+    page._on_save_requested()
+    assert not page._unsaved_label.isVisible() and "未保存" not in window._nav_tabs.tabText(1)
+    assert load_baseline_from(path).items == page.current_items()
+    window.close()
+
+
 class TestCandidatePreservation:
     """R5.8 — failed validation/persistence keeps the candidate in the page
     intact; the current baseline and results never change."""
