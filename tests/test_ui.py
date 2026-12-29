@@ -208,6 +208,7 @@ class TestEnabledActions:
         assert sorted(enabled) == ["选择 DOCX", "选择 DOCX 文件"]
         assert "开始核查" in disabled
         assert "取消核查" in disabled
+        assert "查看详情" in disabled
 
 
 class TestUiLifecycle:
@@ -3813,6 +3814,7 @@ def test_review_warning_layout_preserves_detail_and_access(f12_window, tmp_path,
             ]
             notice = window._coverage_notice
             assert notice.isVisible() is bool(count)
+            assert notice.details_button.isEnabled() is bool(count)
             if count:
                 actions.append(notice.details_button)
                 assert "检查范围受限" in notice.summary.text()

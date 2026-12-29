@@ -69,7 +69,7 @@ class CoverageNotice(QFrame):
         self.details_button.setAccessibleName("查看全部检查范围警告")
         self.details_button.clicked.connect(self._open_details)
         row.addWidget(self.details_button)
-        self.hide()
+        self.set_warnings(())
 
     def set_warnings(self, warnings: tuple[str, ...]) -> None:
         for dialog in self.findChildren(QDialog, "coverageDetails"):
@@ -77,6 +77,7 @@ class CoverageNotice(QFrame):
         self._warnings = warnings
         self.summary.setText(f"检查范围受限 · {len(warnings)} 项警告" if warnings else "")
         self.preview.set_message("、".join(warnings))
+        self.details_button.setEnabled(bool(warnings))
         self.setVisible(bool(warnings))
 
     def set_compact(self, compact: bool) -> None:
