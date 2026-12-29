@@ -947,6 +947,9 @@ class TestWorkerFailure:
         assert _process_until(qapp, lambda: window.state is UiState.FAILED)
         assert window._progress.isVisible() is False
         assert window.results == ()
+        text = window._detail_view.toPlainText()
+        assert "导入时发生意外错误" in text and "重新选择" in text
+        assert "cannot read" in text and "import-error" in text
         # Thread must have terminated (no longer running).
         assert window._thread is None or not window._thread.isRunning()
         window.close()
@@ -967,6 +970,11 @@ class TestWorkerFailure:
         assert _process_until(qapp, lambda: window.state is UiState.FAILED)
         assert window._progress.isVisible() is False
         assert window.results == ()
+        text = window._detail_view.toPlainText()
+        assert "本次核查未完成" in text and "开始核查" in text
+        assert (
+            "matcher broken" in text and "matcher broken" not in window.statusBar().currentMessage()
+        )
         assert window._thread is None or not window._thread.isRunning()
         window.close()
 
@@ -2674,7 +2682,10 @@ class TestWindowDisplay:
         window.show_import_outcome(document)
         assert "受限" in window._summary_label.text()
         assert window._coverage_notice.isHidden() is False
-        assert "header-content-not-checked" in _open_coverage_details(window, qapp)
+        details = _open_coverage_details(window, qapp)
+        for name in ("页眉", "页脚", "文本框", "内容控件", "绘图", "替代内容"):
+            assert name in details
+        assert "header-content-not-checked" in details
         window.close()
 
     @pytest.mark.parametrize("revision", ["rPrChange", "pPrChange", "tblPrChange"])
@@ -2697,6 +2708,69 @@ class TestWindowDisplay:
         assert "tracked-revisions-unsupported" in _open_coverage_details(window, qapp)
         window.close()
         assert path.read_bytes() == original
+
+    @pytest.mark.parametrize(
+        ("code", "explanation", "action"),
+        [
+            ("file-access-error", "无法访问", "读取权限"),
+            ("invalid-or-unreadable-document", "有效的 DOCX", "另存为"),
+            ("unexpected-parser-error", "解析文档", "重新选择"),
+            ("<b>new-category</b>", "无法识别", "重新选择"),
+        ],
+    )
+    def test_recovery_import_messages_are_actionable_plain_text(
+        self, qapp, worker_window, code, explanation, action
+    ):
+        window = worker_window(check_items=(_item(),))
+        detail = '<a href="file:///sample">literal</a> & <img src="invalid">'
+        window.show_import_outcome(ImportFailure("demo.docx", code, detail))
+        text = window._detail_view.toPlainText()
+        assert explanation in text and action in text
+        assert text.index(action) < text.index("技术详情")
+        assert detail in text and code in text
+        assert window.state is UiState.FAILED and not window.results
+        assert window._import_button.isEnabled() and not window._run_button.isEnabled()
+        window.set_document(_document(_block("body:p0", "功能")))
+        assert code not in window._detail_view.toPlainText()
+
+    def test_recovery_from_denied_docx_read(self, qapp, tmp_path, worker_window, monkeypatch):
+        from pathlib import Path
+
+        path = fixtures.build_normal(tmp_path / "restricted.docx")
+        read_bytes = Path.read_bytes
+
+        def controlled_read(self):
+            if self == path:
+                raise PermissionError("denied")
+            return read_bytes(self)
+
+        window = worker_window()
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "read_bytes", controlled_read)
+            window.show_import_outcome(import_document(path))
+        text = window._detail_view.toPlainText()
+        assert "读取权限" in text and "PermissionError" in text and "file-access-error" in text
+        window.show_import_outcome(import_document(path))
+        assert window.state is UiState.READY
+        assert "PermissionError" not in window._detail_view.toPlainText()
+
+    def test_recovery_header_and_unknown_warning(self, qapp, worker_window):
+        from dataclasses import replace
+
+        doc = replace(
+            _document(_block("body:p0", "功能")),
+            coverage=Coverage.LIMITED,
+            warnings=("header-content-not-checked", "unknown-<i>token</i>"),
+        )
+        window = worker_window()
+        window.show()
+        window.set_document(doc)
+        qapp.processEvents()
+        preview = window._coverage_notice.preview.text()
+        assert "页眉" in preview and "header-content" not in preview
+        text = _open_coverage_details(window, qapp)
+        assert "页眉" in text and "逐节" in text and "未识别" in text
+        assert "核对原文" in text and all(code in text for code in doc.warnings)
 
     def test_failure_outcome_shows_explicit_error(self, qapp) -> None:
         window = MainWindow()
@@ -3513,6 +3587,8 @@ def test_f11_dirty_switch(f11_window, decision, switched, saved):
     assert loaded.baseline_id == it_id
     assert loaded.items[0].enabled is not saved
     assert window._search_input.text() == ("" if switched else "IT")
+    assert page._unsaved_label.isHidden() is switched
+    assert ("未保存" in window._nav_tabs.tabText(1)) is not switched
     assert window._filter_buttons["全部" if switched else "未配置"].isChecked()
     if switched:
         window._market_selector.setCurrentIndex(1)
@@ -3551,6 +3627,8 @@ def test_f11_failed_switch_save(f11_window, monkeypatch, failure_phase):
         patch.setattr(baseline_store, "_phase_replace", fail)
         window._market_selector.setCurrentIndex(0)
     assert errors and "controlled disk failure" in errors[0]
+    assert "未保存" in window._nav_tabs.tabText(1)
+    assert not page._unsaved_label.isHidden()
     assert window._search_input.text() == "IT"
     assert window._filter_buttons["未配置"].isChecked()
     assert window._market_selector.currentText() == "意大利"
@@ -4507,12 +4585,15 @@ def test_f12_save_and_switch_keeps_later_draft_when_selection_fails(
     assert ("无法保存" if outcome == "uncommitted" else "无法确认") in critical[0]
     assert not information
     assert not window._has_pending_draft()
+    assert "未保存" not in window._nav_tabs.tabText(1)
+    assert page._unsaved_label.isHidden() and "已保存" in page._feedback_label.text()
     assert window._run_button.isEnabled()
 
     _market_action(page, "禁用").click()
     later_draft = page.current_items()
     assert later_draft != saved
     assert window._has_pending_draft()
+    assert "未保存" in window._nav_tabs.tabText(1) and not page._unsaved_label.isHidden()
     assert not window._run_button.isEnabled()
     window._nav_tabs.setCurrentIndex(0)
     window._nav_tabs.setCurrentIndex(1)
@@ -4752,6 +4833,9 @@ def test_review_failed_reimport_clears_old_results_and_query(
     assert window._result_list.model().rowCount() == 0
     assert not window._on_import_finished(old_document, old_generation)
     assert "无法读取所选文件" in window._detail_view.toPlainText()
+    assert "另存为" in window._detail_view.toPlainText()
+    assert "BadZipFile" in window._detail_view.toPlainText()
+    assert invalid.read_bytes() == b"not a Word package"
     window._search_input.setText("more")
     window._filter_buttons["仅异常"].click()
     assert window._result_list.model().rowCount() == 0
@@ -4883,6 +4967,8 @@ def test_review_close_protects_working_draft(f12_window, monkeypatch, decision):
     assert observed == ["当前检查项有未保存的更改。关闭窗口前要保存吗？"]
     assert closed is (decision in ("save", "discard"))
     assert window.isVisible() is (not closed)
+    assert ("未保存" in window._nav_tabs.tabText(1)) is not closed
+    assert window._management_page._unsaved_label.isHidden() is closed
     assert app.load_market_baseline("UK").items == (draft if decision == "save" else (_item("uk"),))
     if not closed:
         assert window._management_page.current_items() == draft
@@ -5263,6 +5349,7 @@ def test_only_market_failed_reload_invalidates_completed_run(
     reload = _market_action(window, "重新加载基准")
     reload.click()
     assert errors and "99" in errors[-1]
+    assert "使用兼容版本" in errors[-1]
     assert window._document is document and window.state is UiState.READY
     assert window.results == () and window._result_list.model().rowCount() == 0
     assert not window._detail_view.toPlainText() and window._summary_cards_row.isHidden()

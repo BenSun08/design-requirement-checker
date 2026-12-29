@@ -424,7 +424,9 @@ share the height of the tallest native size hint. The default window is
   filtering and navigation. Keep the count and 查看详情 visible. Omit the
   single-line preview below 1200 logical pixels wide or 720 high. A
   scrollable, read-only dialog gives keyboard access to the full list at
-  any size. Close it when replacing the document.
+  any size. Show a short Chinese summary and instructions for checking
+  omitted content, along with each original warning code. Unknown codes
+  prompt manual review. Close the dialog when replacing the document.
 - A footer showing run progress follows completion, cancellation and
   invalidation. Preserve newer market and checklist feedback.
 - Selection highlight must never resemble engineering approval; no "passed"
@@ -452,11 +454,17 @@ share the height of the tallest native size hint. The default window is
   descriptions wrap, and row heights adapt to page and column resizing.
 - Duplicate code rejected; duplicate name and overlapping detection phrases
   flagged for explicit confirmation; empty expected description allowed.
+  With no expected description, display 仅核查功能是否出现. The detection
+  phrase and aliases still apply.
 - Disable is reversible; delete requires confirmation. Disabled items are
   persisted but excluded from the next run.
 - Add, edit, enable, disable, and confirmed delete update the list and its
   item count immediately. The page names the action and item and indicates
   that the changes are pending until Save Baseline (保存基准) succeeds.
+  The tab and checklist footer both show 未保存 while the draft differs
+  from the saved snapshot. The marker survives a failed write or cancelled
+  switch. Clear it on restoration, explicit discard or successful save,
+  even when a subsequent market selection fails.
 - After the local write succeeds, a confirmation dialog shows the number
   of saved checklist items. The page also retains the saved status. If a
   save fails or is cancelled, the page shows that the baseline was not
@@ -493,7 +501,10 @@ v2 market changes are never copied back automatically.
   import failure details in place.
 - Import failure: categorized explicit error (file-access / invalid or
   unreadable document / unexpected parser error); state stays consistent;
-  never an all-missing success.
+  never an all-missing success. Show Chinese recovery steps before the
+  technical reason and detail. Handle unknown reasons explicitly. A failed
+  verification also gives retry guidance and leaves the result set empty.
+  Render diagnostics as selectable plain text.
 - Cancelled verification: no result set shown; cancelled ≠ completed.
 - Closing with unsaved checklist changes offers save and close, explicit
   discard, or cancel. A failed save leaves the window open with its draft.
@@ -503,6 +514,9 @@ v2 market changes are never copied back automatically.
 - Startup baseline conditions are distinct, explicit banners: normal /
   no-baseline / backup-recovered / corrupt-load-error / unsupported-schema.
   Unsupported schema is distinguished from corruption on load and save.
+  The startup banner identifies a recovery action. Where diagnostic text
+  is available for a catalog or baseline error, 技术详情 opens a scrollable
+  read-only view. Reloading the baseline closes the old diagnostic.
 - Failed saves keep the editor open with the candidate intact and never
   mutate the stored baseline.
 

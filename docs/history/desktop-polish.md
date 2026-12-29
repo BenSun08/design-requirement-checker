@@ -59,3 +59,17 @@ reload, cancellation and failed switches keep the current query. Focus,
 late worker, failure and zero-match checks passed offscreen. Native IME
 behavior remains unverified. Post-merge macOS passed after hosted runner
 capacity retries.
+
+## UX-03
+
+[PR #39](https://github.com/BenSun08/design-requirement-checker/pull/39) merged as [`9d6ff43`](https://github.com/BenSun08/design-requirement-checker/commit/9d6ff43505cd10f97044cce3ac1ee76b18daaccc).
+[Post-merge CI](https://github.com/BenSun08/design-requirement-checker/actions/runs/52553307255)
+passed on macOS and Windows with Python 3.13.
+
+A compact count and keyboard-accessible warning dialog keep review readable.
+At 1024 × 600 with six warnings, detail grew from 28 to 144 logical pixels
+on Linux offscreen. [Windows Qt renders](https://github.com/BenSun08/design-requirement-checker/actions/runs/52542089591)
+gave 149 / 148 pixels at 100% / 125% and 35-pixel aligned market controls.
+The probe uses a child widget to avoid virtual desktop limits. Physical
+monitors and OS window frames are untested. The original Linux header
+assertion now passes. Hosted macOS capacity retries succeeded.
