@@ -17,8 +17,8 @@ the next slice. Task 6, Task 7 and the V0.2 backlog remain separate.
 | --- | --- | --- | --- |
 | P0 | [PERF-00](plans/ux-performance.md#perf-00) Reproducible production-path benchmark | — | [Merged](history/desktop-polish.md#perf-00) |
 | P0 | [PERF-01](plans/ux-performance.md#perf-01) Filter and search without rebuilding rows | PERF-00 | [Merged](history/desktop-polish.md#perf-01) |
-| P1 | [UX-01](plans/ux-performance.md#ux-01) Preserve selected evidence and scroll | PERF-01 | Candidate on `fix/preserve-review-position`. Review retained evidence and fresh selection across run and input changes. |
-| P1 | [UX-02](plans/ux-performance.md#ux-02) Scope search, filters and focus to the active workspace | UX-01 | Queued |
+| P1 | [UX-01](plans/ux-performance.md#ux-01) Preserve selected evidence and scroll | PERF-01 | [Merged](history/desktop-polish.md#ux-01) |
+| P1 | [UX-02](plans/ux-performance.md#ux-02) Scope search, filters and focus to the active workspace | UX-01 | Candidate on `fix/scope-review-queries`. Review market resets, focus, failure and stale-worker regressions. |
 | P1 | [UX-03](plans/ux-performance.md#ux-03) Compact warnings and align the market header | — | Queued |
 | P1 | [UX-04](plans/ux-performance.md#ux-04) Explain recovery and unsaved changes | UX-03 | Queued |
 | P2 | [PERF-02](plans/ux-performance.md#perf-02) Refresh only changed checklist rows | PERF-00 | Queued |
