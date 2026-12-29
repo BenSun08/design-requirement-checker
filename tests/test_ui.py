@@ -2349,8 +2349,14 @@ class TestKeyboardNavigation:
         assert window._result_list.currentIndex().row() == 0
         window.close()
 
-    def test_enter_activates_result(self, qapp) -> None:
-        from PySide6.QtCore import Qt
+    @pytest.mark.parametrize(
+        "key, modifiers",
+        [
+            (Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier),
+            (Qt.Key.Key_Enter, Qt.KeyboardModifier.KeypadModifier),
+        ],
+    )
+    def test_enter_activates_result(self, qapp, key, modifiers) -> None:
         from PySide6.QtTest import QTest
 
         document = _document(_block("body:p0", "x"))
@@ -2364,9 +2370,13 @@ class TestKeyboardNavigation:
         # Ordering: MISSING (b) is row 0, CONFIGURED (a) is row 1.
         _select_row(window, 1)
         activated = QSignalSpy(window._result_list.activated)
-        QTest.keyClick(window._result_list, Qt.Key_Return)
+        QTest.keyClick(window._result_list, key, modifiers)
         assert activated.count() == 1
+        assert activated.at(0)[0] == window._result_list.currentIndex()
         assert "已配置" in window._detail_view.toPlainText()
+        window._search_input.setText("no match")
+        QTest.keyClick(window._result_list, key, modifiers)
+        assert activated.count() == 1
         window.close()
 
     def test_ctrl_f_focuses_search(self, qapp) -> None:

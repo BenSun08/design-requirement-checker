@@ -15,7 +15,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QPainter
 from PySide6.QtWidgets import QListView, QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
 from design_requirement_checker.domain import CheckResult, CheckStatus, ComparisonState, Resolution
@@ -249,6 +249,19 @@ class ResultList(QListView):
         self.setItemDelegate(_Delegate(self))
         self._filtering = False
         self.selectionModel().currentChanged.connect(self._selected)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        # Native QListView activation keys vary by platform, notably on macOS.
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and event.modifiers() in (
+            Qt.KeyboardModifier.NoModifier,
+            Qt.KeyboardModifier.KeypadModifier,
+        ):
+            current = self.currentIndex()
+            if current.isValid():
+                self.activated.emit(current)
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def set_results(self, results: Sequence[CheckResult]) -> None:
         self._source.replace(results)
