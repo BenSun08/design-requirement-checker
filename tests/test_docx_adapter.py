@@ -586,3 +586,86 @@ def test_nontext_exclusion_in_skipped_content(tmp_path, location, warning, kind)
     assert warning in doc.warnings
     assert doc.limited_table_indices == ({0} if location == "continuation" else set())
     assert [b.text for b in doc.blocks] == (["KEEP"] if location == "continuation" else [])
+
+
+def test_style_lookups_are_shared_within_one_import_only(tmp_path, monkeypatch):
+    from collections import Counter
+
+    from docx import Document as WordDocument
+    from docx.enum.style import WD_STYLE_TYPE
+    from docx.oxml.ns import qn
+
+    from design_requirement_checker.docx_adapter import _StyleResolver
+    from design_requirement_checker.domain import TextRun
+
+    calls = Counter()
+    declaration = _StyleResolver._declaration
+
+    def count(self, style, tag):
+        calls[style.get(qn("w:styleId")), tag] += 1
+        return declaration(self, style, tag)
+
+    monkeypatch.setattr(_StyleResolver, "_declaration", count)
+    for enabled in (True, False):
+        doc = WordDocument()
+        base = doc.styles.add_style("SharedBase", WD_STYLE_TYPE.CHARACTER)
+        base.font.strike = enabled
+        base.font.double_strike = False
+        child = doc.styles.add_style("Shared", WD_STYLE_TYPE.CHARACTER)
+        child.base_style = base
+        for _ in range(3):
+            p = doc.add_paragraph()
+            p.add_run("开门", style=child)
+            p.add_run("3", style=child).font.strike = not enabled
+            p.add_run("秒", style=child)
+            p.add_run("。")
+        path = tmp_path / "shared.docx"
+        doc.save(path)
+        before = _sha256(path)
+        calls.clear()
+        result = read_document(path)
+        assert _sha256(path) == before == result.content_fingerprint
+        assert result.coverage is Coverage.COMPLETE and result.warnings == ()
+        assert [b.block_id for b in result.blocks] == ["body:p0", "body:p1", "body:p2"]
+        for block in result.blocks:
+            assert block.text == "开门3秒。" and not block.text_gaps
+            assert block.runs == (
+                TextRun("开门", 0, 2, enabled, "character-style", double_strike=False),
+                TextRun("3", 2, 3, not enabled, "direct", double_strike=False),
+                TextRun("秒", 3, 4, enabled, "character-style", double_strike=False),
+                TextRun("。", 4, 5, False),
+            )
+        default = doc.styles.default(WD_STYLE_TYPE.PARAGRAPH)
+        for style in (child, base, default):
+            for tag in ("w:strike", "w:dstrike"):
+                assert calls[style.style_id, qn(tag)] == 1
+
+
+def test_repeated_missing_and_cyclic_styles_keep_distinct_unknown_reasons(tmp_path):
+    from docx import Document as WordDocument
+    from docx.oxml import parse_xml
+
+    doc = WordDocument()
+    for style, parent in (("A1", "A2"), ("A2", "A1"), ("Broken", "Absent")):
+        doc.styles.element.append(
+            parse_xml(
+                f'<w:style {fixtures.NSDECL} w:type="character" w:styleId="{style}">'
+                f'<w:basedOn w:val="{parent}"/></w:style>'
+            )
+        )
+    paragraph = doc.add_paragraph()
+    for style in ("Absent", "Broken", "A1", "A2") * 2:
+        run = paragraph.add_run(style)
+        run._r.get_or_add_rPr().append(parse_xml(f'<w:rStyle {fixtures.NSDECL} w:val="{style}"/>'))
+    path = tmp_path / "unresolved.docx"
+    doc.save(path)
+    (block,) = read_document(path).blocks
+    assert [r.strike_reason for r in block.runs] == [
+        "orphan-style-reference",
+        "broken-style-chain",
+        "style-chain-cycle",
+        "style-chain-cycle",
+    ] * 2
+    assert all(
+        r.effective_strike is None and r.strike_origin == "character-style" for r in block.runs
+    )

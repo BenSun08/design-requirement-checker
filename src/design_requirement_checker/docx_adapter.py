@@ -177,6 +177,7 @@ class _InvalidStrike:
 
 _INVALID_STRIKE = _InvalidStrike()
 type _StyleEntry = tuple[bool | None | _InvalidStrike, str | None]
+type _RunProperty = tuple[bool | None | _InvalidStrike, str, str]
 
 
 class _AmbiguousFormatting(Exception):
@@ -259,6 +260,9 @@ class _StyleResolver:
         self.wrapped_ids: set[str] = set()
         self.wrapped_doc_defaults = False
         self._index_styles(styles_element)
+        self._inherited: dict[
+            tuple[str, str | None, str], tuple[_RunProperty | None, tuple[str, ...]]
+        ] = {}
 
     def _index_styles(self, parent: Any) -> set[str]:
         """Only declarations that can coexist can have duplicate identifiers."""
@@ -391,10 +395,50 @@ class _StyleResolver:
             style_id = based_on
         return None, "style-chain-cycle"
 
+    def inherited_property(
+        self, tag: str, style_id: str | None = None, origin: str = "paragraph-style"
+    ) -> _RunProperty:
+        """Reuse only document-owned declarations, after direct overrides are checked."""
+        key = tag, style_id, origin
+        cached = self._inherited.get(key)
+        if cached is None:
+            start = len(self.warnings)
+            try:
+                result = self._read_inherited(tag, style_id, origin)
+            except _AmbiguousFormatting:
+                # Keep ambiguity distinct from an absent declaration. Never retain
+                # an exception traceback and the XML nodes reachable through it.
+                result = None
+            self._inherited[key] = result, tuple(dict.fromkeys(self.warnings[start:]))
+        else:
+            result, warnings = cached
+            # _collect_body detects a limited table by its new warnings, even
+            # when a previous table or body paragraph used the same style.
+            self.warnings.extend(warnings)
+        if result is None:
+            raise _AmbiguousFormatting
+        return result
+
+    def _read_inherited(self, tag: str, style_id: str | None, origin: str) -> _RunProperty:
+        if style_id is not None:
+            value, reason = self.chain_property(style_id, tag)
+            return value, origin, reason
+        value, reason = self.default_property(tag)
+        if value is not None or reason:
+            return value, origin, reason
+        if self.wrapped_doc_defaults:
+            self.warnings.append(_BLOCK_WARNINGS[_ALTERNATE])
+        defaults = self.property_value(
+            self.styles,
+            (qn("w:docDefaults"), qn("w:rPrDefault"), qn("w:rPr"), tag),
+            _parse_on_off_element,
+        )
+        return defaults, "doc-defaults" if defaults is not None else "default-off", ""
+
 
 def _resolve_run_property(
     run: Run, paragraph: Paragraph, resolver: _StyleResolver, tag: str
-) -> tuple[bool | None | _InvalidStrike, str, str]:
+) -> _RunProperty:
     direct = resolver.property_value(run._r, (qn("w:rPr"), tag), _parse_on_off_element)
     if direct is not None:
         return direct, "direct", ""
@@ -408,20 +452,11 @@ def _resolve_run_property(
             yield explicit, "paragraph-style"
 
     for style_id, origin in style_layers():
-        value, reason = resolver.chain_property(style_id, tag)
+        result = resolver.inherited_property(tag, style_id, origin)
+        value, _, reason = result
         if value is not None or reason:
-            return value, origin, reason
-    value, reason = resolver.default_property(tag)
-    if value is not None or reason:
-        return value, "paragraph-style", reason
-    if resolver.wrapped_doc_defaults:
-        resolver.warnings.append(_BLOCK_WARNINGS[_ALTERNATE])
-    defaults = resolver.property_value(
-        resolver.styles,
-        (qn("w:docDefaults"), qn("w:rPrDefault"), qn("w:rPr"), tag),
-        _parse_on_off_element,
-    )
-    return defaults, "doc-defaults" if defaults is not None else "default-off", ""
+            return result
+    return resolver.inherited_property(tag)
 
 
 def _resolve_strike(
