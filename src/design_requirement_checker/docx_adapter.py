@@ -871,6 +871,32 @@ def _grid_widths(parent: Any, tag: str) -> tuple[int, ...] | None:
     return tuple(widths)
 
 
+def _unchanged_grid_revision(change: Any) -> bool:
+    """Recognize one plain grid with a trailing, identical prior snapshot."""
+    if change.tag != qn("w:tblGridChange") or len(change) != 1:
+        return False
+    current, prior = change.getparent(), change[0]
+    if (
+        current.tag != qn("w:tblGrid")
+        or current.getparent().tag != qn("w:tbl")
+        or current[-1] is not change
+        or prior.tag != current.tag
+        or prior.attrib != current.attrib
+        or not len(prior)
+        or len(current) != len(prior) + 1
+        or any(text.strip(" \t\r\n") for text in current.itertext())
+    ):
+        return False
+    # Match ordered declarations, including widths, without interpreting any
+    # extensions, alternatives or further history as grid columns.
+    return all(
+        live.tag == old.tag == qn("w:gridCol")
+        and len(live) == len(old) == 0
+        and live.attrib == old.attrib
+        for live, old in zip(current[:-1], prior, strict=True)
+    )
+
+
 def _collect_table(
     table: Table,
     ancestor_path: tuple[TableCellCoordinates, ...],
@@ -891,10 +917,6 @@ def _collect_table(
     supported scope like body/cell-level content controls and must raise the
     same explicit warning — their text never vanishes silently.
     """
-    # Property snapshots can occur in the grid or in skipped continuations.
-    # Only the current properties contribute coordinates and searchable text.
-    if next(table._tbl.iter(*_REVISION_PROPERTIES), None) is not None:
-        warnings.append("tracked-revisions-unsupported")
     # Include alternatives in tblGrid, tblPr and tblPrEx, even in nested tables.
     # Property markup limits the containing table without introducing a text gap.
     if not ancestor_path and next(table._tbl.iter(_ALTERNATE), None) is not None:
@@ -1020,11 +1042,20 @@ def _collect_body(
             )
             paragraph_index += 1
         elif child.tag == qn("w:tbl"):
+            # Scan the entire top-level table, including nested tables and
+            # skipped continuations. Even identical grids limit document coverage.
+            revisions = list(child.iter(*_REVISION_PROPERTIES))
+            if revisions:
+                warnings.append("tracked-revisions-unsupported")
             warning_count = len(warnings)
             _collect_table(
                 Table(child, doc._body), (), table_index, resolver, document_id, blocks, warnings
             )
-            if len(warnings) > warning_count or child.find(f".//{qn('w:altChunk')}") is not None:
+            if (
+                len(warnings) > warning_count
+                or any(not _unchanged_grid_revision(change) for change in revisions)
+                or child.find(f".//{qn('w:altChunk')}") is not None
+            ):
                 limited_tables.add(table_index)
             table_index += 1
         elif child.tag in _BLOCK_WARNINGS:

@@ -302,6 +302,14 @@ paragraphs before the table. The first gap must interrupt a possible
 [GN heading prefix](../spec.md#6-matching-semantics). The search still reports
 independent identity and description hits in their original blocks.
 
+Revision `gn-identical-grid-v15` separates the [document revision warning](../spec.md#7-document-ingestion-scope)
+from GN association eligibility for identical table grids. Of the 19
+[synthetic grid revision cases](../../tests/test_legacy_table_grid.py),
+four reproduced blocked links on `03ff9c5` and 15 preserved existing
+safeguards. All 19 passed locally after the change. These tests cover
+current and nested grids, separate revisions and other exclusions.
+They do not measure historical accuracy.
+
 Rule revision `active-description-v5` merged in PR #23. It covers
 exact inline replacements and complete, consistent live descriptions
 alongside fully struck rows in one function table. Synthetic DOCX and Qt

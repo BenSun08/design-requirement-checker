@@ -14,6 +14,7 @@ from design_requirement_checker.domain import (
     Document,
     MatchType,
     Resolution,
+    StrikeCoverage,
     TableCellCoordinates,
 )
 
@@ -75,6 +76,112 @@ def _assert_unlinked(result):
         MatchType.FUNCTION_NAME,
         MatchType.EXPECTED_DESCRIPTION,
     ]
+
+
+_NARROW = '<w:gridCol w:w="1200"/>'
+_WIDE = '<w:gridCol w:w="3600"/>'
+_COLUMNS = _NARROW + _WIDE
+_PRIOR_GRID = f"<w:tblGrid>{_COLUMNS}</w:tblGrid>"
+
+
+def _function_table(source, heading="GN36：ALARM", description="Delay2s"):
+    source.add_paragraph(heading)
+    table = source.add_table(rows=2, cols=2)
+    for index, text in enumerate(("ID", "功能描述", "1", description)):
+        table.cell(*divmod(index, 2)).text = text
+    return table
+
+
+def _change(prior):
+    return f'<w:tblGridChange w:id="4">{prior}</w:tblGridChange>'
+
+
+def _revise_grid(table, content=_COLUMNS + _change(_PRIOR_GRID)):
+    table._tbl.replace(table._tbl.tblGrid, _node(f"<w:tblGrid>{content}</w:tblGrid>"))
+
+
+@pytest.mark.parametrize(
+    "text,struck,status,comparison",
+    [
+        ("Delay2s", False, CheckStatus.CONFIGURED, ComparisonState.SAME),
+        ("Delay3s", False, CheckStatus.CONFIGURED, ComparisonState.DIFFERENT),
+        ("Delay2s", True, CheckStatus.STRUCK_OUT, ComparisonState.NOT_COMPARED),
+    ],
+    ids=["same", "different", "struck"],
+)
+def test_identical_grid_revision_keeps_gn_evidence(tmp_path, text, struck, status, comparison):
+    source = WordDocument()
+    table = _function_table(source, description=text)
+    table.cell(1, 1).paragraphs[0].runs[0].font.strike = struck
+    _revise_grid(table)
+    doc, (result,) = _check_document(tmp_path, source, _GN)
+    assert doc.coverage is Coverage.LIMITED
+    assert doc.warnings == ("tracked-revisions-unsupported",)
+    assert result.status is status
+    assert result.comparison_state is comparison
+    (hit,) = [e for e in result.evidence if e.match_type is MatchType.TABLE_DESCRIPTION]
+    assert hit.location.cell == TableCellCoordinates(0, 1, 1)
+    assert hit.raw_text == text
+    assert hit.strike_coverage is (StrikeCoverage.FULL if struck else StrikeCoverage.NONE)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(_COLUMNS + _change(_PRIOR_GRID.replace("1200", "1201")), id="width"),
+        pytest.param(_WIDE + _NARROW + _change(_PRIOR_GRID), id="order"),
+        pytest.param(_COLUMNS + _WIDE + _change(_PRIOR_GRID), id="count"),
+        pytest.param(_COLUMNS + _change(""), id="missing"),
+        pytest.param(_COLUMNS + _change(_PRIOR_GRID * 2), id="duplicate-grid"),
+        pytest.param(_COLUMNS + _change(_PRIOR_GRID) * 2, id="duplicate-change"),
+        pytest.param(_NARROW + _change(_PRIOR_GRID) + _WIDE, id="nonterminal"),
+        pytest.param(_change("<w:tblGrid/>"), id="empty"),
+        pytest.param(_COLUMNS + _change(f'<w:tblGrid w:foo="1">{_COLUMNS}</w:tblGrid>'), id="attr"),
+        pytest.param(_COLUMNS + _change(_PRIOR_GRID + "extra"), id="non-layout-text"),
+        pytest.param(_COLUMNS + _change(_PRIOR_GRID + "<w:unknown/>"), id="extra-sibling"),
+        pytest.param(_COLUMNS + "<w:unknown/>" + _change(_PRIOR_GRID), id="extra-child"),
+    ],
+)
+def test_unproven_grid_revision_blocks_gn_link(tmp_path, content):
+    source = WordDocument()
+    _revise_grid(_function_table(source), content)
+    doc, (result,) = _check_document(tmp_path, source, _GN)
+    assert doc.coverage is Coverage.LIMITED and doc.limited_table_indices == {0}
+    assert "tracked-revisions-unsupported" in doc.warnings
+    _assert_unlinked(result)
+
+
+@pytest.mark.parametrize("other", ["property-revision", "alternate", "nested-change"])
+def test_identical_grid_revision_does_not_hide_another_table_warning(tmp_path, other):
+    source = WordDocument()
+    table = _function_table(source)
+    _revise_grid(table)
+    if other == "nested-change":
+        _revise_grid(table.cell(1, 0).add_table(1, 2), _WIDE + _NARROW + _change(_PRIOR_GRID))
+    elif other == "property-revision":
+        change = '<w:tblPrChange w:id="5" w:author="A"><w:tblPr/></w:tblPrChange>'
+        table._tbl.tblPr.append(_node(change))
+    else:
+        table._tbl.tblPr.append(_node(_alternate("<w:bidiVisual/>", fallback="")))
+    doc, (result,) = _check_document(tmp_path, source, _GN)
+    assert doc.limited_table_indices == {0}
+    assert "tracked-revisions-unsupported" in doc.warnings
+    assert ("alternate-content-excluded" in doc.warnings) is (other == "alternate")
+    _assert_unlinked(result)
+
+
+def test_grid_revision_is_scoped_to_its_containing_table(tmp_path):
+    source = WordDocument()
+    _revise_grid(_function_table(source), _WIDE + _NARROW + _change(_PRIOR_GRID))
+    second = _function_table(source, "GN37：KEEP", "Confirm")
+    _revise_grid(second.cell(1, 0).add_table(1, 2), _COLUMNS + _change(f"\n  {_PRIOR_GRID}\n"))
+    item = CheckItem("k", "K", "KEEP", "unused", expected_description="Confirm")
+    doc, (alarm, keep) = _check_document(tmp_path, source, _GN, item)
+    _assert_unlinked(alarm)
+    assert doc.limited_table_indices == {0}
+    assert doc.warnings == ("tracked-revisions-unsupported",)
+    assert keep.status is CheckStatus.CONFIGURED
+    assert keep.comparison_state is ComparisonState.SAME
 
 
 @pytest.mark.parametrize("where", ["grid", "equal", "nested", "properties", "exception", "plain"])

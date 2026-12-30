@@ -7,10 +7,15 @@ semantics ([spec.md](spec.md)), engineering invariants
 
 ## Active work
 
+The [unchanged grid rule](history/verification-records.md#matching-rule-revisions)
+on `fix/identical-grid-revisions` retains the revision warning while allowing
+GN association for identical grids. Keep changed grids and other exclusions
+in the regression suite for [ingestion scope](spec.md#7-document-ingestion-scope).
+
 All ten authorized [desktop polish and performance tasks](plans/ux-performance.md)
 have merged in the order below. macOS and Windows CI passed on each merged
 revision. See the [delivery record](history/desktop-polish.md) for measured
-outcomes and validation gaps. No further implementation is queued.
+outcomes and validation gaps.
 Task 6, Task 7 and the V0.2 backlog remain separate.
 
 | Priority | Work and acceptance | Depends on | State |
