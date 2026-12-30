@@ -182,6 +182,9 @@ can supply one comparison using its paragraphs joined with line breaks.
 Each source span stays in its original paragraph, with its own location
 and formatting. Unsafe associations remain explicit.
 An expected-description hit without identity evidence requires manual review.
+An identity found only in [function summaries](spec.md#6-matching-semantics)
+provides locations for manual review and cannot establish a status or a
+description comparison.
 
 Strike coverage is `NONE | FULL | PARTIAL | UNKNOWN` evaluated over the
 associated requirement span. A partially struck span can provide active
@@ -198,7 +201,7 @@ all qualifying evidence fully struck  → RESOLVED / STRUCK_OUT
 no qualifying evidence                → RESOLVED / MISSING
 partial strike with unproven active text / unknown strike /
 unexplained active+struck coexistence /
-ambiguous function identity /
+ambiguous function identity / identity only in function summaries /
 description-only hit / uncertain function table
                                       → UNRESOLVED / status=None
 ```

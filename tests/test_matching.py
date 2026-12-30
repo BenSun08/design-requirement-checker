@@ -690,7 +690,7 @@ class TestTruthTable:
         result = verify_one(item, *blocks)
         assert result.resolution is expected_resolution
         assert result.status is expected_status
-        assert result.rule_revision == "gn-identical-grid-v15"
+        assert result.rule_revision == "function-summary-only-v16"
 
 
 class TestDeterminismAndOrdering:

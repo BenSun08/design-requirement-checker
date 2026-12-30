@@ -310,6 +310,15 @@ safeguards. All 19 passed locally after the change. These tests cover
 current and nested grids, separate revisions and other exclusions.
 They do not measure historical accuracy.
 
+Revision `function-summary-only-v16` keeps [function summary hits](../spec.md#6-matching-semantics)
+available as locators and requires manual review when they supply all
+identity evidence. Of the 23 [synthetic DOCX cases](../../tests/test_function_summary.py)
+and one [offscreen Qt case](../../tests/test_ui.py), 11 failed on `1366790`
+and 13 controls passed. All 24 passed locally with the new rule. The cases
+cover identity fields, repeated positions, preserved review reasons,
+header boundaries, the exceptions filter and independent body or GN evidence.
+Historical accuracy and packaged desktop behavior remain unmeasured.
+
 Rule revision `active-description-v5` merged in PR #23. It covers
 exact inline replacements and complete, consistent live descriptions
 alongside fully struck rows in one function table. Synthetic DOCX and Qt

@@ -128,10 +128,10 @@ satisfied). **MISSING** — no qualifying evidence found within the
 successfully checked supported scope (UI wording: 在已检查范围内未找到匹配
 证据; not proof of physical absence). **STRUCK_OUT** — all qualifying
 occurrences are fully struck with no active/partial/unknown qualifying
-occurrence. **UNRESOLVED (待人工核查)** — uncertain partial/unknown strike,
-unexplained active+struck coexistence,
-or ambiguous function identity; status unset, reasons shown, all evidence
-shown.
+occurrence. **UNRESOLVED (待人工核查)** — evidence requires review, for
+example when an identity appears only in a function summary, ownership is
+ambiguous or strike coverage is uncertain or conflicts with active evidence.
+The status stays unset and the reviewer sees the reasons and all evidence.
 
 A single active occurrence with `3s` against an expected `2s` is
 CONFIGURED + DIFFERENT. Any comparable active difference makes the
@@ -154,6 +154,20 @@ paragraph or cell paragraph. Overlapping identity hits remain visible, with
 the configured phrase or alias span used for description and parameter
 comparison when the identity is unambiguous. A name and a phrase from
 different check items claiming the same span are ambiguous.
+
+When every identity hit is confined to the function column of one or more
+function summaries, require manual review (`function-summary-only`). A
+summary is a top-level table with two observed columns. Its first row has
+the unmerged labels `序号` and `功能` in that order, one nonblank paragraph
+each, with no text gaps or nested tables in the header. Ignore surrounding
+whitespace and blank header paragraphs. Only direct hits in the second
+column below the header, in cells spanning one column, count as summary
+entries. An independent expected-description hit cannot establish identity.
+
+Keep the original hits as locators, skip description comparison and include
+the result in the exceptions filter. Show the review reason, distinct
+summary locations and original strike formatting. An identity hit outside
+those entries leaves the existing matching and GN association rules in effect.
 
 An owner-approved policy applies when sentence- or clause-leading `禁止`
 immediately precedes a positive identity hit. Keep the raw source and forward
@@ -352,7 +366,7 @@ rows. Tracked run, paragraph, section and table property changes also
 produce a coverage warning. This includes previous numbering stored in
 `w:numberingChange`, which adds no text gap.
 
-Under `gn-identical-grid-v15`, a table grid revision still raises
+Since `gn-identical-grid-v15`, a table grid revision still raises
 `tracked-revisions-unsupported` and keeps document coverage LIMITED.
 GN association is permitted when the sole `w:tblGridChange` at the
 end of a grid contains one prior grid identical to the current grid.
