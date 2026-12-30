@@ -1738,6 +1738,34 @@ class TestResultDetail:
 
 
 class TestStatusSpecificPresentation:
+    def test_summary_only_is_visible_in_exceptions_with_its_source(self, worker_window, tmp_path):
+        from docx import Document as Word
+
+        source = Word()
+        table = source.add_table(rows=2, cols=2)
+        table.cell(0, 0).text = "序号"
+        table.cell(0, 1).text = "功能"
+        table.cell(1, 0).text = "1"
+        table.cell(1, 1).text = "测试灯"
+        path = tmp_path / "summary.docx"
+        source.save(path)
+        document = import_document(path)
+        assert isinstance(document, Document)
+        item = CheckItem("a", "S-1", "测试灯", "测试灯", expected_description="测试灯")
+        window = worker_window(check_items=(item,))
+        window.set_document(document)
+        results = verify_document(document, (item,)).results
+        assert window.complete_verification(window.start_verification(), results)
+        window._set_filter("仅异常")
+        assert _visible_codes(window) == [item.code]
+        detail = window._detail_view.toPlainText()
+        assert "待人工核查" in detail and "仅在功能汇总表" in detail
+        assert "汇总表位置 1 处" in detail
+        assert "定位原文：测试灯" in detail and "仅用于定位" in detail
+        assert "原文上下文" in detail and "function-summary-only" not in detail
+        window._set_filter("已配置")
+        assert _visible_codes(window) == []
+
     def test_missing_shows_scoped_message_and_no_fake_actual(self, qapp) -> None:
         result = _result("m", status=CheckStatus.MISSING)
         window = MainWindow(check_items=(_item(),))

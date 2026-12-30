@@ -7,6 +7,12 @@ semantics ([spec.md](spec.md)), engineering invariants
 
 ## Active work
 
+P1 on `fix/summary-only-evidence` requires manual review for identity hits
+confined to [function summaries](spec.md#6-matching-semantics). The
+[regressions](history/verification-records.md#matching-rule-revisions)
+cover source navigation, the exceptions filter and existing GN comparisons.
+Keep these cases in the matching and review suites.
+
 The [unchanged grid rule](history/verification-records.md#matching-rule-revisions)
 on `fix/identical-grid-revisions` retains the revision warning while allowing
 GN association for identical grids. Keep changed grids and other exclusions

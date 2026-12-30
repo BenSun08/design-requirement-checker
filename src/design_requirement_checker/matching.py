@@ -734,6 +734,46 @@ def _associate_table_descriptions(
 # --- classification ----------------------------------------------------------
 
 
+def _is_function_summary(header: Sequence[DocumentBlock]) -> bool:
+    """Recognize only the two explicit, unmerged cells of a top-level header."""
+    labels: list[tuple[int, str]] = []
+    for block in header:
+        cell = block.location.cell
+        if (
+            block.location.ancestor_path
+            or cell is None
+            or cell.column_index > 1
+            or cell.column_span != 1
+            or block.text_gaps
+        ):
+            return False
+        if text := block.text.strip():
+            labels.append((cell.column_index, text))
+    return labels == [(0, "序号"), (1, "功能")]
+
+
+def _only_summary_identity(
+    occurrences: Sequence[_Occurrence], document: Document, summary_tables: set[int]
+) -> bool:
+    found = False
+    for occurrence in occurrences:
+        if occurrence.match_type is MatchType.EXPECTED_DESCRIPTION:
+            continue
+        location = document.blocks[occurrence.block_index].location
+        cell = location.cell
+        if (
+            location.ancestor_path
+            or cell is None
+            or cell.table_index not in summary_tables
+            or cell.row_index == 0
+            or cell.column_index != 1
+            or cell.column_span != 1
+        ):
+            return False
+        found = True
+    return found
+
+
 def _compare_evidence(
     evidence: tuple[MatchEvidence, ...], expected: str
 ) -> tuple[MatchEvidence, ...]:
@@ -806,6 +846,7 @@ def _classify(
     occurrences: Sequence[_Occurrence],
     document: Document,
     uncertain_table: bool,
+    summary_only: bool,
 ) -> CheckResult:
     expected_norm = normalize(item.expected_description).text
     evidence = tuple(
@@ -825,8 +866,14 @@ def _classify(
             alias_id=occurrence.alias_id,
             ambiguous=occurrence.ambiguous or occurrence.shared_heading,
             shared_heading=occurrence.shared_heading,
-            comparison_blocker=occurrence.comparison_blocker,
-            active_description_spans=_active_description_spans(
+            comparison_blocker=(
+                _TABLE_LOCATOR
+                if summary_only and occurrence.match_type is not MatchType.EXPECTED_DESCRIPTION
+                else occurrence.comparison_blocker
+            ),
+            active_description_spans=()
+            if summary_only
+            else _active_description_spans(
                 document.blocks[occurrence.block_index], occurrence, expected_norm
             ),
             additional_cell_paragraphs=occurrence.additional_cell_paragraphs,
@@ -891,6 +938,8 @@ def _classify(
         )
     clean = [(o, e) for o, e in qualifying if not o.ambiguous]
     reasons = ["uncertain-function-table"] if uncertain_table else []
+    if summary_only:
+        reasons.append("function-summary-only")
     if not clean:
         reasons.append("ambiguous-function-identity")
         return result(
@@ -1003,6 +1052,7 @@ def verify(
     by_item: dict[str, list[_Occurrence]] = {item.item_id: [] for item in check_items}
     item_terms = [(item, _search_terms(item)) for item in check_items]
     heading_owners: dict[int, set[str]] = {}
+    table_headers: dict[int, list[DocumentBlock]] = {}
     for block_index, block in enumerate(document.blocks):
         norm = normalize(block.text, gaps=block.text_gaps)
         candidates: list[_Candidate] = []
@@ -1010,6 +1060,14 @@ def verify(
             checkpoint()
             candidates.extend(_collect_candidates(item, norm, block, terms))
         checkpoint()
+        location = block.location
+        top_cell = location.ancestor_path[0] if location.ancestor_path else location.cell
+        if top_cell is not None:
+            if top_cell.row_index == 0:
+                table_headers.setdefault(top_cell.table_index, []).append(block)
+            elif top_cell.column_index + top_cell.column_span > 2:
+                # The first row can omit trailing cells of a wider table.
+                table_headers.pop(top_cell.table_index, None)
         if block.location.part == "body" and _GN_HEADING.match(norm.text):
             heading_owners[block_index] = {
                 candidate.item.item_id
@@ -1021,6 +1079,7 @@ def verify(
             if shared_heading and occurrence.match_type is not MatchType.EXPECTED_DESCRIPTION:
                 occurrence = replace(occurrence, shared_heading=True)
             by_item[occurrence.item.item_id].append(occurrence)
+    summary_tables = {i for i, header in table_headers.items() if _is_function_summary(header)}
     sections: dict[str, list[tuple[int, int, bool]]] = {}
     for start, end in pairwise([*heading_owners, len(document.blocks)]):
         owners = heading_owners[start]
@@ -1035,6 +1094,9 @@ def verify(
         )
         occurrences.sort(key=lambda o: (o.block_index, o.raw_match_span))
         checkpoint()
-        results.append(_classify(item, occurrences, document, uncertain_table))
+        summary_only = bool(summary_tables) and _only_summary_identity(
+            occurrences, document, summary_tables
+        )
+        results.append(_classify(item, occurrences, document, uncertain_table, summary_only))
     checkpoint()
     return tuple(results)

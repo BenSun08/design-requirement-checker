@@ -126,7 +126,14 @@ class EvidenceLocations:
             ("描述有差异", sum(e.comparison_state is ComparisonState.DIFFERENT for e in entries)),
             ("已划除", sum(e.strike_coverage is StrikeCoverage.FULL for e in entries)),
         )
-        summary = [f"相关位置 {len(locations)} 处"]
+        if "function-summary-only" in result.review_reasons:
+            count = sum(
+                evidence[i].match_type is not MatchType.EXPECTED_DESCRIPTION
+                for _, i in locator_hits
+            )
+            summary = [f"汇总表位置 {count} 处"]
+        else:
+            summary = [f"相关位置 {len(locations)} 处"]
         summary.extend(f"{label} {count} 处" for label, count in totals if count)
         if locator_hits and len(locations) >= _PAGE_SIZE:
             summary.append(f"另有 {len(locator_hits)} 处定位与候选")
