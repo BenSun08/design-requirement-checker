@@ -15,7 +15,7 @@ Part = Literal["body", "table-cell"]
 
 #: Identifier of the deterministic rule set carried by every CheckResult.
 #: Bump it whenever the verified rule behavior changes (docs/spec.md §5).
-RULE_REVISION = "gn-prefix-omission-v14"
+RULE_REVISION = "gn-identical-grid-v15"
 
 #: Declared extraction scope of the current slice; COMPLETE/LIMITED coverage
 #: is relative to this scope, not to every Word feature.
@@ -178,6 +178,7 @@ class Document:
     warnings: tuple[str, ...] = ()
     supported_scope: tuple[str, ...] = SUPPORTED_SCOPE
     ingestion_state: IngestionState = IngestionState.READY
+    # Top-level tables where exclusions prevent GN description association.
     limited_table_indices: frozenset[int] = frozenset()
     # Number of extracted blocks preceding each excluded body-level structure.
     body_gaps: frozenset[int] = frozenset()

@@ -182,9 +182,8 @@ An excluded body block between the matched heading and its table can hide
 another section. Require manual review (`uncertain-function-table`), retain
 independent identity and description hits, and skip the table association.
 A gap before the heading or after the table alone does not break that link.
-Under `gn-prefix-omission-v14`, the same review rule applies to an
-intervening body paragraph with an inline omission if the text before
-its **first** gap could start a GN heading.
+The same review rule applies to an intervening body paragraph with an
+inline omission if the text before its **first** gap could start a GN heading.
 After N1–N3 and removal of leading spaces, that text must be empty, `G`,
 `GN`, or `GN` followed by ASCII digits and optional spaces. This includes
 a wholly omitted heading, a hidden prefix with a visible title, a hidden
@@ -351,11 +350,22 @@ layout whitespace alone does not close a sentence before an omission. Table
 coordinates retain excluded revision positions when numbering subsequent
 rows. Tracked run, paragraph, section and table property changes also
 produce a coverage warning. This includes previous numbering stored in
-`w:numberingChange`, which adds no text gap. Table grid and table property exception
-revisions limit the containing top-level table. Extraction reads the
-current properties and keeps prior property snapshots outside the checked
-scope. Header and footer variants
-containing only block content controls are also excluded and reported.
+`w:numberingChange`, which adds no text gap.
+
+Under `gn-identical-grid-v15`, a table grid revision still raises
+`tracked-revisions-unsupported` and keeps document coverage LIMITED.
+GN association is permitted when the sole `w:tblGridChange` at the
+end of a grid contains one prior grid identical to the current grid.
+Both must have matching grid attributes and the same nonempty sequence
+of plain columns with exactly matching attributes, including widths.
+Only XML layout whitespace is immaterial. A changed or uncertain grid,
+another property revision or any other table exclusion still blocks
+association for the containing top-level table, including when nested.
+Only the current grid supplies coordinates. Prior snapshots never supply
+searchable content.
+
+Header and footer variants containing only block content controls are
+also excluded and reported.
 Compatibility branches in or around current section properties limit
 coverage. This includes final body sections and paragraph section breaks.
 Body-level content controls and custom XML may enclose section breaks.
