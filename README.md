@@ -60,7 +60,7 @@
 
 | 选择版本 | 如何启动 |
 | --- | --- |
-| [v1.0.0 发布版](https://github.com/BenSun08/design-requirement-checker/releases/tag/v1.0.0) · 单一基准 | Windows x64 用户完整解压应用包，保留同目录下的 `_internal`，运行 `DesignRequirementChecker.exe`。 |
+| [v2.0.0 评估版](https://github.com/BenSun08/design-requirement-checker/releases/tag/v2.0.0) · 多市场 | Windows x64 内部评估。按发布说明核对 SHA-256、备份数据并完整解压应用包，保留同目录下的 `_internal`，运行 `DesignRequirementChecker.exe`。 |
 | [main 源码](#quick-start) · 多市场 | 使用 Python 3.13，按下方系统对应的命令启动。截图和以下步骤适用于此版本。 |
 
 1. **准备清单**　选择「当前市场」，在「检查项管理」中填写编号、检测短语和预期描述，保存基准。
@@ -126,15 +126,19 @@ If coverage is **LIMITED**, inspect excluded material in Word.
 
 ## Quick start
 
-The [v1.0.0 release](https://github.com/BenSun08/design-requirement-checker/releases/tag/v1.0.0)
-uses a single baseline. For a Windows x64 application bundle, extract the entire
-ZIP into a new writable folder and launch `DesignRequirementChecker.exe`
-beside `_internal/`. The bundle includes its own runtime.
+For a Windows x64 evaluation, download the
+[v2.0.0 release](https://github.com/BenSun08/design-requirement-checker/releases/tag/v2.0.0).
+It supports separate market checklists and shows conflicting and struck-out
+passages in context.
 
-For the **multi-market** workflow shown above, run from the repository root
-with Python 3.13. The source package version is `2.0.0`. Check
-[Releases](https://github.com/BenSun08/design-requirement-checker/releases)
-for published builds.
+Follow the release notes to check the ZIP's SHA-256 digest, back up the current
+data folder and extract the full application into a new writable folder. Keep
+`DesignRequirementChecker.exe` beside `_internal/`. The bundle includes its
+own runtime.
+
+You can also run the multi-market workflow from the repository root with
+Python 3.13. The packaged build passed a synthetic Windows Server smoke test,
+but offline target-PC acceptance is still pending.
 
 **Windows · PowerShell**
 
